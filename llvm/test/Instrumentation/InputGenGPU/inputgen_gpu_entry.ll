@@ -16,7 +16,11 @@ entry:
 }
 
 ; CHECK-LABEL: define amdgpu_kernel void @__ig_entry(
-; CHECK: [[ARGUMENTS:%.*]] = call ptr @__ig_prepare_lane(ptr %context, i64 {{%.*}}, i64 {{%.*}}, i64 8, i32 1)
+; CHECK: [[WORKGROUP32:%.*]] = call i32 @llvm.amdgcn.workgroup.id.x()
+; CHECK: [[WORKGROUP:%.*]] = zext i32 [[WORKGROUP32]] to i64
+; CHECK: [[WORKITEM32:%.*]] = call i32 @llvm.amdgcn.workitem.id.x()
+; CHECK: [[WORKITEM:%.*]] = zext i32 [[WORKITEM32]] to i64
+; CHECK: [[ARGUMENTS:%.*]] = call ptr @__ig_prepare_lane(ptr %context, i64 [[WORKGROUP]], i64 [[WORKITEM]], i64 8, i32 1)
 ; CHECK: [[SLOT:%.*]] = getelementptr inbounds i8, ptr [[ARGUMENTS]], i64 0
 ; CHECK: [[SLOT_ADDRESS:%.*]] = call ptr @__ig_pre_load(ptr [[SLOT]], i32 0, i64 8, i64 8, i32 15)
 ; CHECK: [[ARG:%.*]] = load ptr, ptr [[SLOT_ADDRESS]], align 8
