@@ -53,8 +53,8 @@ attributes #1 = { nofree norecurse nosync nounwind memory(argmem: read) "amdgpu-
 ; Function-level memory effects and nosync are gone, and so is every
 ; "amdgpu-no-*" assertion.  Target attributes that stay true -- the cpu, the
 ; AGPR budget -- are left alone.
-; CHECK: attributes #{{[0-9]+}} = { nofree norecurse nounwind "amdgpu-agpr-alloc"="0" "target-cpu"="gfx942" }
-; CHECK: attributes #{{[0-9]+}} = { nofree norecurse nounwind "target-cpu"="gfx942" }
+; CHECK-DAG: attributes #{{[0-9]+}} = { nofree norecurse nounwind "amdgpu-agpr-alloc"="0" "target-cpu"="gfx942" }
+; CHECK-DAG: attributes #{{[0-9]+}} = { nofree norecurse nounwind "target-cpu"="gfx942" }
 ; CHECK-NOT: memory(
 ; CHECK-NOT: nosync
 ; CHECK-NOT: amdgpu-no-
