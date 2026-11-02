@@ -1,5 +1,5 @@
 // Build an NVPTX64 direct-entry image from the shared reduction source.
-// RUN: %clang --target=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -nogpulib -nogpuinc -nostdlibinc -emit-llvm -c %s -o %t.bc
+// RUN: %clang --target=nvptx64-nvidia-cuda -march=%inputgen-gpu-nvptx-arch -nogpulib -nogpuinc -nostdlibinc -emit-llvm -c %s -o %t.bc
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=vvv_foo %t.bc -o %t.linked.bc
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.linked.bc -o %t.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.ptx -o %t.image
