@@ -8,8 +8,7 @@
 static __attribute__((address_space(1))) uint64_t FactoryContextBits;
 
 // Everything a callback needs about the current GPU thread's slice, resolved
-// once on entry. Deriving the layout here rather than at each use keeps the
-// object-scan loop in findObject from recomputing it per object.
+// once on entry.
 typedef struct {
   InputGenGPUFactoryHeader *Factory;
   InputGenGPUFactorySliceHeader *Slice;
@@ -22,8 +21,7 @@ static int resolveContext(InputGenGPUFactoryHeader *Factory, SliceContext *Ctx,
                           uint64_t *ThreadIndex) {
   // The header stores the already-multiplied thread count, and only the product
   // matters to the layout.
-  if (!Factory ||
-      !inputgenGPUComputeLayout(Factory->NumGPUThreads, 1, Factory->ObjectBytes,
+  if (!inputgenGPUComputeLayout(Factory->NumGPUThreads, 1, Factory->ObjectBytes,
                                 Factory->ObjectsPerThread, &Ctx->Layout))
     return 0;
 #if defined(__AMDGCN__)
@@ -243,8 +241,6 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   SliceContext Ctx;
   currentContext(&Ctx);
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
-  if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER)
-    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
   if (!inSlice(&Ctx, Pointer, PointerAS))
     return Pointer;
   uint32_t Owner = 0, Offset = 0;
