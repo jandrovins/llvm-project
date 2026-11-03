@@ -64,10 +64,14 @@ static int currentContext(SliceContext *Ctx) {
   return resolveContext(currentFactory(), Ctx, 0);
 }
 
-static void setError(InputGenGPUFactorySliceHeader *Slice, uint32_t Error) {
-  // Preserve the first error so the launcher reports the original failure.
-  if (Slice && Slice->Error == INPUTGEN_GPU_FACTORY_ERROR_NONE)
+// Record the first error, so the launcher reports the original failure. The
+// result is what a callback returns: a replaced access must still get a
+// dereferenceable address, and the header's scratch is 8-byte aligned and all
+// supported access sizes are at most eight bytes.
+static void *fail(InputGenGPUFactorySliceHeader *Slice, uint32_t Error) {
+  if (Slice->Error == INPUTGEN_GPU_FACTORY_ERROR_NONE)
     Slice->Error = Error;
+  return &Slice->ErrorScratch;
 }
 
 static int rangeInSlice(uint64_t Offset, uint64_t Size, uint64_t SliceBytes) {
@@ -89,13 +93,13 @@ static char *getObject(const SliceContext *Ctx, uint32_t ObjectIndex) {
   // is ObjectCount rather than ObjectsPerThread because slots past the
   // allocation watermark are not yet logically live.
   if (ObjectIndex >= Ctx->Slice->ObjectCount) {
-    setError(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
+    fail(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
     return 0;
   }
   uint64_t Offset = inputgenGPUObjectOffset(&Ctx->Layout, ObjectIndex);
   if (!rangeInSlice(Offset, Ctx->Layout.ObjectSlotBytes,
                     Ctx->Layout.SliceBytes)) {
-    setError(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
+    fail(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
     return 0;
   }
   return (char *)Ctx->Slice + Offset;
@@ -105,7 +109,7 @@ static char *allocateObject(const SliceContext *Ctx, uint32_t ObjectIndex) {
   // Make the next preallocated slot logically live without growing the slice.
   if (ObjectIndex != Ctx->Slice->ObjectCount ||
       ObjectIndex >= Ctx->Layout.ObjectsPerThread) {
-    setError(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
+    fail(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
     return 0;
   }
   ++Ctx->Slice->ObjectCount;
@@ -142,7 +146,7 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
         Slice->ObjectCount > Ctx.Layout.ObjectsPerThread ||
         Slice->RelationCount >= Ctx.Layout.ObjectsPerThread ||
         Slice->RelationCount + 1 != Slice->ObjectCount) {
-      setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
+      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
       return 0;
     }
   } else {
@@ -164,14 +168,6 @@ int32_t __ig_error_pending(void) {
   SliceContext Ctx;
   return currentContext(&Ctx) &&
          Ctx.Slice->Error != INPUTGEN_GPU_FACTORY_ERROR_NONE;
-}
-
-static void *failureAddress(InputGenGPUFactorySliceHeader *Slice,
-                            void *OriginalPointer) {
-  // A replaced access must still receive a dereferenceable address after a
-  // recorded callback error. The slice header is naturally 8-byte aligned and
-  // all supported access sizes are at most eight bytes.
-  return Slice ? (void *)&Slice->ErrorScratch : OriginalPointer;
 }
 
 static uint64_t generatedBits(int32_t TypeId, int64_t Size, int *IsValid) {
@@ -209,7 +205,7 @@ static char *findObject(const SliceContext *Ctx, void *Pointer,
 
   if (Size <= 0 || Size > 8 || Alignment <= 0 ||
       ((uint64_t)Alignment & ((uint64_t)Alignment - 1)) != 0) {
-    setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
     return 0;
   }
 
@@ -225,7 +221,7 @@ static char *findObject(const SliceContext *Ctx, void *Pointer,
     if (Offset > Capacity || (uint64_t)Size > Capacity - Offset)
       continue;
     if ((Address & ((uintptr_t)Alignment - 1)) != 0) {
-      setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
       return 0;
     }
     *ObjectIndex = Index;
@@ -235,7 +231,7 @@ static char *findObject(const SliceContext *Ctx, void *Pointer,
 
   // In the slice but not in any object's data range: the slice header, a
   // table, an unallocated slot, or an object's mask or saved region.
-  setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+  fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
   return 0;
 }
 
@@ -260,31 +256,28 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   char *Object = findObject(&Ctx, Pointer, PointerAS, ValueSize, Alignment,
                             &Owner, &Offset, &IsFactoryAddress);
   if (!Object)
-    return IsFactoryAddress ? failureAddress(Slice, Pointer) : Pointer;
+    return IsFactoryAddress ? (void *)&Slice->ErrorScratch : Pointer;
 
   char *Data = Object;
   unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
   if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER) {
     // Pointer slots record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *)) {
-      setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-      return failureAddress(Slice, Pointer);
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
     }
     InputGenGPUFactoryPointerRelation *Relation =
         findRelation(&Ctx, Owner, Offset);
     if (!Relation) {
       // Generation reserves the target object; replay requires its relation.
       if (Ctx.Factory->Mode != INPUTGEN_MODE_GENERATE) {
-        setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
-        return failureAddress(Slice, Pointer);
+        return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
       }
       if (Slice->RelationCount + 1 >= Ctx.Layout.ObjectsPerThread) {
-        setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-        return failureAddress(Slice, Pointer);
+        return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
       }
       uint32_t Target = Slice->ObjectCount;
       if (!allocateObject(&Ctx, Target))
-        return failureAddress(Slice, Pointer);
+        return &Slice->ErrorScratch;
       Relation = &relationTable(&Ctx)[Slice->RelationCount++];
       Relation->OwnerObject = Owner;
       Relation->SlotOffset = Offset;
@@ -294,7 +287,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     char *Target = getObject(&Ctx, Relation->TargetObject);
     if (!Target ||
         Relation->TargetOffset > objectCapacity(&Ctx, Relation->TargetObject))
-      return failureAddress(Slice, Pointer);
+      return &Slice->ErrorScratch;
     *(void **)(Data + Offset) = Target + Relation->TargetOffset;
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
       Mask[Offset + I] |= INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_POINTER;
@@ -304,16 +297,14 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   int IsValid = 0;
   uint64_t Bits = generatedBits(ValueTypeId, ValueSize, &IsValid);
   if (!IsValid) {
-    setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-    return failureAddress(Slice, Pointer);
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
   }
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     unsigned char State = Mask[Offset + I];
     if (State & (INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_WRITTEN))
       continue;
     if (Ctx.Factory->Mode == INPUTGEN_MODE_REPLAY) {
-      setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
-      return failureAddress(Slice, Pointer);
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
     }
     // First reads become input; a prior write supplies the current value.
     Data[Offset + I] = (char)(Bits >> (I * 8));
@@ -329,15 +320,14 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return Pointer;
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
   if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER) {
-    setError(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-    return failureAddress(Slice, Pointer);
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
   }
   uint32_t Owner = 0, Offset = 0;
   int IsFactoryAddress = 0;
   char *Object = findObject(&Ctx, Pointer, PointerAS, ValueSize, Alignment,
                             &Owner, &Offset, &IsFactoryAddress);
   if (!Object)
-    return IsFactoryAddress ? failureAddress(Slice, Pointer) : Pointer;
+    return IsFactoryAddress ? (void *)&Slice->ErrorScratch : Pointer;
   char *Data = Object;
   unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
   char *Saved = (char *)(Mask + Ctx.Layout.ObjectBytes);
