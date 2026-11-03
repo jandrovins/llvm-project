@@ -62,15 +62,11 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
   return Size == 1 || Size == 2 || Size == 4 || Size == 8;
 }
 
-// Keep the device callback ABI independent of llvm::Type::TypeID, whose values
-// are an LLVM implementation detail.  These literals must stay equal to the
-// INPUTGEN_GPU_VALUE_* enumerators in compiler-rt's
-// lib/inputgen_gpu/inputgen_gpu_instrumentor_abi.h: integer 1, float 2,
-// double 3, pointer 4.  LLVM cannot include a compiler-rt header, so nothing
-// enforces that at compile time; a divergence shows up as a device
-// INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end
-// offload/test/tools/inputgen-gpu tests.  The callbacks support only this
-// small, deliberate type set.
+// Keep the device callback ABI independent of llvm::Type::TypeID. These
+// literals must equal the INPUTGEN_GPU_VALUE_* enumerators in compiler-rt's
+// lib/inputgen_gpu/inputgen_gpu_instrumentor_abi.h. LLVM cannot include a
+// compiler-rt header, so nothing enforces that at compile time; a divergence
+// shows up as a device INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end tests.
 uint32_t getInputGenGPUValueKind(Type *Ty) {
   if (Ty->isIntegerTy())
     return 1;
@@ -147,21 +143,11 @@ bool collectInstrumentedFunctions(Function *EntryFn,
   return true;
 }
 
-// Discard the attributes instrumentation invalidates.
-//
-// An instrumented function gains calls into the InputGen runtime, which reads
-// and writes memory no argument of that function can reach: the launch-wide
-// factory context, the slice header and its relation table, and the mask and
-// saved regions beside each object's data.  It also writes through pointers the
-// original body only read, because a pre-load fabricates the value it is about
-// to hand back.
-//
-// Attributes the frontend inferred from the uninstrumented body no longer
-// describe it.  Left in place they are not merely stale, they are false, and an
-// optimizer entitled to believe them may reorder, hoist, or delete the very
-// accesses this pass exists to observe.  Drop them before anything downstream
-// reads them.  Removing an attribute is always conservative; the cost is
-// optimization quality inside a function that is being instrumented anyway.
+// Discard the attributes instrumentation invalidates. An instrumented function
+// gains runtime calls that touch memory no argument can reach, and it writes
+// through pointers the original body only read. Attributes inferred from that
+// body are now false, and an optimizer believing them may reorder or delete the
+// accesses this pass exists to observe.
 void dropInvalidatedAttributes(Function &Fn) {
   // Remove the memory effects rather than widening them to readwrite: the two
   // mean the same thing, but an absent attribute cannot go stale again.
@@ -178,21 +164,13 @@ void dropInvalidatedAttributes(Function &Fn) {
     if (Arg.getType()->isPointerTy())
       Fn.removeParamAttrs(Arg.getArgNo(), InvalidatedPointerAttrs);
 
-  // The "amdgpu-no-*" attributes each assert that the function needs none of
-  // some implicit kernel input.  The device runtime reads the hardware
-  // workgroup and workitem IDs to locate this thread's slice, so an
-  // instrumented function needs inputs its uninstrumented body did not.
-  //
-  // These must be removed rather than left to be recomputed.  AMDGPUAttributor
-  // seeds an existing attribute as a known fact instead of re-deriving it, so a
-  // stale one is believed: the caller never passes the implicit inputs, the
-  // runtime reads a garbage thread index, and resolving the slice fails.  Every
-  // callback then returns its pointer untouched, which is silent -- the program
-  // reads zeroed factory memory, no input is recorded, and no error is set.
-  //
-  // Drop all of them rather than the two the runtime happens to read today;
-  // this pass cannot know what the runtime it links will need, and asserting
-  // that a function needs nothing is the only unsafe answer.
+  // Each "amdgpu-no-*" attribute asserts that the function needs no such
+  // implicit kernel input, but the runtime reads hardware IDs to locate this
+  // thread's slice. AMDGPUAttributor believes an existing attribute instead of
+  // re-deriving it, so a stale one gives the runtime a garbage thread index,
+  // and every callback then silently returns its pointer: no input is recorded
+  // and no error is set. Drop them all, since this pass cannot know what its
+  // runtime will need.
   SmallVector<StringRef> StaleTargetAttrs;
   for (const Attribute &A : Fn.getAttributes().getFnAttrs())
     if (A.isStringAttribute() && A.getKindAsString().starts_with("amdgpu-no-"))
@@ -269,10 +247,9 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
         Twine("InputGen GPU objects do not support the return type of '") +
             EntryFunctionName + "'");
 
-  // The launcher passes the opaque factory context followed by the current
-  // OpenMP kernel-launch-environment slot. InputGen does not use the latter:
-  // it is present solely to satisfy the current libomptarget kernel ABI and
-  // must never become a generated InputGen object.
+  // The launcher passes the opaque factory context, then the OpenMP
+  // kernel-launch-environment slot that only satisfies libomptarget's kernel
+  // ABI.
   FunctionType *EntryPointTy =
       FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy, IIRB.PtrTy},
                         /*isVarArg=*/false);
@@ -285,11 +262,9 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   Context->setName("context");
   EntryPoint->getArg(1)->setName("dyn_ptr");
 
-  // Start the wrapper body with a normal IRBuilder so its scalar loads remain
-  // visible to the later Instrumentor pass.
+  // Use a plain IRBuilder: InstrumentorIRBuilder's bookkeeping skips
+  // pass-created instructions, while the scalar argument loads need hooks.
   BasicBlock *EntryBB = BasicBlock::Create(IIRB.Ctx, "entry", EntryPoint);
-  // Do not use InstrumentorIRBuilder here: its bookkeeping intentionally
-  // skips pass-created instructions, while scalar argument loads need hooks.
   IRBuilder<> IRB(EntryBB);
 
   // Ask the device runtime to initialize or validate this thread's slice and
@@ -303,9 +278,8 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                      {Context, ConstantInt::get(IIRB.Int64Ty, ArgumentBytes)},
                      "inputgen.arguments");
 
-  // A failed slice initialization has no valid argument object. Return before
-  // any wrapper load can dereference the null result; the device runtime keeps
-  // its per-GPU-thread error for the launcher to copy back.
+  // A failed slice initialization has no argument object, so return before any
+  // load dereferences null. The runtime keeps its error for the launcher.
   BasicBlock *AbortBB =
       BasicBlock::Create(IIRB.Ctx, "inputgen.abort", EntryPoint);
   BasicBlock *ContinueBB =
@@ -339,7 +313,6 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
     IRB.CreateCall(StoreResult, {IRB.CreateZExtOrTrunc(Bits, IIRB.Int64Ty),
                                  ConstantInt::get(IIRB.Int32Ty, RetBytes)});
   }
-  // Complete the kernel and retain the values needed to filter result stores.
   IRB.CreateRetVoid();
 
   Instrumented.insert(EntryPoint);
@@ -352,9 +325,8 @@ public:
       : Instrumented(Instrumented) {}
 
   // Instrument supported generic-address-space accesses in the selected
-  // direct-call closure. The callbacks determine whether an individual pointer
-  // belongs to an InputGen object; restricting this to original arguments
-  // would miss nested pointers and helper-function arguments.
+  // closure. The callbacks decide whether a pointer belongs to an InputGen
+  // object.
   bool shouldInstrumentMemory(Instruction &I) const {
     Type *ValueTy = getLoadStoreType(&I);
     bool IsPointerLoad = isa<LoadInst>(I) && ValueTy->isPointerTy();
