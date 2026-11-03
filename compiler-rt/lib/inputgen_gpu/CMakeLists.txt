@@ -1,34 +1,22 @@
 add_compiler_rt_component(inputgen-gpu)
 
-# The host codec owns the factory and input-file protocols.  It is a regular
-# C++17 library and must never inherit the freestanding GPU runtime flags.
+# The host codec must never inherit the freestanding GPU runtime flags.
 if(NOT COMPILER_RT_GPU_BUILD)
   add_library(inputgen_gpu_host STATIC
     host/InputGenGPUCodec.cpp)
   target_compile_features(inputgen_gpu_host PUBLIC cxx_std_17)
   target_include_directories(inputgen_gpu_host
     PUBLIC
-      $<BUILD_INTERFACE:${COMPILER_RT_SOURCE_DIR}/include>
-      $<INSTALL_INTERFACE:include>)
+      ${COMPILER_RT_SOURCE_DIR}/include)
   set_target_properties(inputgen_gpu_host PROPERTIES
     FOLDER "compiler-rt/Libraries"
     POSITION_INDEPENDENT_CODE ON)
   add_dependencies(inputgen-gpu inputgen_gpu_host)
 
-  install(TARGETS inputgen_gpu_host
-    ARCHIVE DESTINATION lib${LLVM_LIBDIR_SUFFIX}
-    COMPONENT inputgen-gpu)
-  install(FILES
-      ${COMPILER_RT_SOURCE_DIR}/include/inputgen_gpu/InputGenGPUCodec.h
-    DESTINATION include/inputgen_gpu
-    COMPONENT inputgen-gpu)
   return()
 endif()
 
-# Build the device-only runtime for GPU compiler-rt configurations.  The
-# instrumentation pass consumes the linked bitcode module, while the archive
-# keeps the sources available to regular compiler-rt build machinery.
-
+# The device runtime. The pass consumes the linked bitcode module.
 foreach(arch ${COMPILER_RT_SUPPORTED_ARCH})
   if(NOT "${arch}" MATCHES "^(amdgpu|amdgcn|nvptx64)$")
     continue()

@@ -1,8 +1,5 @@
-# The launcher shares the factory and input-file protocols with compiler-rt's
-# host codec.  Offload is routinely built without compiler-rt (see
-# openmp/docs/Building.md), so skip the tool rather than failing the configure.
-# This must return before add_offload_tool so that dependents can test for the
-# target instead of referring to one that was never created.
+# Offload is routinely built without compiler-rt (see openmp/docs/Building.md), so
+# skip the tool, before creating its target, rather than failing the configure.
 if(NOT TARGET inputgen_gpu_host)
   message(STATUS "Skipping llvm-inputgen-gpu: compiler-rt's inputgen_gpu_host "
                  "target is not available")
