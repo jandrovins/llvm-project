@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 5 record, strict parsing of malformed
+// Pin the exact bytes of a version 6 record, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -37,11 +37,10 @@ static Bytes expectedRecord() {
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
   put(B, 16, 8);                    // ArgumentBytes.
-  for (uint32_t V : {5, 1, 2, 3})   // Version, teams, threads, slots.
+  for (uint32_t V : {6, 1, 2, 3})   // Version, teams, threads, slots.
     put(B, V, 4);
-  // Thread 0: two objects, one relation.
+  // Thread 0: two objects, so one relation.
   put(B, 2, 4);
-  put(B, 1, 4);
   // Object 0: the pointer slot at 0 is excluded, and 8..14 is one run.
   put(B, 1, 4);
   put(B, 8, 4);
@@ -61,9 +60,8 @@ static Bytes expectedRecord() {
   // Relation: {owner 0, slot 0} -> {target 1, offset 0}.
   for (uint32_t V : {0, 0, 1, 0})
     put(B, V, 4);
-  // Thread 1: one object, no relations, one single-byte run.
+  // Thread 1: one object, so no relations, and one single-byte run.
   put(B, 1, 4);
-  put(B, 0, 4);
   put(B, 1, 4);
   put(B, 0, 4);
   put(B, 1, 4);
@@ -78,16 +76,15 @@ enum : size_t {
   VersionAt = 24,
   NumTeamsAt = 28,
   ObjectCountAt = 40,
-  RelationCountAt = 44,
-  Run0OffsetAt = 52,
-  Run0SizeAt = 56,
-  Run2OffsetAt = 82,
-  OwnerAt = 98,
-  SlotAt = 102,
-  TargetAt = 106,
-  TargetOffsetAt = 110,
-  Thread1ObjectCountAt = 114,
-  RecordSize = 135,
+  Run0OffsetAt = 48,
+  Run0SizeAt = 52,
+  Run2OffsetAt = 78,
+  OwnerAt = 94,
+  SlotAt = 98,
+  TargetAt = 102,
+  TargetOffsetAt = 106,
+  Thread1ObjectCountAt = 110,
+  RecordSize = 127,
 };
 
 static std::string Path;
@@ -134,8 +131,6 @@ static Factory generate() {
   const InputGenGPUFactoryHeader *Layout = headerOf(F);
   InputGenGPUFactorySliceHeader *Slice = sliceHeader(F, 1);
   Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
-  Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
-  Slice->SliceIndex = 1;
   Slice->ObjectCount = 1;
   Slice->ArgumentBytes = 16;
   char *Data =
@@ -173,7 +168,7 @@ static void checkReplayFactory() {
   assert(Header->ThreadsPerTeam == 2 && Header->NumGPUThreads == 2);
 
   InputGenGPUFactorySliceHeader *S0 = sliceHeader(F, 0);
-  assert(S0->ObjectCount == 2 && S0->RelationCount == 1);
+  assert(S0->ObjectCount == 2);
   assert(S0->ArgumentBytes == 16 && S0->Error == 0);
   const char *Base = reinterpret_cast<const char *>(S0);
   auto *Relation = reinterpret_cast<const InputGenGPUFactoryPointerRelation *>(
@@ -195,7 +190,7 @@ static void checkReplayFactory() {
   assert(Object1[Layout->ObjectBytes + 8] == 0);
 
   InputGenGPUFactorySliceHeader *S1 = sliceHeader(F, 1);
-  assert(S1->ObjectCount == 1 && S1->RelationCount == 0);
+  assert(S1->ObjectCount == 1);
   const char *Data1 =
       reinterpret_cast<const char *>(S1) + inputgenGPUObjectOffset(Layout, 0);
   assert(Data1[0] == 0x2a &&
@@ -280,7 +275,7 @@ static void checkMalformed(const Bytes &Good) {
 
   rejects(with32(Good, 0, 0x12345678), Unsupported);
   rejects(with32(Good, VersionAt, 4), Unsupported);
-  rejects(with32(Good, VersionAt, 6), Unsupported);
+  rejects(with32(Good, VersionAt, 5), Unsupported);
   rejects(Good + "x", "invalid trailing data");
 
   // Geometry and argument size.
@@ -289,13 +284,10 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, ArgumentBytesAt, 72), Invalid);
 
   // Object and relation counts.
-  rejects(with32(with32(Good, ObjectCountAt, 0), RelationCountAt, 0), Invalid);
-  rejects(with32(with32(Good, ObjectCountAt, 0), RelationCountAt, 0xffffffff),
-          Invalid);
-  rejects(with32(with32(Good, ObjectCountAt, 4), RelationCountAt, 3), Invalid);
-  rejects(with32(Good, RelationCountAt, 0), Invalid);
-  rejects(with32(Good, RelationCountAt, 2), Invalid);
-  rejects(with32(Good, Thread1ObjectCountAt, 2), Invalid);
+  rejects(with32(Good, ObjectCountAt, 0), Invalid);
+  rejects(with32(Good, ObjectCountAt, 4), Invalid);
+  rejects(with32(Good, Thread1ObjectCountAt, 2),
+          "failed to read InputGen data");
 
   // Runs: past capacity, starting past capacity, overlapping the previous run.
   rejects(with32(Good, Run0SizeAt, 11), Invalid);
@@ -355,13 +347,7 @@ static void checkRejectedWrites() {
   auto Slice1 = [](Factory &F) { return sliceHeader(F, 1); };
 
   rejectedWrite([&](Factory &F) { Slice1(F)->Error = 2; }, Reported2);
-  // A reported error wins over a wrong index or wrong counts.
-  rejectedWrite(
-      [&](Factory &F) {
-        Slice1(F)->Error = 2;
-        Slice1(F)->SliceIndex = 7;
-      },
-      Reported2);
+  // A reported error wins over wrong counts.
   rejectedWrite(
       [&](Factory &F) {
         Slice1(F)->Error = 2;
@@ -371,11 +357,8 @@ static void checkRejectedWrites() {
 
   // Fields written by the device.
   rejectedWrite([&](Factory &F) { Slice1(F)->Magic = 0; });
-  rejectedWrite([&](Factory &F) { Slice1(F)->Version = 4; });
-  rejectedWrite([&](Factory &F) { Slice1(F)->SliceIndex = 7; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ObjectCount = 0; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ObjectCount = 4; });
-  rejectedWrite([&](Factory &F) { Slice1(F)->RelationCount = 1; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ArgumentBytes = 8; });
   rejectedWrite([&](Factory &F) {
     Slice1(F)->ArgumentBytes = 72;

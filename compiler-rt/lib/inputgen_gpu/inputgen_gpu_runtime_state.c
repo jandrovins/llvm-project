@@ -81,8 +81,6 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   // Mark the slice as reached in both modes, so that the host rejects a slice
   // no thread prepared instead of reading its empty result as success.
   Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
-  Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
-  Slice->SliceIndex = (uint32_t)ThreadIndex;
   // The arguments must fit an object. On replay the host rebuilt the slice from
   // a validated record, so what is left to check is that this image is the
   // function that was recorded.
@@ -162,7 +160,7 @@ findRelation(InputGenGPUFactorySliceHeader *Slice, uint32_t Owner,
              uint32_t Offset) {
   // Find the target object already assigned to this pointer slot.
   InputGenGPUFactoryPointerRelation *Relations = relationTable(Slice);
-  for (uint32_t I = 0; I < Slice->RelationCount; ++I)
+  for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
     if (Relations[I].OwnerObject == Owner && Relations[I].SlotOffset == Offset)
       return &Relations[I];
   return 0;
@@ -193,7 +191,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
         return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
       if (Slice->ObjectCount >= Factory->ObjectsPerThread)
         return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-      Relation = &relationTable(Slice)[Slice->RelationCount++];
+      Relation = &relationTable(Slice)[Slice->ObjectCount - 1];
       Relation->OwnerObject = Owner;
       Relation->SlotOffset = Offset;
       Relation->TargetObject = Slice->ObjectCount++;

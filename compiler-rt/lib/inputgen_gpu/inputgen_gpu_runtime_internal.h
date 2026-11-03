@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 5u
+#define INPUTGEN_GPU_FACTORY_VERSION 6u
 #define INPUTGEN_GPU_FACTORY_SLICE_MAGIC 0x4947534Cu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
@@ -68,17 +68,15 @@ enum {
 // Records one GPU thread's fixed slice, allocator state, and return value.
 typedef struct InputGenGPUFactorySliceHeader {
   uint32_t Magic;
-  uint32_t Version;
   uint32_t Error;
-  uint32_t SliceIndex;
+  // Includes object zero. Each later object has one relation.
   uint32_t ObjectCount;
-  uint32_t RelationCount;
+  uint32_t ResultSize;
   uint64_t ArgumentBytes;
   uint64_t ResultBits;
   // Aligned fallback storage returned after a callback error so the rewritten
   // immediate access can complete and the launcher can report the error.
   uint64_t ErrorScratch;
-  uint32_t ResultSize;
 } InputGenGPUFactorySliceHeader;
 
 // The single definition of the factory's byte layout.  A factory is its header,
@@ -118,12 +116,6 @@ typedef struct InputGenGPUInputFileHeader {
   uint32_t NumThreads;
   uint32_t ObjectsPerThread;
 } InputGenGPUInputFileHeader;
-
-// Counts one GPU thread's serialized objects and pointer relations.
-typedef struct InputGenGPUInputFileThreadHeader {
-  uint32_t ObjectCount;
-  uint32_t RelationCount;
-} InputGenGPUInputFileThreadHeader;
 
 // Each object on disk is a uint32_t count of the runs that follow it.  This
 // describes one contiguous recorded scalar-input range within an object.

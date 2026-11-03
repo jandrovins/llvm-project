@@ -33,7 +33,7 @@ int main(void) {
       (InputGenGPUFactorySliceHeader *)(Factory + ((sizeof(*Header) + 7) &
                                                    ~((uint64_t)7)));
   printf("generate=%d objects=%u relations=%u\n", *Value, Slice->ObjectCount,
-         Slice->RelationCount);
+         Slice->ObjectCount - 1);
 
   Header->Mode = INPUTGEN_MODE_REPLAY;
   Arguments = __ig_prepare_thread(Factory, 8);
@@ -53,7 +53,7 @@ int main(void) {
   Value =
       (int *)__ig_pre_load(NestedPointer, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
   printf("nested=%d objects=%u/%u relations=%u/%u\n", *Value,
-         Slice->ObjectCount, Header->ObjectsPerThread, Slice->RelationCount,
+         Slice->ObjectCount, Header->ObjectsPerThread, Slice->ObjectCount - 1,
          Header->ObjectsPerThread - 1);
 
   Header->Mode = INPUTGEN_MODE_REPLAY;

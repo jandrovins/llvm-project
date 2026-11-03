@@ -92,11 +92,10 @@ Error walkRecord(std::string_view Body,
   const Error Invalid("invalid InputGen data file '" + Filename + "'");
   for (uint32_t ThreadIndex = 0; ThreadIndex < Geometry.NumGPUThreads;
        ++ThreadIndex) {
-    InputGenGPUInputFileThreadHeader Thread;
-    if (!take(Body, Thread))
+    uint32_t ObjectCount;
+    if (!take(Body, ObjectCount))
       return Truncated;
-    if (!Thread.ObjectCount || Thread.ObjectCount > Header.ObjectsPerThread ||
-        Thread.RelationCount + 1 != Thread.ObjectCount)
+    if (!ObjectCount || ObjectCount > Header.ObjectsPerThread)
       return Invalid;
 
     uint8_t *SliceStart =
@@ -104,13 +103,11 @@ Error walkRecord(std::string_view Body,
     if (Out) {
       auto *Slice =
           reinterpret_cast<InputGenGPUFactorySliceHeader *>(SliceStart);
-      Slice->ObjectCount = Thread.ObjectCount;
-      Slice->RelationCount = Thread.RelationCount;
+      Slice->ObjectCount = ObjectCount;
       Slice->ArgumentBytes = Header.ArgumentBytes;
     }
 
-    for (uint32_t ObjectIndex = 0; ObjectIndex < Thread.ObjectCount;
-         ++ObjectIndex) {
+    for (uint32_t ObjectIndex = 0; ObjectIndex < ObjectCount; ++ObjectIndex) {
       uint32_t NumRuns;
       if (!take(Body, NumRuns))
         return Truncated;
@@ -138,7 +135,7 @@ Error walkRecord(std::string_view Body,
       }
     }
 
-    for (uint32_t I = 0; I < Thread.RelationCount; ++I) {
+    for (uint32_t I = 0; I + 1 < ObjectCount; ++I) {
       InputGenGPUFactoryPointerRelation Relation;
       if (!take(Body, Relation))
         return Truncated;
@@ -147,8 +144,8 @@ Error walkRecord(std::string_view Body,
       uint64_t TargetCapacity = Relation.TargetObject == 0
                                     ? Header.ArgumentBytes
                                     : Header.ObjectBytes;
-      if (Relation.OwnerObject >= Thread.ObjectCount ||
-          Relation.TargetObject >= Thread.ObjectCount ||
+      if (Relation.OwnerObject >= ObjectCount ||
+          Relation.TargetObject >= ObjectCount ||
           Relation.SlotOffset > OwnerCapacity ||
           sizeof(uint64_t) > OwnerCapacity - Relation.SlotOffset ||
           Relation.TargetOffset > TargetCapacity)
@@ -162,14 +159,6 @@ Error walkRecord(std::string_view Body,
     return Error("invalid trailing data in InputGen data file '" + Filename +
                  "'");
   return Error();
-}
-
-// Only a thread that reached __ig_prepare_thread writes a valid header. Its
-// other fields are in memory user code shares, so the host checks them before
-// they index host memory.
-bool sliceHeaderIsValid(const InputGenGPUFactorySliceHeader &Slice) {
-  return Slice.Magic == INPUTGEN_GPU_FACTORY_SLICE_MAGIC &&
-         Slice.Version == INPUTGEN_GPU_FACTORY_VERSION;
 }
 
 Error invalidSlice(uint32_t ThreadIndex) {
@@ -229,7 +218,10 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
         Value.data() + inputgenGPUSliceOffset(&Geometry, ThreadIndex);
     auto &Slice =
         *reinterpret_cast<const InputGenGPUFactorySliceHeader *>(SliceStart);
-    if (!sliceHeaderIsValid(Slice))
+    // Only a thread that reached __ig_prepare_thread writes the magic. The
+    // other fields are in memory user code shares, so check them before they
+    // index host memory. A reported error wins.
+    if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
       return invalidSlice(ThreadIndex);
     if (Slice.Error)
       return Error("device GPU thread " + std::to_string(ThreadIndex) +
@@ -237,15 +229,12 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
                    std::to_string(Slice.Error));
     if (ThreadIndex == 0)
       Header.ArgumentBytes = Slice.ArgumentBytes;
-    if (Slice.SliceIndex != ThreadIndex || !Slice.ObjectCount ||
-        Slice.ObjectCount > Config.ObjectsPerThread ||
-        Slice.RelationCount + 1 != Slice.ObjectCount ||
+    if (!Slice.ObjectCount || Slice.ObjectCount > Config.ObjectsPerThread ||
         Slice.ArgumentBytes > Config.ObjectBytes ||
         Slice.ArgumentBytes != Header.ArgumentBytes)
       return invalidSlice(ThreadIndex);
 
-    Append(InputGenGPUInputFileThreadHeader{Slice.ObjectCount,
-                                            Slice.RelationCount});
+    Append(Slice.ObjectCount);
     for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
          ++ObjectIndex) {
       const uint8_t *Data =
@@ -281,7 +270,7 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
     auto *Relations =
         reinterpret_cast<const InputGenGPUFactoryPointerRelation *>(
             SliceStart + sizeof(InputGenGPUFactorySliceHeader));
-    for (uint32_t I = 0; I < Slice.RelationCount; ++I)
+    for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
       Append(Relations[I]);
   }
   Buffer.replace(0, sizeof(Header), reinterpret_cast<const char *>(&Header),
@@ -311,7 +300,7 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
        ++ThreadIndex) {
     auto &Slice = *reinterpret_cast<const InputGenGPUFactorySliceHeader *>(
         Value.data() + inputgenGPUSliceOffset(&Geometry, ThreadIndex));
-    if (!sliceHeaderIsValid(Slice) || Slice.SliceIndex != ThreadIndex)
+    if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
       return invalidSlice(ThreadIndex);
     Results.push_back(
         {ThreadIndex, Slice.Error, Slice.ResultSize, Slice.ResultBits});
