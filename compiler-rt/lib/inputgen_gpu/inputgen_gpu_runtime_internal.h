@@ -97,13 +97,17 @@ inputgenGPUObjectOffset(const InputGenGPUFactoryHeader *Factory,
          (uint64_t)ObjectIndex * 3 * Factory->ObjectBytes;
 }
 
-// A slice ends where the object after its last slot would start.
+// Bytes of one slice: it ends where an object after its last slot would start.
+static inline uint64_t
+inputgenGPUSliceBytes(const InputGenGPUFactoryHeader *Factory) {
+  return inputgenGPUObjectOffset(Factory, Factory->ObjectsPerThread);
+}
+
 static inline uint64_t
 inputgenGPUSliceOffset(const InputGenGPUFactoryHeader *Factory,
                        uint32_t ThreadIndex) {
   return sizeof(InputGenGPUFactoryHeader) +
-         (uint64_t)ThreadIndex *
-             inputgenGPUObjectOffset(Factory, Factory->ObjectsPerThread);
+         (uint64_t)ThreadIndex * inputgenGPUSliceBytes(Factory);
 }
 
 // Begins the on-disk input record and fixes replay-compatible geometry. Each

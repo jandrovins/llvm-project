@@ -57,9 +57,8 @@ bool isValidGeometry(const FactoryConfig &Config) {
   if (Config.ObjectsPerThread >
       (UINT64_MAX - Storage) / (3 * Config.ObjectBytes))
     return false;
-  uint64_t SliceBytes =
-      inputgenGPUObjectOffset(&Header, Config.ObjectsPerThread);
-  return Header.NumGPUThreads <= (UINT64_MAX - sizeof(Header)) / SliceBytes;
+  return Header.NumGPUThreads <=
+         (UINT64_MAX - sizeof(Header)) / inputgenGPUSliceBytes(&Header);
 }
 
 Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {

@@ -124,7 +124,7 @@ int main() {
 
   // Outside this slice, and another address space, even with a slice address.
   passesThrough(S, Base - 8);
-  passesThrough(S, Base + inputgenGPUObjectOffset(S.Layout, 3));
+  passesThrough(S, Base + inputgenGPUSliceBytes(S.Layout));
   passesThrough(S, S.Arguments, /*AddressSpace=*/1);
 
   // A pointer load of the wrong size is error 5. A 32-bit address space does

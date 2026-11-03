@@ -68,8 +68,7 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
 
   if (Factory->Mode == INPUTGEN_MODE_GENERATE) {
     // Initialize tables and object zero; pointer loads allocate later objects.
-    __builtin_memset(
-        Slice, 0, inputgenGPUObjectOffset(Factory, Factory->ObjectsPerThread));
+    __builtin_memset(Slice, 0, inputgenGPUSliceBytes(Factory));
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
   }
@@ -115,8 +114,7 @@ static int inSlice(const InputGenGPUFactoryHeader *Factory,
                    const InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                    int32_t PointerAS) {
   return PointerAS == 0 &&
-         (uintptr_t)Pointer - (uintptr_t)Slice <
-             inputgenGPUObjectOffset(Factory, Factory->ObjectsPerThread);
+         (uintptr_t)Pointer - (uintptr_t)Slice < inputgenGPUSliceBytes(Factory);
 }
 
 // Resolve an address in the slice to a live object's data. Slots are fixed, so
