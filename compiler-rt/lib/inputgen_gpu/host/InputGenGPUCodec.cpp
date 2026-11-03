@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <utility>
 
@@ -54,11 +56,21 @@ template <typename T> Error writeValue(FILE *File, const T &Value) {
   return Error();
 }
 
-template <typename T> Error readValue(FILE *File, T &Value) {
-  if (std::fread(&Value, sizeof(Value), 1, File) != 1)
-    return Error("failed to read InputGen data");
-  return Error();
-}
+// Reads fixed-size fields from a record held in memory.
+struct Cursor {
+  const uint8_t *Next;
+  const uint8_t *End;
+
+  size_t remaining() const { return static_cast<size_t>(End - Next); }
+
+  template <typename T> bool take(T &Value) {
+    if (remaining() < sizeof(T))
+      return false;
+    std::memcpy(&Value, Next, sizeof(T));
+    Next += sizeof(T);
+    return true;
+  }
+};
 
 // Derive the factory layout.  Every offset this file uses comes from here; see
 // inputgen_gpu_runtime_internal.h for why it must not be recomputed locally.
@@ -143,9 +155,8 @@ Error writeRecord(const std::string &Filename, const Record &Storage) {
     if (Error Failure = writeValue(File.get(), ThreadHeader))
       return Failure;
     for (const InputObject &Object : Thread.Objects) {
-      InputGenGPUInputFileObjectHeader ObjectHeader{
-          static_cast<uint32_t>(Object.Runs.size())};
-      if (Error Failure = writeValue(File.get(), ObjectHeader))
+      if (Error Failure =
+              writeValue(File.get(), static_cast<uint32_t>(Object.Runs.size())))
         return Failure;
       for (const InputRun &Run : Object.Runs) {
         InputGenGPUInputFileRunHeader RunHeader{
@@ -167,72 +178,90 @@ Error writeRecord(const std::string &Filename, const Record &Storage) {
   return Error();
 }
 
-Result<Record> readRecord(const std::string &Filename) {
-  FILE *RawFile = std::fopen(Filename.c_str(), "rb");
-  if (!RawFile)
-    return makeError("failed to open replay data file '%s'", Filename.c_str());
-  std::unique_ptr<FILE, int (*)(FILE *)> File(RawFile, &std::fclose);
+// Walk the threads of a record, whose header was already checked, validating
+// every field. With Out set, also fill the factory bytes at Out. A record is
+// walked once before its factory is allocated, so a corrupt one is an error
+// whatever geometry it claims.
+Error walkRecord(Cursor Body, const InputGenGPUInputFileHeader &Header,
+                 const InputGenGPUFactoryLayout &Layout,
+                 const std::string &Filename, uint8_t *Out) {
+  const Error Truncated("failed to read InputGen data");
+  const Error Invalid("invalid InputGen data file '" + Filename + "'");
+  for (uint32_t ThreadIndex = 0; ThreadIndex < Layout.NumThreads;
+       ++ThreadIndex) {
+    InputGenGPUInputFileThreadHeader Thread;
+    if (!Body.take(Thread))
+      return Truncated;
+    if (!Thread.ObjectCount || Thread.ObjectCount > Header.ObjectsPerThread ||
+        Thread.RelationCount + 1 != Thread.ObjectCount)
+      return Invalid;
 
-  Record Storage;
-  if (Error Failure = readValue(File.get(), Storage.Header))
-    return Failure;
-  if (Storage.Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
-      Storage.Header.Version != INPUTGEN_GPU_FACTORY_VERSION)
-    return makeError("unsupported InputGen data file '%s'", Filename.c_str());
-  Result<InputGenGPUFactoryLayout> Layout =
-      computeLayout(configFromHeader(Storage.Header));
-  if (!Layout || Storage.Header.ArgumentBytes > Storage.Header.ObjectBytes)
-    return makeError("invalid InputGen data file '%s'", Filename.c_str());
+    uint8_t *SliceStart =
+        Out ? Out + inputgenGPUSliceOffset(&Layout, ThreadIndex) : nullptr;
+    if (Out) {
+      auto *Slice =
+          reinterpret_cast<InputGenGPUFactorySliceHeader *>(SliceStart);
+      Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
+      Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
+      Slice->SliceIndex = ThreadIndex;
+      Slice->ObjectCount = Thread.ObjectCount;
+      Slice->RelationCount = Thread.RelationCount;
+      Slice->ArgumentBytes = Header.ArgumentBytes;
+    }
 
-  Storage.Threads.resize(Layout.value().NumThreads);
-  for (InputThread &Thread : Storage.Threads) {
-    InputGenGPUInputFileThreadHeader ThreadHeader{};
-    if (Error Failure = readValue(File.get(), ThreadHeader))
-      return Failure;
-    if (!ThreadHeader.ObjectCount ||
-        ThreadHeader.ObjectCount > Storage.Header.ObjectsPerThread ||
-        ThreadHeader.RelationCount + 1 != ThreadHeader.ObjectCount)
-      return makeError("invalid InputGen data file '%s'", Filename.c_str());
-    Thread.Objects.resize(ThreadHeader.ObjectCount);
-    Thread.Relations.resize(ThreadHeader.RelationCount);
-    for (size_t ObjectIndex = 0; ObjectIndex < Thread.Objects.size();
+    for (uint32_t ObjectIndex = 0; ObjectIndex < Thread.ObjectCount;
          ++ObjectIndex) {
-      InputObject &Object = Thread.Objects[ObjectIndex];
-      InputGenGPUInputFileObjectHeader ObjectHeader{};
-      if (Error Failure = readValue(File.get(), ObjectHeader))
-        return Failure;
-      Object.Runs.resize(ObjectHeader.NumRuns);
-      uint64_t Capacity = ObjectIndex == 0 ? Storage.Header.ArgumentBytes
-                                           : Storage.Header.ObjectBytes;
+      uint32_t NumRuns;
+      if (!Body.take(NumRuns))
+        return Truncated;
+      uint64_t Capacity =
+          ObjectIndex == 0 ? Header.ArgumentBytes : Header.ObjectBytes;
       uint32_t PreviousEnd = 0;
-      for (InputRun &Run : Object.Runs) {
-        InputGenGPUInputFileRunHeader RunHeader{};
-        if (Error Failure = readValue(File.get(), RunHeader))
-          return Failure;
-        if (RunHeader.Offset > Capacity ||
-            RunHeader.Size > Capacity - RunHeader.Offset ||
-            RunHeader.Offset < PreviousEnd)
-          return makeError("invalid InputGen data file '%s'", Filename.c_str());
-        Run.Offset = RunHeader.Offset;
-        Run.Bytes.resize(RunHeader.Size);
-        if (RunHeader.Size && std::fread(Run.Bytes.data(), 1, RunHeader.Size,
-                                         File.get()) != RunHeader.Size)
-          return Error("failed to read InputGen data");
-        PreviousEnd = RunHeader.Offset + RunHeader.Size;
+      for (uint32_t RunIndex = 0; RunIndex < NumRuns; ++RunIndex) {
+        InputGenGPUInputFileRunHeader Run;
+        if (!Body.take(Run))
+          return Truncated;
+        if (Run.Offset > Capacity || Run.Size > Capacity - Run.Offset ||
+            Run.Offset < PreviousEnd)
+          return Invalid;
+        if (Body.remaining() < Run.Size)
+          return Truncated;
+        if (Out) {
+          uint8_t *Data =
+              SliceStart + inputgenGPUObjectOffset(&Layout, ObjectIndex);
+          std::memcpy(Data + Run.Offset, Body.Next, Run.Size);
+          std::memset(Data + Header.ObjectBytes + Run.Offset,
+                      INPUTGEN_GPU_MASK_READ, Run.Size);
+        }
+        Body.Next += Run.Size;
+        PreviousEnd = Run.Offset + Run.Size;
       }
     }
-    for (InputGenGPUFactoryPointerRelation &Relation : Thread.Relations)
-      if (Error Failure = readValue(File.get(), Relation))
-        return Failure;
-    if (Error Failure = validateThreadLayout(
-            Thread, Storage.Header.ArgumentBytes, Storage.Header.ObjectBytes,
-            Storage.Header.ObjectsPerThread))
-      return Failure;
+
+    for (uint32_t I = 0; I < Thread.RelationCount; ++I) {
+      InputGenGPUFactoryPointerRelation Relation;
+      if (!Body.take(Relation))
+        return Truncated;
+      uint64_t OwnerCapacity =
+          Relation.OwnerObject == 0 ? Header.ArgumentBytes : Header.ObjectBytes;
+      uint64_t TargetCapacity = Relation.TargetObject == 0
+                                    ? Header.ArgumentBytes
+                                    : Header.ObjectBytes;
+      if (Relation.OwnerObject >= Thread.ObjectCount ||
+          Relation.TargetObject >= Thread.ObjectCount ||
+          Relation.SlotOffset > OwnerCapacity ||
+          sizeof(uint64_t) > OwnerCapacity - Relation.SlotOffset ||
+          Relation.TargetOffset > TargetCapacity)
+        return Error("invalid InputGen pointer relationship");
+      if (Out)
+        reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
+            SliceStart + Layout.RelationTableOffset)[I] = Relation;
+    }
   }
-  if (std::fgetc(File.get()) != EOF)
-    return makeError("invalid trailing data in InputGen data file '%s'",
-                     Filename.c_str());
-  return Storage;
+  if (Body.remaining())
+    return Error("invalid trailing data in InputGen data file '" + Filename +
+                 "'");
+  return Error();
 }
 
 Result<Record> serializeFactory(const Factory &Value) {
@@ -348,59 +377,30 @@ Result<Record> serializeFactory(const Factory &Value) {
 } // namespace
 
 Result<Factory> createReplayFactory(const std::string &Filename) {
-  Result<Record> RecordOrErr = readRecord(Filename);
-  if (!RecordOrErr)
-    return RecordOrErr.error();
-  const Record &Storage = RecordOrErr.value();
-  FactoryConfig Config = configFromHeader(Storage.Header);
-  Result<InputGenGPUFactoryLayout> LayoutOrErr = computeLayout(Config);
-  if (!LayoutOrErr)
-    return LayoutOrErr.error();
-  const InputGenGPUFactoryLayout &Layout = LayoutOrErr.value();
-  std::vector<uint8_t> Bytes(Layout.TotalBytes, 0);
+  std::ifstream File(Filename, std::ios::binary);
+  if (!File)
+    return Error("failed to open replay data file '" + Filename + "'");
+  std::vector<char> Buffer((std::istreambuf_iterator<char>(File)), {});
+  const uint8_t *Start = reinterpret_cast<const uint8_t *>(Buffer.data());
+  Cursor Body{Start, Start + Buffer.size()};
 
-  for (uint32_t ThreadIndex = 0; ThreadIndex < Layout.NumThreads;
-       ++ThreadIndex) {
-    const InputThread &Thread = Storage.Threads[ThreadIndex];
-    if (Error Failure = validateThreadLayout(
-            Thread, Storage.Header.ArgumentBytes, Storage.Header.ObjectBytes,
-            Storage.Header.ObjectsPerThread))
-      return Failure;
-    uint8_t *SliceStart =
-        Bytes.data() + inputgenGPUSliceOffset(&Layout, ThreadIndex);
-    auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(SliceStart);
-    Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
-    Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
-    Slice->SliceIndex = ThreadIndex;
-    Slice->ObjectCount = static_cast<uint32_t>(Thread.Objects.size());
-    Slice->RelationCount = static_cast<uint32_t>(Thread.Relations.size());
-    Slice->ArgumentBytes = Storage.Header.ArgumentBytes;
-    for (uint32_t ObjectIndex = 0; ObjectIndex < Thread.Objects.size();
-         ++ObjectIndex) {
-      const InputObject &SerializedObject = Thread.Objects[ObjectIndex];
-      uint64_t Capacity = ObjectIndex == 0 ? Storage.Header.ArgumentBytes
-                                           : Storage.Header.ObjectBytes;
-      uint64_t ObjectOffset = inputgenGPUObjectOffset(&Layout, ObjectIndex);
-      if (ObjectOffset > Layout.SliceBytes ||
-          Layout.ObjectSlotBytes > Layout.SliceBytes - ObjectOffset)
-        return Error("InputGen replay object does not fit in its slice");
-      uint8_t *Data = SliceStart + ObjectOffset;
-      uint8_t *Mask = Data + Storage.Header.ObjectBytes;
-      for (const InputRun &Run : SerializedObject.Runs) {
-        if (Run.Offset > Capacity || Run.Bytes.size() > Capacity - Run.Offset)
-          return Error("invalid replay run");
-        std::memcpy(Data + Run.Offset, Run.Bytes.data(), Run.Bytes.size());
-        std::memset(Mask + Run.Offset, INPUTGEN_GPU_MASK_READ,
-                    Run.Bytes.size());
-      }
-    }
-    auto *Relations = reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
-        SliceStart + Layout.RelationTableOffset);
-    for (uint32_t I = 0; I < Thread.Relations.size(); ++I)
-      Relations[I] = Thread.Relations[I];
-  }
+  InputGenGPUInputFileHeader Header;
+  if (!Body.take(Header))
+    return Error("failed to read InputGen data");
+  if (Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
+      Header.Version != INPUTGEN_GPU_FACTORY_VERSION)
+    return Error("unsupported InputGen data file '" + Filename + "'");
+  FactoryConfig Config = configFromHeader(Header);
+  Result<InputGenGPUFactoryLayout> Layout = computeLayout(Config);
+  if (!Layout || Header.ArgumentBytes > Header.ObjectBytes)
+    return Error("invalid InputGen data file '" + Filename + "'");
 
-  initializeFactoryHeader(Bytes, Config, Layout, Mode::Replay);
+  if (Error Failure =
+          walkRecord(Body, Header, Layout.value(), Filename, nullptr))
+    return Failure;
+  std::vector<uint8_t> Bytes(Layout.value().TotalBytes, 0);
+  walkRecord(Body, Header, Layout.value(), Filename, Bytes.data());
+  initializeFactoryHeader(Bytes, Config, Layout.value(), Mode::Replay);
   return Factory(Mode::Replay, Config, std::move(Bytes));
 }
 

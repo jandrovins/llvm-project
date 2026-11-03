@@ -190,12 +190,8 @@ typedef struct InputGenGPUInputFileThreadHeader {
   uint32_t RelationCount;
 } InputGenGPUInputFileThreadHeader;
 
-// Counts the sparse byte ranges following one deterministic object slot.
-typedef struct InputGenGPUInputFileObjectHeader {
-  uint32_t NumRuns;
-} InputGenGPUInputFileObjectHeader;
-
-// Describes one contiguous recorded scalar-input range within an object.
+// Each object on disk is a uint32_t count of the runs that follow it.  This
+// describes one contiguous recorded scalar-input range within an object.
 typedef struct InputGenGPUInputFileRunHeader {
   uint32_t Offset;
   uint32_t Size;
