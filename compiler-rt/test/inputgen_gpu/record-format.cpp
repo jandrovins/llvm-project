@@ -26,9 +26,23 @@ using namespace inputgen_gpu;
 
 using Bytes = std::string;
 
+static constexpr size_t ObjectSize = 64;
+
 static void put(Bytes &B, uint64_t Value, unsigned Size) {
   for (unsigned I = 0; I < Size; ++I)
     B.push_back(char(Value >> (8 * I)));
+}
+
+// Append an object's data and mask, where runs gives each stretch of input as
+// {offset, bytes...}. Bytes that are not input are zero in both.
+static void putObject(Bytes &B,
+                      std::initializer_list<std::pair<unsigned, Bytes>> Runs) {
+  Bytes Data(ObjectSize, '\0'), Mask(ObjectSize, '\0');
+  for (const auto &[Offset, Run] : Runs) {
+    Data.replace(Offset, Run.size(), Run);
+    Mask.replace(Offset, Run.size(), Run.size(), char(1));
+  }
+  B += Data + Mask;
 }
 
 // One team of two threads, 64-byte objects, three slots, 16 argument bytes.
@@ -41,31 +55,18 @@ static Bytes expectedRecord() {
     put(B, V, 4);
   // Thread 0: two objects, so one relation.
   put(B, 2, 4);
-  // Object 0: the pointer slot at 0 is excluded, and 8..14 is one run.
-  put(B, 1, 4);
-  put(B, 8, 4);
-  put(B, 6, 4);
-  for (int V : {9, 0, 0, 0, 9, 0})
-    put(B, V, 1);
+  // Object 0: the pointer slot at 0 is excluded, and 8..14 is input.
+  putObject(B, {{8, Bytes("\x09\0\0\0\x09\0", 6)}});
   // Object 1: the input at 0 was later overwritten, and 16..24 is a double. The
   // write-before-read bytes at 8 are not input.
-  put(B, 2, 4);
-  put(B, 0, 4);
-  put(B, 4, 4);
-  for (int V : {9, 0, 0, 0})
-    put(B, V, 1);
-  put(B, 16, 4);
-  put(B, 8, 4);
-  put(B, 0x4022000000000000ULL, 8);
+  putObject(
+      B, {{0, Bytes("\x09\0\0\0", 4)}, {16, Bytes("\0\0\0\0\0\0\x22\x40", 8)}});
   // Relation: {owner 0, slot 0} -> {target 1, offset 0}.
   for (uint32_t V : {0, 0, 1, 0})
     put(B, V, 4);
-  // Thread 1: one object, so no relations, and one single-byte run.
+  // Thread 1: one object, so no relations, and one input byte.
   put(B, 1, 4);
-  put(B, 1, 4);
-  put(B, 0, 4);
-  put(B, 1, 4);
-  put(B, 0x2a, 1);
+  putObject(B, {{0, Bytes("\x2a", 1)}});
   return B;
 }
 
@@ -76,15 +77,14 @@ enum : size_t {
   VersionAt = 24,
   NumTeamsAt = 28,
   ObjectCountAt = 40,
-  Run0OffsetAt = 48,
-  Run0SizeAt = 52,
-  Run2OffsetAt = 78,
-  OwnerAt = 94,
-  SlotAt = 98,
-  TargetAt = 102,
-  TargetOffsetAt = 106,
-  Thread1ObjectCountAt = 110,
-  RecordSize = 127,
+  Object0At = 44,
+  Object0MaskAt = Object0At + ObjectSize,
+  OwnerAt = Object0At + 4 * ObjectSize,
+  SlotAt = OwnerAt + 4,
+  TargetAt = OwnerAt + 8,
+  TargetOffsetAt = OwnerAt + 12,
+  Thread1ObjectCountAt = OwnerAt + 16,
+  RecordSize = Thread1ObjectCountAt + 4 + 2 * ObjectSize,
 };
 
 static std::string Path;
@@ -289,10 +289,10 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, Thread1ObjectCountAt, 2),
           "failed to read InputGen data");
 
-  // Runs: past capacity, starting past capacity, overlapping the previous run.
-  rejects(with32(Good, Run0SizeAt, 11), Invalid);
-  rejects(with32(Good, Run0OffsetAt, 17), Invalid);
-  rejects(with32(Good, Run2OffsetAt, 2), Invalid);
+  // Masks: an unknown bit, a pointer slot, and input past object 0's arguments.
+  rejects(with32(Good, Object0MaskAt, 2), Invalid);
+  rejects(with32(Good, Object0MaskAt, 4), Invalid);
+  rejects(with32(Good, Object0MaskAt + 16, 1), Invalid);
 
   // Relations: owner, slot and target, on both sides of each limit.
   rejects(with32(Good, OwnerAt, 2), Relationship);

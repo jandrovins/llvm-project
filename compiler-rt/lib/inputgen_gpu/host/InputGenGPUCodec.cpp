@@ -108,31 +108,21 @@ Error walkRecord(std::string_view Body,
     }
 
     for (uint32_t ObjectIndex = 0; ObjectIndex < ObjectCount; ++ObjectIndex) {
-      uint32_t NumRuns;
-      if (!take(Body, NumRuns))
+      if (Body.size() < 2 * Header.ObjectBytes)
         return Truncated;
+      const char *Data = Body.data();
+      const char *Mask = Data + Header.ObjectBytes;
       uint64_t Capacity =
           ObjectIndex == 0 ? Header.ArgumentBytes : Header.ObjectBytes;
-      uint32_t PreviousEnd = 0;
-      for (uint32_t RunIndex = 0; RunIndex < NumRuns; ++RunIndex) {
-        InputGenGPUInputFileRunHeader Run;
-        if (!take(Body, Run))
-          return Truncated;
-        if (Run.Offset > Capacity || Run.Size > Capacity - Run.Offset ||
-            Run.Offset < PreviousEnd)
+      for (uint64_t Offset = 0; Offset < Header.ObjectBytes; ++Offset)
+        if (Mask[Offset] != 0 &&
+            (Mask[Offset] != INPUTGEN_GPU_MASK_READ || Offset >= Capacity))
           return Invalid;
-        if (Body.size() < Run.Size)
-          return Truncated;
-        if (Out) {
-          uint8_t *Data =
-              SliceStart + inputgenGPUObjectOffset(&Geometry, ObjectIndex);
-          std::memcpy(Data + Run.Offset, Body.data(), Run.Size);
-          std::memset(Data + Header.ObjectBytes + Run.Offset,
-                      INPUTGEN_GPU_MASK_READ, Run.Size);
-        }
-        Body.remove_prefix(Run.Size);
-        PreviousEnd = Run.Offset + Run.Size;
-      }
+      if (Out)
+        std::memcpy(SliceStart +
+                        inputgenGPUObjectOffset(&Geometry, ObjectIndex),
+                    Data, 2 * Header.ObjectBytes);
+      Body.remove_prefix(2 * Header.ObjectBytes);
     }
 
     for (uint32_t I = 0; I + 1 < ObjectCount; ++I) {
@@ -241,31 +231,21 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
           SliceStart + inputgenGPUObjectOffset(&Geometry, ObjectIndex);
       const uint8_t *Mask = Data + Config.ObjectBytes;
       const uint8_t *Saved = Mask + Config.ObjectBytes;
-      auto IsInput = [Mask](uint32_t Offset) {
-        return (Mask[Offset] & INPUTGEN_GPU_MASK_READ) &&
-               !(Mask[Offset] & INPUTGEN_GPU_MASK_POINTER);
-      };
+      // Only input leaves the device: pointer slots are rebuilt from relations,
+      // and an overwritten byte records the value it had when it was read.
+      size_t Start = Buffer.size();
+      Buffer.resize(Start + 2 * Config.ObjectBytes);
       uint64_t Capacity =
           ObjectIndex == 0 ? Slice.ArgumentBytes : Config.ObjectBytes;
-      size_t NumRunsAt = Buffer.size();
-      uint32_t NumRuns = 0;
-      Append(NumRuns);
-      for (uint32_t Offset = 0; Offset < Capacity;) {
-        if (!IsInput(Offset)) {
-          ++Offset;
+      for (uint64_t Offset = 0; Offset < Capacity; ++Offset) {
+        if (!(Mask[Offset] & INPUTGEN_GPU_MASK_READ) ||
+            (Mask[Offset] & INPUTGEN_GPU_MASK_POINTER))
           continue;
-        }
-        uint32_t End = Offset;
-        while (End < Capacity && IsInput(End))
-          ++End;
-        Append(InputGenGPUInputFileRunHeader{Offset, End - Offset});
-        for (; Offset < End; ++Offset)
-          Buffer.push_back(static_cast<char>(
-              (Mask[Offset] & INPUTGEN_GPU_MASK_WRITTEN) ? Saved[Offset]
-                                                         : Data[Offset]));
-        ++NumRuns;
+        Buffer[Start + Offset] = static_cast<char>(
+            (Mask[Offset] & INPUTGEN_GPU_MASK_WRITTEN) ? Saved[Offset]
+                                                       : Data[Offset]);
+        Buffer[Start + Config.ObjectBytes + Offset] = INPUTGEN_GPU_MASK_READ;
       }
-      std::memcpy(&Buffer[NumRunsAt], &NumRuns, sizeof(NumRuns));
     }
     auto *Relations =
         reinterpret_cast<const InputGenGPUFactoryPointerRelation *>(

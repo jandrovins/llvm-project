@@ -106,7 +106,9 @@ inputgenGPUSliceOffset(const InputGenGPUFactoryHeader *Factory,
              inputgenGPUObjectOffset(Factory, Factory->ObjectsPerThread);
 }
 
-// Begins the sparse on-disk input record and fixes replay-compatible geometry.
+// Begins the on-disk input record and fixes replay-compatible geometry. Each
+// GPU thread follows, as a uint32_t object count, then each object's data and
+// mask of ObjectBytes each, then its relations.
 typedef struct InputGenGPUInputFileHeader {
   uint64_t Magic;
   uint64_t ObjectBytes;
@@ -116,13 +118,6 @@ typedef struct InputGenGPUInputFileHeader {
   uint32_t NumThreads;
   uint32_t ObjectsPerThread;
 } InputGenGPUInputFileHeader;
-
-// Each object on disk is a uint32_t count of the runs that follow it.  This
-// describes one contiguous recorded scalar-input range within an object.
-typedef struct InputGenGPUInputFileRunHeader {
-  uint32_t Offset;
-  uint32_t Size;
-} InputGenGPUInputFileRunHeader;
 
 // Stable InputGen GPU value kinds.  Do not use llvm::Type::TypeID values here:
 // they are an implementation detail of LLVM C++ and can change independently
