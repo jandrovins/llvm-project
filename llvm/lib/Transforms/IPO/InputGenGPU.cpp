@@ -25,18 +25,13 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
 #include "llvm/Support/CommandLine.h"
-#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/TargetParser/Triple.h"
-#include "llvm/Transforms/Utils/Instrumentation.h"
 
 using namespace llvm;
 using namespace llvm::instrumentor;
-
-#define DEBUG_TYPE "inputgen-gpu"
 
 static cl::opt<std::string> InputGenGPUEntryFunction(
     "inputgen-gpu-entry-function",
@@ -50,17 +45,7 @@ static cl::list<std::string> InputGenGPURuntimeBitcodes(
 
 namespace {
 
-struct ArgumentLayout {
-  Argument *Arg;
-  uint64_t Offset;
-  uint64_t Size;
-};
-
-struct EntryKernelInfo {
-  Function *Kernel = nullptr;
-  Function *EntryFunction = nullptr;
-  SmallPtrSet<Function *, 8> InstrumentedFunctions;
-};
+using FunctionSet = SmallPtrSet<Function *, 8>;
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 
@@ -69,18 +54,8 @@ constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
   if (!(Ty->isIntegerTy() || Ty->isFloatTy() || Ty->isDoubleTy()))
     return false;
-  TypeSize Size = DL.getTypeStoreSize(Ty);
-  if (!Size.isFixed())
-    return false;
-  switch (Size.getFixedValue()) {
-  case 1:
-  case 2:
-  case 4:
-  case 8:
-    return true;
-  default:
-    return false;
-  }
+  uint64_t Size = DL.getTypeStoreSize(Ty).getFixedValue();
+  return Size == 1 || Size == 2 || Size == 4 || Size == 8;
 }
 
 // Keep the device callback ABI independent of llvm::Type::TypeID, whose values
@@ -126,11 +101,11 @@ void setInputGenGPUValueKindGetter(InstrumentationOpportunity &IO) {
 // accesses need the same callbacks as the entry function's accesses.
 bool collectInstrumentedFunctions(Function *EntryFn,
                                   InstrumentorIRBuilderTy &IIRB,
-                                  EntryKernelInfo &Info) {
+                                  FunctionSet &Instrumented) {
   SmallVector<Function *> Worklist{EntryFn};
   while (!Worklist.empty()) {
     Function *Fn = Worklist.pop_back_val();
-    if (!Info.InstrumentedFunctions.insert(Fn).second)
+    if (!Instrumented.insert(Fn).second)
       continue;
 
     for (Instruction &I : instructions(Fn)) {
@@ -230,11 +205,8 @@ void dropInvalidatedAttributes(Function &Fn) {
 // arguments from its argument object, and calls the user function.
 bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                                   StringRef EntryFunctionName,
-                                  EntryKernelInfo &Info) {
-  // Require a named, defined user function before constructing a wrapper.
-  if (EntryFunctionName.empty())
-    return false;
-
+                                  FunctionSet &Instrumented) {
+  // Require a defined user function before constructing a wrapper.
   Function *EntryFn = M.getFunction(EntryFunctionName);
   if (!EntryFn || EntryFn->isDeclaration()) {
     IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
@@ -244,7 +216,7 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
     return false;
   }
 
-  if (!collectInstrumentedFunctions(EntryFn, IIRB, Info))
+  if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
     return false;
 
   // Select the target kernel ABI. The runtime obtains this GPU thread's
@@ -275,7 +247,7 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   // Lay out every runtime argument in object zero. Pointer target objects are
   // created lazily by the pointer-typed pre-load of their argument slots.
   const DataLayout &DL = M.getDataLayout();
-  SmallVector<ArgumentLayout> Layouts;
+  SmallVector<uint64_t> ArgumentOffsets;
   uint64_t ArgumentBytes = 0;
   for (Argument &Arg : EntryFn->args()) {
     Type *Ty = Arg.getType();
@@ -294,13 +266,9 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
       return false;
     }
 
-    TypeSize StoreSize = DL.getTypeStoreSize(Ty);
-    if (!StoreSize.isFixed())
-      return false;
     ArgumentBytes = alignTo(ArgumentBytes, DL.getABITypeAlign(Ty).value());
-    ArgumentLayout Layout{&Arg, ArgumentBytes, StoreSize.getFixedValue()};
-    ArgumentBytes += Layout.Size;
-    Layouts.push_back(Layout);
+    ArgumentOffsets.push_back(ArgumentBytes);
+    ArgumentBytes += DL.getTypeStoreSize(Ty).getFixedValue();
   }
   ArgumentBytes = alignTo(ArgumentBytes, uint64_t(8));
 
@@ -363,12 +331,11 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
 
   // Reconstruct every argument through ordinary loads from object zero.
   SmallVector<Value *> CallArguments;
-  for (const ArgumentLayout &Layout : Layouts) {
-    Value *Address =
-        IRB.CreateInBoundsGEP(IIRB.Int8Ty, ArgumentData,
-                              ConstantInt::get(IIRB.Int64Ty, Layout.Offset));
+  for (auto [Arg, Offset] : zip(EntryFn->args(), ArgumentOffsets)) {
+    Value *Address = IRB.CreateInBoundsGEP(
+        IIRB.Int8Ty, ArgumentData, ConstantInt::get(IIRB.Int64Ty, Offset));
     CallArguments.push_back(
-        IRB.CreateLoad(Layout.Arg->getType(), Address, Layout.Arg->getName()));
+        IRB.CreateLoad(Arg.getType(), Address, Arg.getName()));
   }
 
   // Invoke the requested user function with factory-backed arguments.
@@ -396,15 +363,14 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   // Complete the kernel and retain the values needed to filter result stores.
   IRB.CreateRetVoid();
 
-  Info.Kernel = EntryPoint;
-  Info.EntryFunction = EntryFn;
-  Info.InstrumentedFunctions.insert(EntryPoint);
+  Instrumented.insert(EntryPoint);
   return true;
 }
 
 class InputGenGPUConfig final : public InstrumentationConfig {
 public:
-  explicit InputGenGPUConfig(EntryKernelInfo &Info) : Info(Info) {}
+  explicit InputGenGPUConfig(FunctionSet &Instrumented)
+      : Instrumented(Instrumented) {}
 
   // Instrument supported generic-address-space accesses in the selected
   // direct-call closure. The callbacks determine whether an individual pointer
@@ -436,7 +402,7 @@ public:
         IsVolatile)
       return false;
 
-    return Info.InstrumentedFunctions.contains(I.getFunction());
+    return Instrumented.contains(I.getFunction());
   }
 
 private:
@@ -483,29 +449,27 @@ private:
     setInputGenGPUValueKindGetter(*Store);
   }
 
-  EntryKernelInfo &Info;
+  FunctionSet &Instrumented;
 };
 
 // Stop an instrumented function before it executes a memory operation whose
 // callback reported an error. Checks after direct calls propagate a helper's
 // error back through the selected call closure until the wrapper returns.
-void addInputGenGPUErrorPropagation(Module &M, EntryKernelInfo &Info) {
+void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
   FunctionCallee ErrorPending = M.getOrInsertFunction(
       "__ig_error_pending",
       FunctionType::get(Type::getInt32Ty(M.getContext()), false));
 
-  for (Function *Fn : Info.InstrumentedFunctions) {
+  for (Function *Fn : Instrumented) {
     SmallVector<CallInst *> GuardedCalls;
     for (Instruction &I : instructions(Fn)) {
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call)
         continue;
       Function *Callee = Call->getCalledFunction();
-      if (!Callee)
-        continue;
-      if (Callee->getName() == "__ig_pre_load" ||
-          Callee->getName() == "__ig_pre_store" ||
-          Info.InstrumentedFunctions.contains(Callee))
+      if (Callee && (Callee->getName() == "__ig_pre_load" ||
+                     Callee->getName() == "__ig_pre_store" ||
+                     Instrumented.contains(Callee)))
         GuardedCalls.push_back(Call);
     }
     if (GuardedCalls.empty())
@@ -520,12 +484,9 @@ void addInputGenGPUErrorPropagation(Module &M, EntryKernelInfo &Info) {
       ErrorBuilder.CreateRet(Constant::getNullValue(Fn->getReturnType()));
 
     for (CallInst *Call : reverse(GuardedCalls)) {
-      Instruction *Next = Call->getNextNode();
-      if (!Next)
-        continue;
       BasicBlock *CallBB = Call->getParent();
       BasicBlock *ContinueBB =
-          CallBB->splitBasicBlock(Next, "inputgen.no-error");
+          CallBB->splitBasicBlock(Call->getNextNode(), "inputgen.no-error");
       CallBB->getTerminator()->eraseFromParent();
       IRBuilder<> GuardBuilder(CallBB);
       Value *HasError = GuardBuilder.CreateICmpNE(
@@ -542,18 +503,19 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
     return PreservedAnalyses::all();
 
   InstrumentorIRBuilderTy IIRB(M);
-  EntryKernelInfo Info;
-  if (!createInputGenGPUEntryKernel(M, IIRB, InputGenGPUEntryFunction, Info))
+  FunctionSet Instrumented;
+  if (!createInputGenGPUEntryKernel(M, IIRB, InputGenGPUEntryFunction,
+                                    Instrumented))
     return PreservedAnalyses::all();
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.
-  for (Function *Fn : Info.InstrumentedFunctions)
+  for (Function *Fn : Instrumented)
     dropInvalidatedAttributes(*Fn);
 
-  InputGenGPUConfig IConf(Info);
+  InputGenGPUConfig IConf(Instrumented);
   (void)InstrumentorPass(/*FS=*/nullptr, &IConf, &IIRB).run(M, MAM);
-  addInputGenGPUErrorPropagation(M, Info);
+  addInputGenGPUErrorPropagation(M, Instrumented);
   // Wrapper creation itself mutates the module even when no callback is
   // inserted, so the Instrumentor's change result alone is insufficient.
   return PreservedAnalyses::none();
