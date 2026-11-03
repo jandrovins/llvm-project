@@ -38,6 +38,11 @@ static InputGenGPUFactoryHeader *currentFactory(void) {
   return (InputGenGPUFactoryHeader *)(uintptr_t)FactoryContextBits;
 }
 
+static InputGenGPUFactorySliceHeader *
+currentSlice(InputGenGPUFactoryHeader *Factory) {
+  return sliceAt(Factory, threadIndex(Factory));
+}
+
 // Record the first error, so the launcher reports the original failure. The
 // result is what a callback returns: a replaced access must still get a
 // dereferenceable address, and the header's scratch is 8-byte aligned and all
@@ -88,15 +93,13 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
 
 void __ig_store_result(uint64_t Bits, uint32_t Size) {
   // Keep each user-function return value in its owning GPU thread's slice.
-  InputGenGPUFactoryHeader *Factory = currentFactory();
-  InputGenGPUFactorySliceHeader *Slice = sliceAt(Factory, threadIndex(Factory));
+  InputGenGPUFactorySliceHeader *Slice = currentSlice(currentFactory());
   Slice->ResultBits = Bits;
   Slice->ResultSize = Size;
 }
 
 int32_t __ig_error_pending(void) {
-  InputGenGPUFactoryHeader *Factory = currentFactory();
-  return sliceAt(Factory, threadIndex(Factory))->Error !=
+  return currentSlice(currentFactory())->Error !=
          INPUTGEN_GPU_FACTORY_ERROR_NONE;
 }
 
@@ -146,7 +149,7 @@ static char *findObject(const InputGenGPUFactoryHeader *Factory,
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueTypeId) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
-  InputGenGPUFactorySliceHeader *Slice = sliceAt(Factory, threadIndex(Factory));
+  InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   if (!inSlice(Factory, Slice, Pointer, PointerAS))
     return Pointer;
   uint32_t Owner = 0, Offset = 0;
@@ -209,7 +212,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueTypeId) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
-  InputGenGPUFactorySliceHeader *Slice = sliceAt(Factory, threadIndex(Factory));
+  InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   if (!inSlice(Factory, Slice, Pointer, PointerAS))
     return Pointer;
   uint32_t Owner = 0, Offset = 0;
