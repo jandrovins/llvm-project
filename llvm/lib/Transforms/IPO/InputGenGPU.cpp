@@ -341,24 +341,17 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   // Invoke the requested user function with factory-backed arguments.
   CallInst *Call =
       IRB.CreateCall(EntryFn->getFunctionType(), EntryFn, CallArguments);
-  if (!EntryFn->getReturnType()->isVoidTy()) {
-    Type *RetTy = EntryFn->getReturnType();
-    Value *Bits =
-        RetTy->isFloatingPointTy()
-            ? IRB.CreateBitCast(
-                  Call,
-                  IntegerType::get(
-                      IIRB.Ctx, DL.getTypeStoreSize(RetTy).getFixedValue() * 8))
-            : IRB.CreateZExtOrTrunc(Call, IIRB.Int64Ty);
-    if (Bits->getType() != IIRB.Int64Ty)
-      Bits = IRB.CreateZExt(Bits, IIRB.Int64Ty);
+  Type *RetTy = EntryFn->getReturnType();
+  if (!RetTy->isVoidTy()) {
+    uint64_t RetBytes = DL.getTypeStoreSize(RetTy).getFixedValue();
+    Value *Bits = Call;
+    if (RetTy->isFloatingPointTy())
+      Bits = IRB.CreateBitCast(Call, IRB.getIntNTy(RetBytes * 8));
     FunctionCallee StoreResult = M.getOrInsertFunction(
         "__ig_store_result",
         FunctionType::get(IIRB.VoidTy, {IIRB.Int64Ty, IIRB.Int32Ty}, false));
-    IRB.CreateCall(
-        StoreResult,
-        {Bits, ConstantInt::get(IIRB.Int32Ty,
-                                DL.getTypeStoreSize(RetTy).getFixedValue())});
+    IRB.CreateCall(StoreResult, {IRB.CreateZExtOrTrunc(Bits, IIRB.Int64Ty),
+                                 ConstantInt::get(IIRB.Int32Ty, RetBytes)});
   }
   // Complete the kernel and retain the values needed to filter result stores.
   IRB.CreateRetVoid();
