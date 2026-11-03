@@ -12,7 +12,7 @@
 
 #include <cstring>
 #include <fstream>
-#include <iterator>
+#include <sstream>
 #include <utility>
 
 namespace inputgen_gpu {
@@ -174,7 +174,12 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   std::ifstream File(Filename, std::ios::binary);
   if (!File)
     return Error("failed to open replay data file '" + Filename + "'");
-  std::vector<char> Buffer((std::istreambuf_iterator<char>(File)), {});
+  // This form reports a read error in the stream state rather than throwing.
+  std::ostringstream Contents;
+  Contents << File.rdbuf();
+  if (!Contents)
+    return Error("failed to read InputGen data");
+  const std::string Buffer = Contents.str();
   const uint8_t *Start = reinterpret_cast<const uint8_t *>(Buffer.data());
   Cursor Body{Start, Start + Buffer.size()};
 

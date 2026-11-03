@@ -278,6 +278,11 @@ static void checkMalformed(const Bytes &Good) {
     assert(!createReplayFactory(Name));
   }
 
+  // A file that opens but cannot be read is an error, not an abort.
+  auto Directory = createReplayFactory(".");
+  assert(!Directory &&
+         Directory.error().message() == "failed to read InputGen data");
+
   // A header claiming an enormous object, with nothing after it, is an error
   // before the factory it describes is allocated.
   Bytes Huge = Good.substr(0, 40);
