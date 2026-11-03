@@ -1,0 +1,148 @@
+// Every address inside a slice that is not live object data is error 3 and gets
+// aligned scratch, and addresses outside the slice pass through untouched.
+// RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c \
+// RUN:   %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.runtime.o
+// RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include \
+// RUN:   -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp \
+// RUN:   %s %t.runtime.o -o %t
+// RUN: %t
+// REQUIRES: inputgen-gpu-host-test
+
+#include "inputgen_gpu/InputGenGPUCodec.h"
+#include "inputgen_gpu_runtime_internal.h"
+
+#include <cassert>
+#include <cstdint>
+
+using namespace inputgen_gpu;
+
+static constexpr uint64_t ObjectBytes = 128;
+static constexpr uint64_t ArgumentBytes = 64;
+
+struct Slice {
+  Factory F;
+  InputGenGPUFactoryLayout Layout;
+  InputGenGPUFactorySliceHeader *Header;
+  char *Arguments;
+  char *Object1;
+  char *Object2;
+};
+
+static Factory makeFactory() {
+  auto G = createGenerationFactory({1, 1, ObjectBytes, 3});
+  assert(G);
+  return std::move(G).value();
+}
+
+// Prepare the slice and make object 1 live, leaving object 2 inactive.
+static void prepare(Slice &S) {
+  S.Arguments =
+      static_cast<char *>(__ig_prepare_thread(S.F.data(), ArgumentBytes));
+  assert(S.Arguments);
+  S.Object1 = *static_cast<char **>(
+      __ig_pre_load(S.Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+  S.Object2 = S.Object1 + S.Layout.ObjectSlotBytes;
+  assert(S.Header->Error == 0 && S.Header->ObjectCount == 2);
+}
+
+using Callback = void *(*)(void *, int32_t, int64_t, int64_t, int32_t);
+
+// Both callbacks must fault on this address, returning the scratch slot.
+static void faults(Slice &S, char *Address, int Size, int Alignment) {
+  for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+    prepare(S);
+    void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
+    assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+    assert(__ig_error_pending());
+    assert(Result == &S.Header->ErrorScratch);
+    assert(reinterpret_cast<uintptr_t>(Result) % 8 == 0);
+  }
+}
+
+// Both callbacks must accept this address.
+static void accepts(Slice &S, char *Address, int Size, int Alignment) {
+  for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+    prepare(S);
+    void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
+    assert(S.Header->Error == 0 && !__ig_error_pending());
+    assert(Result == Address);
+  }
+}
+
+// Both callbacks must leave this address alone, without reporting anything.
+static void passesThrough(Slice &S, char *Address, int32_t AddressSpace = 0) {
+  for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+    prepare(S);
+    void *Result =
+        Fn(Address, AddressSpace, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
+    assert(S.Header->Error == 0 && !__ig_error_pending());
+    assert(Result == Address);
+  }
+}
+
+int main() {
+  Slice S{makeFactory()};
+  bool Valid = inputgenGPUComputeLayout(1, 1, ObjectBytes, 3, &S.Layout);
+  assert(Valid);
+  (void)Valid;
+  S.Header = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+      S.F.data() + inputgenGPUSliceOffset(&S.Layout, 0));
+  prepare(S);
+  char *Base = reinterpret_cast<char *>(S.Header);
+
+  // Live data, up to the last byte of each object's capacity.
+  accepts(S, S.Arguments + 8, 8, 8);
+  accepts(S, S.Arguments + ArgumentBytes - 8, 8, 8);
+  accepts(S, S.Object1, 4, 4);
+  accepts(S, S.Object1 + ObjectBytes - 8, 8, 8);
+
+  // The slice header and relation table, before any object.
+  faults(S, Base, 4, 4);
+  faults(S, Base + 8, 8, 8);
+  faults(S, Base + S.Layout.RelationTableOffset, 4, 4);
+  faults(S, Base + S.Layout.ObjectStorageOffset - 8, 8, 8);
+
+  // Object 0 past the argument capacity, and straddling it.
+  faults(S, S.Arguments + ArgumentBytes, 4, 4);
+  faults(S, S.Arguments + ArgumentBytes - 4, 8, 4);
+  faults(S, S.Arguments + ObjectBytes - 8, 8, 8);
+
+  // Object 1 straddling its capacity into its mask.
+  faults(S, S.Object1 + ObjectBytes - 4, 8, 4);
+
+  // Mask and saved regions of live objects.
+  faults(S, S.Arguments + ObjectBytes, 4, 4);
+  faults(S, S.Arguments + 2 * ObjectBytes, 4, 4);
+  faults(S, S.Object1 + ObjectBytes, 4, 4);
+  faults(S, S.Object1 + 2 * ObjectBytes, 4, 4);
+  faults(S, S.Object1 + 3 * ObjectBytes - 8, 8, 8);
+
+  // A slot past the allocation watermark, including its last region.
+  faults(S, S.Object2, 4, 4);
+  faults(S, S.Object2 + 2 * ObjectBytes, 4, 4);
+
+  // A misaligned address inside live data.
+  faults(S, S.Arguments + 9, 4, 4);
+
+  // Outside this slice, and another address space, even with a slice address.
+  passesThrough(S, Base - 8);
+  passesThrough(S, Base + S.Layout.SliceBytes);
+  passesThrough(S, S.Arguments, /*AddressSpace=*/1);
+
+  // A pointer load of the wrong size is error 5. A 32-bit address space does
+  // this: its pointers are four bytes, loaded from generic memory.
+  prepare(S);
+  void *Result =
+      __ig_pre_load(S.Arguments + 8, 0, 4, 4, INPUTGEN_GPU_VALUE_POINTER);
+  assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+  assert(Result == &S.Header->ErrorScratch);
+
+  // Running out of slots is error 2 with scratch, not a null address.
+  prepare(S);
+  __ig_pre_load(S.Arguments + 8, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  assert(S.Header->Error == 0 && S.Header->ObjectCount == 3);
+  Result = __ig_pre_load(S.Arguments + 16, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
+  assert(Result == &S.Header->ErrorScratch && S.Header->ObjectCount == 3);
+  return 0;
+}
