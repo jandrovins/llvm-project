@@ -1,0 +1,65 @@
+// A read fabricates only previously unseen bytes, and partial stores preserve
+// only bytes that were already input. Pin this through callbacks and replay.
+// RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
+// RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
+// RUN: %t %t.record
+// REQUIRES: inputgen-gpu-host-test
+
+#include "inputgen_gpu/InputGenGPUCodec.h"
+#include "inputgen_gpu_runtime_internal.h"
+#include <cassert>
+#include <cstring>
+
+using namespace inputgen_gpu;
+
+static void read(char *P, unsigned Size, unsigned char *Out) {
+  std::memcpy(Out, __ig_pre_load(P, 0, Size, 1, 1), Size);
+}
+
+static void write(char *P, const unsigned char *Data, unsigned Size) {
+  std::memcpy(__ig_pre_store(P, 0, Size, 1, 1), Data, Size);
+}
+
+static void trace(Factory &F) {
+  char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+  assert(A);
+  unsigned char Seen[8];
+  read(A + 2, 2, Seen);
+  assert(Seen[0] == 9 && Seen[1] == 0);
+  // First two bytes are new; previously read bytes keep their original value.
+  read(A, 4, Seen);
+  const unsigned char Before[] = {9, 0, 9, 0};
+  assert(std::memcmp(Seen, Before, 4) == 0);
+  const unsigned char Written[] = {21, 22, 23, 24};
+  // Two input bytes are overwritten and two unseen bytes are written first.
+  write(A + 2, Written, 4);
+  read(A, 8, Seen);
+  const unsigned char After[] = {9, 0, 21, 22, 23, 24, 0, 0};
+  assert(std::memcmp(Seen, After, 8) == 0);
+  const unsigned char Again[] = {31, 32, 33, 34};
+  write(A, Again, 4);
+  assert(!__ig_error_pending());
+}
+
+int main(int, char **Argv) {
+  auto G = createGenerationFactory({1, 1, 64, 1});
+  assert(G);
+  Factory F = std::move(G).value();
+  trace(F);
+  assert(!writeGenerationRecord(Argv[1], F));
+  auto R = createReplayFactory(Argv[1]);
+  assert(R);
+  Factory Replay = std::move(R).value();
+  trace(Replay);
+
+  // Bytes 4..6 were supplied by stores, so reading them before those stores on
+  // a fresh replay is a mismatch, even though they were read later in trace().
+  R = createReplayFactory(Argv[1]);
+  assert(R);
+  Replay = std::move(R).value();
+  char *A = static_cast<char *>(__ig_prepare_thread(Replay.data(), 16));
+  unsigned char Seen[2];
+  read(A + 4, 2, Seen);
+  auto Results = inspectThreadResults(Replay);
+  assert(Results && Results.value()[0].ErrorCode == 4);
+}
