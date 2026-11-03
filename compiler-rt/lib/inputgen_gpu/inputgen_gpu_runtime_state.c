@@ -20,9 +20,8 @@ typedef struct {
 // leaves *Ctx unusable when the geometry or the hardware IDs do not match.
 static int resolveContext(InputGenGPUFactoryHeader *Factory, SliceContext *Ctx,
                           uint64_t *ThreadIndex) {
-  // The header stores the already-multiplied thread count, so pass it as the
-  // team count against a single thread per team; only the product matters to
-  // the layout.
+  // The header stores the already-multiplied thread count, and only the product
+  // matters to the layout.
   if (!Factory ||
       !inputgenGPUComputeLayout(Factory->NumGPUThreads, 1, Factory->ObjectBytes,
                                 Factory->ObjectsPerThread, &Ctx->Layout))
@@ -196,8 +195,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   if (!Object)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
 
-  char *Data = Object;
-  unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
+  unsigned char *Mask = (unsigned char *)(Object + Ctx.Layout.ObjectBytes);
   if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER) {
     // Pointer slots record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
@@ -216,7 +214,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       Relation->TargetObject = Slice->ObjectCount++;
       Relation->TargetOffset = 0;
     }
-    *(void **)(Data + Offset) =
+    *(void **)(Object + Offset) =
         getObject(&Ctx, Relation->TargetObject) + Relation->TargetOffset;
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
       Mask[Offset + I] |= INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_POINTER;
@@ -234,7 +232,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     if (Ctx.Factory->Mode == INPUTGEN_MODE_REPLAY)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
     // First reads become input; a prior write supplies the current value.
-    Data[Offset + I] = (char)(Bits >> (I * 8));
+    Object[Offset + I] = (char)(Bits >> (I * 8));
     Mask[Offset + I] = State | INPUTGEN_GPU_MASK_READ;
   }
   return Object + Offset;
@@ -254,15 +252,14 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       findObject(&Ctx, Pointer, ValueSize, Alignment, &Owner, &Offset);
   if (!Object)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
-  char *Data = Object;
-  unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
+  unsigned char *Mask = (unsigned char *)(Object + Ctx.Layout.ObjectBytes);
   char *Saved = (char *)(Mask + Ctx.Layout.ObjectBytes);
   // Preserve input before its first overwrite so serialization keeps the read.
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     unsigned char State = Mask[Offset + I];
     if ((State & INPUTGEN_GPU_MASK_READ) &&
         !(State & INPUTGEN_GPU_MASK_WRITTEN))
-      Saved[Offset + I] = Data[Offset + I];
+      Saved[Offset + I] = Object[Offset + I];
     Mask[Offset + I] = State | INPUTGEN_GPU_MASK_WRITTEN;
   }
   return Object + Offset;
