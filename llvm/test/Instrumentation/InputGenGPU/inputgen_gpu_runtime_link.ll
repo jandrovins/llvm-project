@@ -1,8 +1,7 @@
 ; Verify one target-neutral runtime fixture links for AMDGPU and NVPTX64.
-; RUN: llvm-as %S/runtimes/inputgen_gpu_state_rt.ll -o %t.state.bc
-; RUN: llvm-as %S/runtimes/inputgen_gpu_callbacks_rt.ll -o %t.callbacks.bc
-; RUN: opt < %s -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%t.state.bc -inputgen-gpu-runtime-bitcode=%t.callbacks.bc -inputgen-gpu-entry-function=vvv_foo -S | FileCheck %s --check-prefixes=COMMON,AMDGPU
-; RUN: opt < %s -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%t.state.bc -inputgen-gpu-runtime-bitcode=%t.callbacks.bc -inputgen-gpu-entry-function=vvv_foo -S | FileCheck %s --check-prefixes=COMMON,NVPTX
+; RUN: llvm-link %S/runtimes/inputgen_gpu_state_rt.ll %S/runtimes/inputgen_gpu_callbacks_rt.ll -o %t.bc
+; RUN: opt < %s -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%t.bc -inputgen-gpu-entry-function=vvv_foo -S | FileCheck %s --check-prefixes=COMMON,AMDGPU
+; RUN: opt < %s -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%t.bc -inputgen-gpu-entry-function=vvv_foo -S | FileCheck %s --check-prefixes=COMMON,NVPTX
 
 target datalayout = "e-p:64:64-i64:64-n32:64"
 

@@ -38,10 +38,9 @@ static cl::opt<std::string> InputGenGPUEntryFunction(
     cl::desc("Device function wrapped by the InputGen GPU entry kernel"),
     cl::init(""));
 
-static cl::list<std::string> InputGenGPURuntimeBitcodes(
-    "inputgen-gpu-runtime-bitcode",
-    cl::desc("InputGen GPU runtime bitcode file; may be repeated"),
-    cl::ZeroOrMore);
+static cl::opt<std::string>
+    InputGenGPURuntimeBitcode("inputgen-gpu-runtime-bitcode",
+                              cl::desc("InputGen GPU runtime bitcode file"));
 
 namespace {
 
@@ -372,10 +371,7 @@ private:
     RuntimePrefix->setString("__ig_");
     HostEnabled->setBool(false);
     GPUEnabled->setBool(true);
-    SmallVector<StringRef> RuntimeBitcodeRefs;
-    for (StringRef RuntimeBitcode : InputGenGPURuntimeBitcodes)
-      RuntimeBitcodeRefs.push_back(RuntimeBitcode);
-    RuntimeBitcodes->setStringList(RuntimeBitcodeRefs);
+    RuntimeBitcodes->setStringList(StringRef(InputGenGPURuntimeBitcode));
     InlineRuntimeEagerly->setBool(false);
 
     addMemoryCallback<LoadIO>(IIRB, LoadIO::PassValueSize);
