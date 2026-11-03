@@ -64,7 +64,7 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
 
 // Keep the device callback ABI independent of llvm::Type::TypeID. These
 // literals must equal the INPUTGEN_GPU_VALUE_* enumerators in compiler-rt's
-// lib/inputgen_gpu/inputgen_gpu_instrumentor_abi.h. LLVM cannot include a
+// lib/inputgen_gpu/inputgen_gpu_runtime_internal.h. LLVM cannot include a
 // compiler-rt header, so nothing enforces that at compile time; a divergence
 // shows up as a device INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end tests.
 uint32_t getInputGenGPUValueKind(Type *Ty) {

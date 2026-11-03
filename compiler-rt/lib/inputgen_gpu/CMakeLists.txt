@@ -32,8 +32,6 @@ endif()
 set(INPUTGEN_GPU_SOURCES
   inputgen_gpu_runtime_state.c)
 set(INPUTGEN_GPU_HEADERS
-  inputgen_gpu_factory.h
-  inputgen_gpu_instrumentor_abi.h
   inputgen_gpu_runtime_internal.h)
 set(INPUTGEN_GPU_CFLAGS
   -ffreestanding

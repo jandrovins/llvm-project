@@ -8,7 +8,7 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
-#include "../inputgen_gpu_factory.h"
+#include "../inputgen_gpu_runtime_internal.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -61,7 +61,7 @@ template <typename T> Error readValue(FILE *File, T &Value) {
 }
 
 // Derive the factory layout.  Every offset this file uses comes from here; see
-// inputgen_gpu_factory.h for why it must not be recomputed locally.
+// inputgen_gpu_runtime_internal.h for why it must not be recomputed locally.
 Result<InputGenGPUFactoryLayout> computeLayout(const FactoryConfig &Config) {
   InputGenGPUFactoryLayout Layout;
   if (!inputgenGPUComputeLayout(Config.NumTeams, Config.NumThreads,
