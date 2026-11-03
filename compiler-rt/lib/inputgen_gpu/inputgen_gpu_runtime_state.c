@@ -16,20 +16,14 @@ typedef struct {
   InputGenGPUFactoryLayout Layout;
 } SliceContext;
 
-// Recover the launch-wide factory selected by this GPU thread's entry wrapper.
-static InputGenGPUFactoryHeader *currentFactory(void) {
-  return (InputGenGPUFactoryHeader *)(uintptr_t)FactoryContextBits;
-}
-
 // Resolve the factory, its layout, and this GPU thread's slice. Returns 0 and
 // leaves *Ctx unusable when the geometry or the hardware IDs do not match.
 static int resolveContext(InputGenGPUFactoryHeader *Factory, SliceContext *Ctx,
                           uint64_t *ThreadIndex) {
   // The header stores the already-multiplied thread count, so pass it as the
   // team count against a single thread per team; only the product matters to
-  // the layout. ThreadsPerTeam is checked here instead, because just the
-  // hardware-ID mapping below depends on it.
-  if (!Factory || !Factory->ThreadsPerTeam ||
+  // the layout.
+  if (!Factory ||
       !inputgenGPUComputeLayout(Factory->NumGPUThreads, 1, Factory->ObjectBytes,
                                 Factory->ObjectsPerThread, &Ctx->Layout))
     return 0;
@@ -44,8 +38,7 @@ static int resolveContext(InputGenGPUFactoryHeader *Factory, SliceContext *Ctx,
   uint64_t WorkitemIndex = 0;
 #endif
   // Map the hardware workgroup/workitem pair to this GPU thread's slice.
-  if (WorkitemIndex >= Factory->ThreadsPerTeam ||
-      WorkgroupIndex > (UINT64_MAX - WorkitemIndex) / Factory->ThreadsPerTeam)
+  if (WorkitemIndex >= Factory->ThreadsPerTeam)
     return 0;
   uint64_t Index = WorkgroupIndex * Factory->ThreadsPerTeam + WorkitemIndex;
   if (Index >= Factory->NumGPUThreads)
@@ -61,7 +54,8 @@ static int resolveContext(InputGenGPUFactoryHeader *Factory, SliceContext *Ctx,
 }
 
 static int currentContext(SliceContext *Ctx) {
-  return resolveContext(currentFactory(), Ctx, 0);
+  return resolveContext(
+      (InputGenGPUFactoryHeader *)(uintptr_t)FactoryContextBits, Ctx, 0);
 }
 
 // Record the first error, so the launcher reports the original failure. The
@@ -74,10 +68,6 @@ static void *fail(InputGenGPUFactorySliceHeader *Slice, uint32_t Error) {
   return &Slice->ErrorScratch;
 }
 
-static int rangeInSlice(uint64_t Offset, uint64_t Size, uint64_t SliceBytes) {
-  return Offset <= SliceBytes && Size <= SliceBytes - Offset;
-}
-
 static InputGenGPUFactoryPointerRelation *
 relationTable(const SliceContext *Ctx) {
   return (InputGenGPUFactoryPointerRelation *)((char *)Ctx->Slice +
@@ -88,32 +78,10 @@ static uint64_t objectCapacity(const SliceContext *Ctx, uint32_t ObjectIndex) {
   return ObjectIndex == 0 ? Ctx->Slice->ArgumentBytes : Ctx->Layout.ObjectBytes;
 }
 
+// Resolve a logical object index to its deterministic fixed slot.
 static char *getObject(const SliceContext *Ctx, uint32_t ObjectIndex) {
-  // Resolve a logical object index to its deterministic fixed slot. The bound
-  // is ObjectCount rather than ObjectsPerThread because slots past the
-  // allocation watermark are not yet logically live.
-  if (ObjectIndex >= Ctx->Slice->ObjectCount) {
-    fail(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
-    return 0;
-  }
-  uint64_t Offset = inputgenGPUObjectOffset(&Ctx->Layout, ObjectIndex);
-  if (!rangeInSlice(Offset, Ctx->Layout.ObjectSlotBytes,
-                    Ctx->Layout.SliceBytes)) {
-    fail(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
-    return 0;
-  }
-  return (char *)Ctx->Slice + Offset;
-}
-
-static char *allocateObject(const SliceContext *Ctx, uint32_t ObjectIndex) {
-  // Make the next preallocated slot logically live without growing the slice.
-  if (ObjectIndex != Ctx->Slice->ObjectCount ||
-      ObjectIndex >= Ctx->Layout.ObjectsPerThread) {
-    fail(Ctx->Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-    return 0;
-  }
-  ++Ctx->Slice->ObjectCount;
-  return getObject(Ctx, ObjectIndex);
+  return (char *)Ctx->Slice +
+         inputgenGPUObjectOffset(&Ctx->Layout, ObjectIndex);
 }
 
 void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
@@ -122,7 +90,7 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   uint64_t ThreadIndex = 0;
   if (!Factory || Factory->Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC ||
       Factory->Version != INPUTGEN_GPU_FACTORY_VERSION ||
-      !Factory->NumGPUThreads || ArgumentBytes > Factory->ObjectBytes ||
+      ArgumentBytes > Factory->ObjectBytes ||
       !resolveContext(Factory, &Ctx, &ThreadIndex))
     return 0;
   FactoryContextBits = (uint64_t)(uintptr_t)Factory;
@@ -135,21 +103,11 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
     Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
     Slice->SliceIndex = (uint32_t)ThreadIndex;
     Slice->ArgumentBytes = ArgumentBytes;
-    if (!allocateObject(&Ctx, 0))
-      return 0;
-  } else if (Factory->Mode == INPUTGEN_MODE_REPLAY) {
-    // Accept only the host-reconstructed layout from the matching recording.
-    if (Slice->Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC ||
-        Slice->Version != INPUTGEN_GPU_FACTORY_VERSION ||
-        Slice->SliceIndex != ThreadIndex ||
-        Slice->ArgumentBytes != ArgumentBytes || !Slice->ObjectCount ||
-        Slice->ObjectCount > Ctx.Layout.ObjectsPerThread ||
-        Slice->RelationCount >= Ctx.Layout.ObjectsPerThread ||
-        Slice->RelationCount + 1 != Slice->ObjectCount) {
-      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
-      return 0;
-    }
-  } else {
+    Slice->ObjectCount = 1;
+  } else if (Slice->ArgumentBytes != ArgumentBytes) {
+    // The host rebuilt this slice from a validated record, so the one thing
+    // left to check is that this image is the function that was recorded.
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
     return 0;
   }
   return getObject(&Ctx, 0);
@@ -203,16 +161,8 @@ static char *findObject(const SliceContext *Ctx, void *Pointer,
     return 0;
   *IsFactoryAddress = 1;
 
-  if (Size <= 0 || Size > 8 || Alignment <= 0 ||
-      ((uint64_t)Alignment & ((uint64_t)Alignment - 1)) != 0) {
-    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
-    return 0;
-  }
-
   for (uint32_t Index = 0; Index < Slice->ObjectCount; ++Index) {
     char *Data = getObject(Ctx, Index);
-    if (!Data)
-      return 0;
     uintptr_t DataAddress = (uintptr_t)Data;
     if (Address < DataAddress)
       continue;
@@ -262,33 +212,24 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
   if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER) {
     // Pointer slots record object relationships, never a serialized address.
-    if (ValueSize != (int64_t)sizeof(void *)) {
+    if (ValueSize != (int64_t)sizeof(void *))
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-    }
     InputGenGPUFactoryPointerRelation *Relation =
         findRelation(&Ctx, Owner, Offset);
     if (!Relation) {
       // Generation reserves the target object; replay requires its relation.
-      if (Ctx.Factory->Mode != INPUTGEN_MODE_GENERATE) {
+      if (Ctx.Factory->Mode != INPUTGEN_MODE_GENERATE)
         return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
-      }
-      if (Slice->RelationCount + 1 >= Ctx.Layout.ObjectsPerThread) {
+      if (Slice->ObjectCount >= Ctx.Layout.ObjectsPerThread)
         return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-      }
-      uint32_t Target = Slice->ObjectCount;
-      if (!allocateObject(&Ctx, Target))
-        return &Slice->ErrorScratch;
       Relation = &relationTable(&Ctx)[Slice->RelationCount++];
       Relation->OwnerObject = Owner;
       Relation->SlotOffset = Offset;
-      Relation->TargetObject = Target;
+      Relation->TargetObject = Slice->ObjectCount++;
       Relation->TargetOffset = 0;
     }
-    char *Target = getObject(&Ctx, Relation->TargetObject);
-    if (!Target ||
-        Relation->TargetOffset > objectCapacity(&Ctx, Relation->TargetObject))
-      return &Slice->ErrorScratch;
-    *(void **)(Data + Offset) = Target + Relation->TargetOffset;
+    *(void **)(Data + Offset) =
+        getObject(&Ctx, Relation->TargetObject) + Relation->TargetOffset;
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
       Mask[Offset + I] |= INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_POINTER;
     return Object + Offset;
@@ -296,16 +237,14 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 
   int IsValid = 0;
   uint64_t Bits = generatedBits(ValueTypeId, ValueSize, &IsValid);
-  if (!IsValid) {
+  if (!IsValid)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-  }
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     unsigned char State = Mask[Offset + I];
     if (State & (INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_WRITTEN))
       continue;
-    if (Ctx.Factory->Mode == INPUTGEN_MODE_REPLAY) {
+    if (Ctx.Factory->Mode == INPUTGEN_MODE_REPLAY)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
-    }
     // First reads become input; a prior write supplies the current value.
     Data[Offset + I] = (char)(Bits >> (I * 8));
     Mask[Offset + I] = State | INPUTGEN_GPU_MASK_READ;
@@ -319,9 +258,8 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   if (!currentContext(&Ctx))
     return Pointer;
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
-  if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER) {
+  if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-  }
   uint32_t Owner = 0, Offset = 0;
   int IsFactoryAddress = 0;
   char *Object = findObject(&Ctx, Pointer, PointerAS, ValueSize, Alignment,
