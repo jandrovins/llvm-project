@@ -270,13 +270,11 @@ static void rejects(const Bytes &B, const char *Message) {
 
 static void checkMalformed(const Bytes &Good) {
   const char *Invalid = "invalid InputGen data file";
-  const char *Relationship = "invalid InputGen pointer relationship";
-  const char *Unsupported = "unsupported InputGen data file";
 
-  rejects(with32(Good, 0, 0x12345678), Unsupported);
-  rejects(with32(Good, VersionAt, 4), Unsupported);
-  rejects(with32(Good, VersionAt, 5), Unsupported);
-  rejects(Good + "x", "invalid trailing data");
+  rejects(with32(Good, 0, 0x12345678), Invalid);
+  rejects(with32(Good, VersionAt, 4), Invalid);
+  rejects(with32(Good, VersionAt, 5), Invalid);
+  rejects(Good + "x", Invalid);
 
   // Geometry and argument size.
   rejects(with32(Good, NumTeamsAt, 0), Invalid);
@@ -286,8 +284,7 @@ static void checkMalformed(const Bytes &Good) {
   // Object and relation counts.
   rejects(with32(Good, ObjectCountAt, 0), Invalid);
   rejects(with32(Good, ObjectCountAt, 4), Invalid);
-  rejects(with32(Good, Thread1ObjectCountAt, 2),
-          "failed to read InputGen data");
+  rejects(with32(Good, Thread1ObjectCountAt, 2), Invalid);
 
   // Masks: an unknown bit, a pointer slot, and input past object 0's arguments.
   rejects(with32(Good, Object0MaskAt, 2), Invalid);
@@ -295,11 +292,11 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, Object0MaskAt + 16, 1), Invalid);
 
   // Relations: owner, slot and target, on both sides of each limit.
-  rejects(with32(Good, OwnerAt, 2), Relationship);
-  rejects(with32(Good, SlotAt, 9), Relationship);
-  rejects(with32(Good, SlotAt, 17), Relationship);
-  rejects(with32(Good, TargetAt, 2), Relationship);
-  rejects(with32(Good, TargetOffsetAt, 65), Relationship);
+  rejects(with32(Good, OwnerAt, 2), Invalid);
+  rejects(with32(Good, SlotAt, 9), Invalid);
+  rejects(with32(Good, SlotAt, 17), Invalid);
+  rejects(with32(Good, TargetAt, 2), Invalid);
+  rejects(with32(Good, TargetOffsetAt, 65), Invalid);
   std::string Name = Path + ".good";
   writeFile(Name, with32(Good, SlotAt, 8));
   assert(createReplayFactory(Name));
@@ -322,7 +319,7 @@ static void checkMalformed(const Bytes &Good) {
   Bytes Huge = Good.substr(0, 40);
   uint64_t HugeObject = 0xfffffff8;
   std::memcpy(&Huge[ObjectBytesAt], &HugeObject, 8);
-  rejects(Huge, "failed to read InputGen data");
+  rejects(Huge, Invalid);
 }
 
 // A rejected generation neither replaces an existing record nor creates one.
@@ -374,7 +371,7 @@ static void checkRejectedWrites() {
             Base + sizeof(InputGenGPUFactorySliceHeader))
             ->TargetObject = 2;
       },
-      "invalid InputGen pointer relationship");
+      "generated an invalid InputGen record");
 }
 
 int main(int, char **Argv) {
