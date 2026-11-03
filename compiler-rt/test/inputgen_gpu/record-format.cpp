@@ -109,7 +109,7 @@ static const char *sliceOf(const InputGenGPUFactoryLayout &Layout,
 
 static InputGenGPUFactoryLayout layoutOf(const Factory &F) {
   InputGenGPUFactoryLayout Layout;
-  const FactoryConfig &C = F.config();
+  const FactoryConfig &C = F.Config;
   bool Valid = inputgenGPUComputeLayout(C.NumTeams, C.NumThreads, C.ObjectBytes,
                                         C.ObjectsPerThread, &Layout);
   assert(Valid);
@@ -176,8 +176,8 @@ static void checkReplayFactory() {
   auto R = createReplayFactory(Path);
   assert(R);
   Factory F = std::move(R).value();
-  assert(F.config().NumThreads == 2 && F.config().ObjectBytes == 64 &&
-         F.config().ObjectsPerThread == 3);
+  assert(F.Config.NumThreads == 2 && F.Config.ObjectBytes == 64 &&
+         F.Config.ObjectsPerThread == 3);
   InputGenGPUFactoryLayout Layout = layoutOf(F);
   auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
   assert(Header->Mode == INPUTGEN_MODE_REPLAY);

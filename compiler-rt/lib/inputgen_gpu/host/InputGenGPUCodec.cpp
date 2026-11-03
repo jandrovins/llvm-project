@@ -10,7 +10,6 @@
 
 #include "../inputgen_gpu_runtime_internal.h"
 
-#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -46,18 +45,18 @@ Result<InputGenGPUFactoryLayout> computeLayout(const FactoryConfig &Config) {
   return Layout;
 }
 
-void initializeFactoryHeader(std::vector<uint8_t> &Bytes,
-                             const FactoryConfig &Config,
-                             const InputGenGPUFactoryLayout &Layout,
-                             Mode ExecutionMode) {
-  auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(Bytes.data());
+Factory makeFactory(const FactoryConfig &Config,
+                    const InputGenGPUFactoryLayout &Layout, uint32_t Mode) {
+  Factory Value{Config, std::vector<uint8_t>(Layout.TotalBytes, 0)};
+  auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(Value.data());
   Header->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
   Header->Version = INPUTGEN_GPU_FACTORY_VERSION;
-  Header->Mode = static_cast<uint32_t>(ExecutionMode);
+  Header->Mode = Mode;
   Header->ThreadsPerTeam = Config.NumThreads;
   Header->NumGPUThreads = Layout.NumThreads;
   Header->ObjectsPerThread = Config.ObjectsPerThread;
   Header->ObjectBytes = Config.ObjectBytes;
+  return Value;
 }
 
 } // namespace
@@ -66,9 +65,7 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
   Result<InputGenGPUFactoryLayout> Layout = computeLayout(Config);
   if (!Layout)
     return Layout.error();
-  std::vector<uint8_t> Bytes(Layout.value().TotalBytes, 0);
-  initializeFactoryHeader(Bytes, Config, Layout.value(), Mode::Generate);
-  return Factory(Mode::Generate, Config, std::move(Bytes));
+  return makeFactory(Config, Layout.value(), INPUTGEN_MODE_GENERATE);
 }
 
 namespace {
@@ -196,14 +193,13 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   if (Error Failure =
           walkRecord(Body, Header, Layout.value(), Filename, nullptr))
     return Failure;
-  std::vector<uint8_t> Bytes(Layout.value().TotalBytes, 0);
-  walkRecord(Body, Header, Layout.value(), Filename, Bytes.data());
-  initializeFactoryHeader(Bytes, Config, Layout.value(), Mode::Replay);
-  return Factory(Mode::Replay, Config, std::move(Bytes));
+  Factory Value = makeFactory(Config, Layout.value(), INPUTGEN_MODE_REPLAY);
+  walkRecord(Body, Header, Layout.value(), Filename, Value.data());
+  return Value;
 }
 
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
-  const FactoryConfig &Config = Value.config();
+  const FactoryConfig &Config = Value.Config;
   // The configuration was validated when the factory was created.
   const InputGenGPUFactoryLayout Layout = computeLayout(Config).value();
   InputGenGPUInputFileHeader Header = {
@@ -297,7 +293,7 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
   // The configuration was validated when the factory was created.
-  const InputGenGPUFactoryLayout Layout = computeLayout(Value.config()).value();
+  const InputGenGPUFactoryLayout Layout = computeLayout(Value.Config).value();
   std::vector<ThreadResult> Results;
   Results.reserve(Layout.NumThreads);
   for (uint32_t ThreadIndex = 0; ThreadIndex < Layout.NumThreads;

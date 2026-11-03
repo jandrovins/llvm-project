@@ -44,7 +44,7 @@ constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 // Holds one parsed launcher invocation.  The codec validates and materializes
 // the factory-related fields; DeviceId remains launcher-only state.
 struct InputGenInvocation {
-  inputgen_gpu::Mode Mode;
+  bool IsGenerate;
   std::string DataFilename;
   int32_t DeviceId;
   inputgen_gpu::FactoryConfig FactoryConfig;
@@ -130,22 +130,13 @@ std::string getDefaultInputGenDataFilename(StringRef ImagePath) {
   return std::string(Path);
 }
 
-Expected<inputgen_gpu::Mode> parseMode() {
-  if (ModeArg == "generate")
-    return inputgen_gpu::Mode::Generate;
-  if (ModeArg == "replay")
-    return inputgen_gpu::Mode::Replay;
-  return createErr("invalid mode '%s'; expected 'generate' or 'replay'",
-                   ModeArg.c_str());
-}
-
 Expected<InputGenInvocation> parseInvocation() {
-  Expected<inputgen_gpu::Mode> ModeOrErr = parseMode();
-  if (!ModeOrErr)
-    return ModeOrErr.takeError();
+  if (ModeArg != "generate" && ModeArg != "replay")
+    return createErr("invalid mode '%s'; expected 'generate' or 'replay'",
+                     ModeArg.c_str());
 
   InputGenInvocation Invocation{
-      *ModeOrErr,
+      ModeArg == "generate",
       InputGenDataFilename.empty()
           ? getDefaultInputGenDataFilename(ImageFilename)
           : InputGenDataFilename.getValue(),
@@ -260,10 +251,8 @@ Error reportResults(const InputGenInvocation &Invocation,
           Result.ThreadIndex, Result.ErrorCode);
     if (!Result.ResultSize)
       continue;
-    outs() << (Invocation.Mode == inputgen_gpu::Mode::Generate
-                   ? "result"
-                   : "replay result")
-           << "[" << Result.ThreadIndex << "] = " << Result.ResultBits << "\n";
+    outs() << (Invocation.IsGenerate ? "result" : "replay result") << "["
+           << Result.ThreadIndex << "] = " << Result.ResultBits << "\n";
   }
   return Error::success();
 }
@@ -275,7 +264,7 @@ Error runInputGenGPU() {
   InputGenInvocation Invocation = std::move(*InvocationOrErr);
 
   auto CreateFactory = [&]() -> inputgen_gpu::Result<inputgen_gpu::Factory> {
-    if (Invocation.Mode == inputgen_gpu::Mode::Generate)
+    if (Invocation.IsGenerate)
       return inputgen_gpu::createGenerationFactory(Invocation.FactoryConfig);
     return inputgen_gpu::createReplayFactory(Invocation.DataFilename);
   };
@@ -283,7 +272,7 @@ Error runInputGenGPU() {
   if (!FactoryOrErr)
     return convertError(FactoryOrErr.error());
   inputgen_gpu::Factory HostFactory = std::move(FactoryOrErr).value();
-  Invocation.FactoryConfig = HostFactory.config();
+  Invocation.FactoryConfig = HostFactory.Config;
 
   Expected<std::unique_ptr<MemoryBuffer>> ImageBufferOrErr = loadDeviceImage();
   if (!ImageBufferOrErr)
@@ -323,7 +312,7 @@ Error runInputGenGPU() {
                         Invocation.DeviceId) != 0)
     return createErr("failed to copy factory from device");
 
-  if (Invocation.Mode == inputgen_gpu::Mode::Generate) {
+  if (Invocation.IsGenerate) {
     if (inputgen_gpu::Error Failure = inputgen_gpu::writeGenerationRecord(
             Invocation.DataFilename, HostFactory))
       return convertError(Failure);

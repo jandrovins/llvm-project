@@ -18,8 +18,6 @@
 
 namespace inputgen_gpu {
 
-enum class Mode : uint32_t { Generate = 1, Replay = 2 };
-
 struct FactoryConfig {
   uint32_t NumTeams = 1;
   uint32_t NumThreads = 1;
@@ -54,37 +52,18 @@ private:
   std::variant<T, Error> Storage;
 };
 
-class Factory;
-Result<Factory> createGenerationFactory(const FactoryConfig &Config);
-Result<Factory> createReplayFactory(const std::string &Filename);
-Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
-
-class Factory {
-public:
-  Factory(Factory &&) noexcept = default;
-  Factory &operator=(Factory &&) noexcept = default;
-
-  Factory(const Factory &) = delete;
-  Factory &operator=(const Factory &) = delete;
-
-  const FactoryConfig &config() const { return Config; }
-  const uint8_t *data() const { return Bytes.data(); }
-  uint8_t *data() { return Bytes.data(); }
-  size_t size() const { return Bytes.size(); }
-
-private:
-  Factory(Mode ExecutionMode, FactoryConfig Config, std::vector<uint8_t> Bytes)
-      : ExecutionMode(ExecutionMode), Config(Config), Bytes(std::move(Bytes)) {}
-
-  Mode ExecutionMode;
+struct Factory {
   FactoryConfig Config;
   std::vector<uint8_t> Bytes;
 
-  friend Result<Factory> createGenerationFactory(const FactoryConfig &Config);
-  friend Result<Factory> createReplayFactory(const std::string &Filename);
-  friend Error writeGenerationRecord(const std::string &Filename,
-                                     const Factory &Value);
+  const uint8_t *data() const { return Bytes.data(); }
+  uint8_t *data() { return Bytes.data(); }
+  size_t size() const { return Bytes.size(); }
 };
+
+Result<Factory> createGenerationFactory(const FactoryConfig &Config);
+Result<Factory> createReplayFactory(const std::string &Filename);
+Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
 
 struct ThreadResult {
   uint32_t ThreadIndex = 0;
