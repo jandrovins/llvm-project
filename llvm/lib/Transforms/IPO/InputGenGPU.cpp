@@ -10,23 +10,17 @@
 #include "llvm/Transforms/IPO/Instrumentor.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/AttributeMask.h"
-#include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/CallingConv.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DataLayout.h"
-#include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/DiagnosticInfo.h"
-#include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IR/Type.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -44,7 +38,7 @@ static cl::opt<std::string>
 
 namespace {
 
-using FunctionSet = SmallPtrSet<Function *, 8>;
+using FunctionSet = SmallSetVector<Function *, 8>;
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 
@@ -53,8 +47,7 @@ bool warn(LLVMContext &Ctx, const Twine &Message) {
   return false;
 }
 
-// Accept scalar values the factory callbacks can fabricate byte-for-byte by
-// checking both their kind and fixed store size.
+// The scalar types whose generated value the runtime can fabricate.
 bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
   if (!(Ty->isIntegerTy() || Ty->isFloatTy() || Ty->isDoubleTy()))
     return false;
@@ -62,34 +55,23 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
   return Size == 1 || Size == 2 || Size == 4 || Size == 8;
 }
 
-// Keep the device callback ABI independent of llvm::Type::TypeID. These
-// literals must equal the INPUTGEN_GPU_VALUE_* enumerators in compiler-rt's
-// lib/inputgen_gpu/inputgen_gpu_runtime_internal.h. LLVM cannot include a
-// compiler-rt header, so nothing enforces that at compile time; a divergence
-// shows up as a device INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end tests.
-uint32_t getInputGenGPUValueKind(Type *Ty) {
-  if (Ty->isIntegerTy())
-    return 1;
-  if (Ty->isFloatTy())
-    return 2;
-  if (Ty->isDoubleTy())
-    return 3;
-  if (Ty->isPointerTy())
-    return 4;
-  llvm_unreachable("unsupported InputGen GPU callback value type");
-}
-
+// Pass the value kind rather than llvm::Type::TypeID, which is an LLVM
+// implementation detail. These literals must equal INPUTGEN_GPU_VALUE_* in
+// compiler-rt's lib/inputgen_gpu/inputgen_gpu_runtime_internal.h. LLVM cannot
+// include it, so nothing enforces that; a divergence shows up as a device
+// INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end tests.
 void setInputGenGPUValueKindGetter(InstrumentationOpportunity &IO) {
   for (IRTArg &Arg : IO.IRTArgs) {
     if (Arg.Name != "value_type_id")
       continue;
     Arg.GetterCB = [](Value &V, Type &Ty, InstrumentationConfig &,
                       InstrumentorIRBuilderTy &) {
-      Type *ValueTy = isa<LoadInst>(V)
-                          ? cast<LoadInst>(V).getType()
-                          : cast<StoreInst>(V).getValueOperand()->getType();
-      return ConstantInt::get(cast<IntegerType>(&Ty),
-                              getInputGenGPUValueKind(ValueTy));
+      Type *ValueTy = getLoadStoreType(&V);
+      uint32_t Kind = ValueTy->isIntegerTy()  ? 1
+                      : ValueTy->isFloatTy()  ? 2
+                      : ValueTy->isDoubleTy() ? 3
+                                              : 4;
+      return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
     };
     return;
   }
@@ -97,80 +79,64 @@ void setInputGenGPUValueKindGetter(InstrumentationOpportunity &IO) {
 }
 
 // Instrument the selected function and every direct, defined callee it can
-// reach. Virtual pointers pass across those calls unchanged, so the callee's
-// accesses need the same callbacks as the entry function's accesses.
+// reach, since real pointers pass across those calls unchanged.
 bool collectInstrumentedFunctions(Function *EntryFn,
                                   InstrumentorIRBuilderTy &IIRB,
                                   FunctionSet &Instrumented) {
-  SmallVector<Function *> Worklist{EntryFn};
-  while (!Worklist.empty()) {
-    Function *Fn = Worklist.pop_back_val();
-    if (!Instrumented.insert(Fn).second)
-      continue;
-
+  Instrumented.insert(EntryFn);
+  // The set grows during this walk, so index it rather than iterate.
+  for (size_t Index = 0; Index < Instrumented.size(); ++Index) {
+    Function *Fn = Instrumented[Index];
     for (Instruction &I : instructions(Fn)) {
       if (auto *Store = dyn_cast<StoreInst>(&I)) {
         Value *Destination = getUnderlyingObject(Store->getPointerOperand());
-        bool IsKnownNonFactoryStorage =
-            isa<AllocaInst>(Destination) || isa<GlobalVariable>(Destination);
         if (Store->getValueOperand()->getType()->isPointerTy() &&
-            !IsKnownNonFactoryStorage)
-          return warn(
-              IIRB.Ctx,
-              Twine("InputGen GPU does not yet support pointer stores in '") +
-                  EntryFn->getName() +
-                  "'; logical relation updates must be implemented first");
+            !isa<AllocaInst>(Destination) && !isa<GlobalVariable>(Destination))
+          return warn(IIRB.Ctx,
+                      "InputGen GPU does not yet support pointer stores in '" +
+                          EntryFn->getName() +
+                          "'; logical relation updates must be implemented "
+                          "first");
       }
       auto *Call = dyn_cast<CallBase>(&I);
       if (!Call)
         continue;
       Function *Callee = Call->getCalledFunction();
-      bool HasPointerArgument = any_of(Call->args(), [](Value *Arg) {
-        return Arg->getType()->isPointerTy();
-      });
-      if (!Callee || Callee->isDeclaration()) {
-        if (HasPointerArgument)
-          return warn(
-              IIRB.Ctx,
-              Twine("InputGen GPU does not support passing pointer arguments "
-                    "to indirect or external calls in '") +
-                  EntryFn->getName() + "'");
-        continue;
+      if (Callee && !Callee->isDeclaration()) {
+        Instrumented.insert(Callee);
+      } else if (any_of(Call->args(), [](Value *Arg) {
+                   return Arg->getType()->isPointerTy();
+                 })) {
+        return warn(IIRB.Ctx,
+                    "InputGen GPU does not support passing pointer arguments "
+                    "to indirect or external calls in '" +
+                        EntryFn->getName() + "'");
       }
-      Worklist.push_back(Callee);
     }
   }
   return true;
 }
 
-// Discard the attributes instrumentation invalidates. An instrumented function
-// gains runtime calls that touch memory no argument can reach, and it writes
-// through pointers the original body only read. Attributes inferred from that
-// body are now false, and an optimizer believing them may reorder or delete the
-// accesses this pass exists to observe.
+// Discard the attributes instrumentation invalidates: the function gains
+// runtime calls touching memory no argument reaches, and it writes through
+// pointers it only read. An optimizer believing them could delete the accesses
+// being observed.
 void dropInvalidatedAttributes(Function &Fn) {
-  // Remove the memory effects rather than widening them to readwrite: the two
-  // mean the same thing, but an absent attribute cannot go stale again.
   Fn.removeFnAttr(Attribute::Memory);
   Fn.removeFnAttr(Attribute::NoSync);
 
   AttributeMask InvalidatedPointerAttrs;
-  InvalidatedPointerAttrs.addAttribute(Attribute::ReadOnly);
-  InvalidatedPointerAttrs.addAttribute(Attribute::WriteOnly);
-  InvalidatedPointerAttrs.addAttribute(Attribute::ReadNone);
-  InvalidatedPointerAttrs.addAttribute(Attribute::NoAlias);
-  InvalidatedPointerAttrs.addAttribute(Attribute::Captures);
+  for (Attribute::AttrKind Kind :
+       {Attribute::ReadOnly, Attribute::WriteOnly, Attribute::ReadNone,
+        Attribute::NoAlias, Attribute::Captures})
+    InvalidatedPointerAttrs.addAttribute(Kind);
   for (Argument &Arg : Fn.args())
     if (Arg.getType()->isPointerTy())
       Fn.removeParamAttrs(Arg.getArgNo(), InvalidatedPointerAttrs);
 
-  // Each "amdgpu-no-*" attribute asserts that the function needs no such
-  // implicit kernel input, but the runtime reads hardware IDs to locate this
-  // thread's slice. AMDGPUAttributor believes an existing attribute instead of
-  // re-deriving it, so a stale one gives the runtime a garbage thread index,
-  // and every callback then silently returns its pointer: no input is recorded
-  // and no error is set. Drop them all, since this pass cannot know what its
-  // runtime will need.
+  // AMDGPUAttributor believes an existing "amdgpu-no-*" attribute instead of
+  // re-deriving it, but the runtime reads hardware IDs to locate this thread's
+  // slice. A stale attribute gives it a garbage thread index.
   SmallVector<StringRef> StaleTargetAttrs;
   for (const Attribute &A : Fn.getAttributes().getFnAttrs())
     if (A.isStringAttribute() && A.getKindAsString().starts_with("amdgpu-no-"))
@@ -179,23 +145,19 @@ void dropInvalidatedAttributes(Function &Fn) {
     Fn.removeFnAttr(Kind);
 }
 
-// Build the GPU wrapper that gives every lane a factory slice, loads scalar
-// arguments from its argument object, and calls the user function.
+// Build the kernel that gives every GPU thread a factory slice, loads the
+// arguments from its object zero, and calls the user function.
 bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                                   StringRef EntryFunctionName,
                                   FunctionSet &Instrumented) {
-  // Require a defined user function before constructing a wrapper.
   Function *EntryFn = M.getFunction(EntryFunctionName);
   if (!EntryFn || EntryFn->isDeclaration())
-    return warn(IIRB.Ctx, Twine("inputgen entry function '") +
-                              EntryFunctionName +
+    return warn(IIRB.Ctx, "inputgen entry function '" + EntryFunctionName +
                               "' was not found or is only a declaration");
 
   if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
     return false;
 
-  // Select the target kernel ABI. The runtime obtains this GPU thread's
-  // hardware coordinates when it resolves the factory slice.
   const Triple &T = M.getTargetTriple();
   CallingConv::ID KernelCallingConv;
   if (T.isAMDGPU()) {
@@ -203,19 +165,16 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   } else if (T.isNVPTX()) {
     KernelCallingConv = CallingConv::PTX_Kernel;
   } else {
-    return warn(
-        IIRB.Ctx,
-        Twine("InputGen GPU objects require AMDGPU or NVPTX, not target '") +
-            T.str() + "'");
+    return warn(IIRB.Ctx,
+                "InputGen GPU objects require AMDGPU or NVPTX, not target '" +
+                    T.str() + "'");
   }
 
-  // Reserve a deterministic wrapper name and avoid replacing an existing one.
   if (M.getNamedValue(InputGenGPUEntryPointName))
-    return warn(IIRB.Ctx, Twine("inputgen entry point '") +
-                              InputGenGPUEntryPointName + "' already exists");
+    return warn(IIRB.Ctx, "inputgen entry point '" + InputGenGPUEntryPointName +
+                              "' already exists");
 
-  // Lay out every runtime argument in object zero. Pointer target objects are
-  // created lazily by the pointer-typed pre-load of their argument slots.
+  // Pointer target objects are created lazily, by the first load of their slot.
   const DataLayout &DL = M.getDataLayout();
   SmallVector<uint64_t> ArgumentOffsets;
   uint64_t ArgumentBytes = 0;
@@ -224,13 +183,12 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
     if (Ty->isPointerTy() && Ty->getPointerAddressSpace() != 0)
       return warn(
           IIRB.Ctx,
-          Twine("InputGen GPU objects require generic pointer arguments in '") +
+          "InputGen GPU objects require generic pointer arguments in '" +
               EntryFunctionName + "'");
     if (!Ty->isPointerTy() && !isSupportedScalarType(Ty, DL))
-      return warn(
-          IIRB.Ctx,
-          Twine("InputGen GPU objects do not support argument type in '") +
-              EntryFunctionName + "'");
+      return warn(IIRB.Ctx,
+                  "InputGen GPU objects do not support argument type in '" +
+                      EntryFunctionName + "'");
 
     ArgumentBytes = alignTo(ArgumentBytes, DL.getABITypeAlign(Ty).value());
     ArgumentOffsets.push_back(ArgumentBytes);
@@ -238,23 +196,17 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   }
   ArgumentBytes = alignTo(ArgumentBytes, uint64_t(8));
 
-  // Results use one fixed-width driver slot per thread, so reject unsupported
-  // return types before the wrapper is emitted.
-  if (!EntryFn->getReturnType()->isVoidTy() &&
-      !isSupportedScalarType(EntryFn->getReturnType(), DL))
-    return warn(
-        IIRB.Ctx,
-        Twine("InputGen GPU objects do not support the return type of '") +
-            EntryFunctionName + "'");
+  Type *RetTy = EntryFn->getReturnType();
+  if (!RetTy->isVoidTy() && !isSupportedScalarType(RetTy, DL))
+    return warn(IIRB.Ctx,
+                "InputGen GPU objects do not support the return type of '" +
+                    EntryFunctionName + "'");
 
-  // The launcher passes the opaque factory context, then the OpenMP
-  // kernel-launch-environment slot that only satisfies libomptarget's kernel
-  // ABI.
-  FunctionType *EntryPointTy =
-      FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy, IIRB.PtrTy},
-                        /*isVarArg=*/false);
+  // The launcher passes the factory, then the OpenMP kernel-launch-environment
+  // slot that only satisfies libomptarget's kernel ABI.
   Function *EntryPoint = Function::Create(
-      EntryPointTy, GlobalValue::ExternalLinkage, InputGenGPUEntryPointName, M);
+      FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy, IIRB.PtrTy}, false),
+      GlobalValue::ExternalLinkage, InputGenGPUEntryPointName, M);
   EntryPoint->setCallingConv(KernelCallingConv);
   EntryPoint->addFnAttr("instrument");
 
@@ -267,12 +219,8 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   BasicBlock *EntryBB = BasicBlock::Create(IIRB.Ctx, "entry", EntryPoint);
   IRBuilder<> IRB(EntryBB);
 
-  // Ask the device runtime to initialize or validate this thread's slice and
-  // return object zero, which stores the scalar argument bytes.
   FunctionCallee PrepareThread = M.getOrInsertFunction(
-      "__ig_prepare_thread",
-      FunctionType::get(
-          IIRB.PtrTy, {IIRB.PtrTy, IIRB.Int64Ty}, false));
+      "__ig_prepare_thread", IIRB.PtrTy, IIRB.PtrTy, IIRB.Int64Ty);
   Value *ArgumentData =
       IRB.CreateCall(PrepareThread,
                      {Context, ConstantInt::get(IIRB.Int64Ty, ArgumentBytes)},
@@ -289,7 +237,7 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   IRB.CreateRetVoid();
   IRB.SetInsertPoint(ContinueBB);
 
-  // Reconstruct every argument through ordinary loads from object zero.
+  // Ordinary loads, so that they are instrumented like any other.
   SmallVector<Value *> CallArguments;
   for (auto [Arg, Offset] : zip(EntryFn->args(), ArgumentOffsets)) {
     Value *Address = IRB.CreateInBoundsGEP(
@@ -298,18 +246,15 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
         IRB.CreateLoad(Arg.getType(), Address, Arg.getName()));
   }
 
-  // Invoke the requested user function with factory-backed arguments.
   CallInst *Call =
       IRB.CreateCall(EntryFn->getFunctionType(), EntryFn, CallArguments);
-  Type *RetTy = EntryFn->getReturnType();
   if (!RetTy->isVoidTy()) {
     uint64_t RetBytes = DL.getTypeStoreSize(RetTy).getFixedValue();
     Value *Bits = Call;
     if (RetTy->isFloatingPointTy())
       Bits = IRB.CreateBitCast(Call, IRB.getIntNTy(RetBytes * 8));
     FunctionCallee StoreResult = M.getOrInsertFunction(
-        "__ig_store_result",
-        FunctionType::get(IIRB.VoidTy, {IIRB.Int64Ty, IIRB.Int32Ty}, false));
+        "__ig_store_result", IIRB.VoidTy, IIRB.Int64Ty, IIRB.Int32Ty);
     IRB.CreateCall(StoreResult, {IRB.CreateZExtOrTrunc(Bits, IIRB.Int64Ty),
                                  ConstantInt::get(IIRB.Int32Ty, RetBytes)});
   }
@@ -324,9 +269,8 @@ public:
   explicit InputGenGPUConfig(FunctionSet &Instrumented)
       : Instrumented(Instrumented) {}
 
-  // Instrument supported generic-address-space accesses in the selected
-  // closure. The callbacks decide whether a pointer belongs to an InputGen
-  // object.
+private:
+  // The callbacks decide whether a pointer belongs to an InputGen object.
   bool shouldInstrumentMemory(Instruction &I) const {
     Type *ValueTy = getLoadStoreType(&I);
     bool IsPointerLoad = isa<LoadInst>(I) && ValueTy->isPointerTy();
@@ -336,9 +280,6 @@ public:
            !I.isVolatile() && Instrumented.contains(I.getFunction());
   }
 
-private:
-  // Configure callbacks to replace supported loads/stores with factory-aware
-  // hooks while passing pointer, base object, size, alignment, and type.
   void populate(InstrumentorIRBuilderTy &IIRB) override {
     RuntimePrefix->setString("__ig_");
     HostEnabled->setBool(false);
@@ -374,8 +315,7 @@ private:
 // error back through the selected call closure until the wrapper returns.
 void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
   FunctionCallee ErrorPending = M.getOrInsertFunction(
-      "__ig_error_pending",
-      FunctionType::get(Type::getInt32Ty(M.getContext()), false));
+      "__ig_error_pending", Type::getInt32Ty(M.getContext()));
 
   for (Function *Fn : Instrumented) {
     SmallVector<CallInst *> GuardedCalls;
