@@ -89,7 +89,6 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   uint64_t ThreadIndex = 0;
   if (!Factory || Factory->Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC ||
       Factory->Version != INPUTGEN_GPU_FACTORY_VERSION ||
-      ArgumentBytes > Factory->ObjectBytes ||
       !resolveContext(Factory, &Ctx, &ThreadIndex))
     return 0;
   FactoryContextBits = (uint64_t)(uintptr_t)Factory;
@@ -98,14 +97,19 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   if (Factory->Mode == INPUTGEN_MODE_GENERATE) {
     // Initialize tables and object zero; pointer loads allocate later objects.
     __builtin_memset(Slice, 0, Ctx.Layout.SliceBytes);
-    Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
-    Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
-    Slice->SliceIndex = (uint32_t)ThreadIndex;
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
-  } else if (Slice->ArgumentBytes != ArgumentBytes) {
-    // The host rebuilt this slice from a validated record, so the one thing
-    // left to check is that this image is the function that was recorded.
+  }
+  // Mark the slice as reached in both modes, so that the host rejects a slice
+  // no thread prepared instead of reading its empty result as success.
+  Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
+  Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
+  Slice->SliceIndex = (uint32_t)ThreadIndex;
+  // The arguments must fit an object. On replay the host rebuilt the slice from
+  // a validated record, so what is left to check is that this image is the
+  // function that was recorded.
+  if (ArgumentBytes > Factory->ObjectBytes ||
+      Slice->ArgumentBytes != ArgumentBytes) {
     fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
     return 0;
   }

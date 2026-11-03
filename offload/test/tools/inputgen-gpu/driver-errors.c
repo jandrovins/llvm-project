@@ -11,7 +11,7 @@
 // Zero teams and threads mean one of each.
 // RUN: %inputgen-gpu generate %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
 //
-// Arguments larger than an object: the thread never initializes its slice.
+// Arguments larger than an object.
 // RUN: %not %inputgen-gpu generate %t.two.image --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
 // RUN: not test -e %t.small
 //
@@ -29,7 +29,7 @@
 // LAYOUT: invalid InputGen factory layout
 // ONE: result[0] = 9
 // ONE-NOT: result[1]
-// SMALL: error: device GPU thread 0 has
+// SMALL: device GPU thread 0 reported InputGen factory error 1
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 // KEPT: keep
 

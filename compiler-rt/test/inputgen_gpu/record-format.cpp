@@ -184,8 +184,6 @@ static void checkReplayFactory() {
   assert(Header->ThreadsPerTeam == 2 && Header->NumGPUThreads == 2);
 
   InputGenGPUFactorySliceHeader *S0 = sliceHeader(F, 0);
-  assert(S0->Magic == INPUTGEN_GPU_FACTORY_SLICE_MAGIC);
-  assert(S0->Version == INPUTGEN_GPU_FACTORY_VERSION && S0->SliceIndex == 0);
   assert(S0->ObjectCount == 2 && S0->RelationCount == 1);
   assert(S0->ArgumentBytes == 16 && S0->Error == 0);
   const char *Base = reinterpret_cast<const char *>(S0);
@@ -207,11 +205,64 @@ static void checkReplayFactory() {
   assert(Object1[Layout.ObjectBytes + 8] == 0);
 
   InputGenGPUFactorySliceHeader *S1 = sliceHeader(F, 1);
-  assert(S1->Magic == INPUTGEN_GPU_FACTORY_SLICE_MAGIC && S1->SliceIndex == 1);
   assert(S1->ObjectCount == 1 && S1->RelationCount == 0);
   const char *Data1 =
       reinterpret_cast<const char *>(S1) + Layout.ObjectStorageOffset;
   assert(Data1[0] == 0x2a && Data1[Layout.ObjectBytes] == INPUTGEN_GPU_MASK_READ);
+}
+
+// Replay must fail when a thread could not prepare its slice, whatever the reason,
+// rather than reading the empty result as success. Otherwise a script checking only
+// the exit code would not notice.
+static void checkReplayMismatches() {
+  // No thread reached the slice, as with a stale image or wrong hardware IDs.
+  auto R = createReplayFactory(Path);
+  assert(R);
+  Factory F = std::move(R).value();
+  auto Results = inspectThreadResults(F);
+  assert(!Results && Results.error().message() ==
+                         "device GPU thread 0 has an invalid factory slice");
+
+  // Thread 0 prepares, and thread 1 is never reached.
+  assert(__ig_prepare_thread(F.data(), 16));
+  Results = inspectThreadResults(F);
+  assert(!Results && Results.error().message() ==
+                         "device GPU thread 1 has an invalid factory slice");
+
+  // An image of a different factory version never touches the slice.
+  R = createReplayFactory(Path);
+  assert(R);
+  F = std::move(R).value();
+  reinterpret_cast<InputGenGPUFactoryHeader *>(F.data())->Version = 4;
+  assert(!__ig_prepare_thread(F.data(), 16));
+  assert(!inspectThreadResults(F));
+
+  // One thread, so that the error is what inspection sees. Arguments that do not
+  // fit the recorded object size and ones that do are both error 1.
+  auto G = createGenerationFactory({1, 1, 16, 2});
+  assert(G);
+  Factory One = std::move(G).value();
+  assert(__ig_prepare_thread(One.data(), 8));
+  std::string Name = Path + ".one";
+  assert(!writeGenerationRecord(Name, One));
+  for (uint64_t ArgumentBytes : {16, 32}) {
+    R = createReplayFactory(Name);
+    assert(R);
+    F = std::move(R).value();
+    assert(!__ig_prepare_thread(F.data(), ArgumentBytes));
+    Results = inspectThreadResults(F);
+    assert(Results &&
+           Results.value()[0].ErrorCode == INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
+  }
+
+  // A successful void return also has no result, and is not an error.
+  R = createReplayFactory(Name);
+  assert(R);
+  F = std::move(R).value();
+  assert(__ig_prepare_thread(F.data(), 8));
+  Results = inspectThreadResults(F);
+  assert(Results && !Results.value()[0].ErrorCode &&
+         !Results.value()[0].ResultSize);
 }
 
 static Bytes with32(Bytes B, size_t At, uint32_t Value) {
@@ -357,6 +408,7 @@ int main(int, char **Argv) {
   Bytes Expected = expectedRecord();
   checkGolden(Expected);
   checkReplayFactory();
+  checkReplayMismatches();
   checkMalformed(Expected);
   checkRejectedWrites();
   return 0;

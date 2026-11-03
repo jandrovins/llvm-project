@@ -93,9 +93,6 @@ Error walkRecord(Cursor Body, const InputGenGPUInputFileHeader &Header,
     if (Out) {
       auto *Slice =
           reinterpret_cast<InputGenGPUFactorySliceHeader *>(SliceStart);
-      Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
-      Slice->Version = INPUTGEN_GPU_FACTORY_VERSION;
-      Slice->SliceIndex = ThreadIndex;
       Slice->ObjectCount = Thread.ObjectCount;
       Slice->RelationCount = Thread.RelationCount;
       Slice->ArgumentBytes = Header.ArgumentBytes;
@@ -156,8 +153,9 @@ Error walkRecord(Cursor Body, const InputGenGPUInputFileHeader &Header,
   return Error();
 }
 
-// Only a thread that ran writes a valid header. Its other fields are in memory
-// user code shares, so the host checks them before they index host memory.
+// Only a thread that reached __ig_prepare_thread writes a valid header. Its
+// other fields are in memory user code shares, so the host checks them before
+// they index host memory.
 bool sliceHeaderIsValid(const InputGenGPUFactorySliceHeader &Slice) {
   return Slice.Magic == INPUTGEN_GPU_FACTORY_SLICE_MAGIC &&
          Slice.Version == INPUTGEN_GPU_FACTORY_VERSION;
