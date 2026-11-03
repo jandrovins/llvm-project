@@ -267,8 +267,7 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
         Value.data() + inputgenGPUSliceOffset(&Geometry, ThreadIndex));
     if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
       return invalidSlice(ThreadIndex);
-    Results.push_back(
-        {ThreadIndex, Slice.Error, Slice.ResultSize, Slice.ResultBits});
+    Results.push_back({Slice.Error, Slice.ResultSize, Slice.ResultBits});
   }
   return Results;
 }

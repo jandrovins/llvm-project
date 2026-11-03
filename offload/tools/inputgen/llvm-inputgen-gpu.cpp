@@ -75,22 +75,6 @@ int fail(const Twine &Message) {
   return 1;
 }
 
-int reportResults(const inputgen_gpu::Factory &Factory, bool IsGenerate) {
-  auto Results = inputgen_gpu::inspectThreadResults(Factory);
-  if (!Results)
-    return fail(Results.error().message());
-  for (const inputgen_gpu::ThreadResult &Result : Results.value()) {
-    if (Result.ErrorCode)
-      return fail("device GPU thread " + Twine(Result.ThreadIndex) +
-                  " reported InputGen factory error " +
-                  Twine(Result.ErrorCode));
-    if (Result.ResultSize)
-      outs() << (IsGenerate ? "result" : "replay result") << "["
-             << Result.ThreadIndex << "] = " << Result.ResultBits << "\n";
-  }
-  return 0;
-}
-
 int runInputGenGPU() {
   if (ModeArg != "generate" && ModeArg != "replay")
     return fail("invalid mode '" + ModeArg +
@@ -192,7 +176,21 @@ int runInputGenGPU() {
       return fail(Failure.message());
     outs() << "serialized input = " << DataFilename << "\n";
   }
-  return reportResults(HostFactory, IsGenerate);
+
+  auto Results = inputgen_gpu::inspectThreadResults(HostFactory);
+  if (!Results)
+    return fail(Results.error().message());
+  for (size_t Thread = 0; Thread < Results.value().size(); ++Thread) {
+    const inputgen_gpu::ThreadResult &Result = Results.value()[Thread];
+    if (Result.ErrorCode)
+      return fail("device GPU thread " + Twine(Thread) +
+                  " reported InputGen factory error " +
+                  Twine(Result.ErrorCode));
+    if (Result.ResultSize)
+      outs() << (IsGenerate ? "result" : "replay result") << "[" << Thread
+             << "] = " << Result.ResultBits << "\n";
+  }
+  return 0;
 }
 
 } // namespace

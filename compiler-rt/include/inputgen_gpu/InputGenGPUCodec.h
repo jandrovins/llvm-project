@@ -66,7 +66,6 @@ Result<Factory> createReplayFactory(const std::string &Filename);
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
 
 struct ThreadResult {
-  uint32_t ThreadIndex = 0;
   uint32_t ErrorCode = 0;
   uint32_t ResultSize = 0;
   uint64_t ResultBits = 0;
