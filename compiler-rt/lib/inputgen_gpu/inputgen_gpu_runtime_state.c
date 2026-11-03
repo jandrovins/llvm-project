@@ -53,9 +53,11 @@ static int resolveContext(InputGenGPUFactoryHeader *Factory, SliceContext *Ctx,
   return 1;
 }
 
-static int currentContext(SliceContext *Ctx) {
-  return resolveContext(
-      (InputGenGPUFactoryHeader *)(uintptr_t)FactoryContextBits, Ctx, 0);
+// A callback only runs after __ig_prepare_thread succeeded for this thread, so
+// its context always resolves.
+static void currentContext(SliceContext *Ctx) {
+  resolveContext((InputGenGPUFactoryHeader *)(uintptr_t)FactoryContextBits, Ctx,
+                 0);
 }
 
 // Record the first error, so the launcher reports the original failure. The
@@ -116,16 +118,15 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
 void __ig_store_result(uint64_t Bits, uint32_t Size) {
   // Keep each user-function return value in its owning GPU thread's slice.
   SliceContext Ctx;
-  if (currentContext(&Ctx)) {
-    Ctx.Slice->ResultBits = Bits;
-    Ctx.Slice->ResultSize = Size;
-  }
+  currentContext(&Ctx);
+  Ctx.Slice->ResultBits = Bits;
+  Ctx.Slice->ResultSize = Size;
 }
 
 int32_t __ig_error_pending(void) {
   SliceContext Ctx;
-  return currentContext(&Ctx) &&
-         Ctx.Slice->Error != INPUTGEN_GPU_FACTORY_ERROR_NONE;
+  currentContext(&Ctx);
+  return Ctx.Slice->Error != INPUTGEN_GPU_FACTORY_ERROR_NONE;
 }
 
 static uint64_t generatedBits(int32_t TypeId, int64_t Size, int *IsValid) {
@@ -198,8 +199,7 @@ findRelation(const SliceContext *Ctx, uint32_t Owner, uint32_t Offset) {
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueTypeId) {
   SliceContext Ctx;
-  if (!currentContext(&Ctx))
-    return Pointer;
+  currentContext(&Ctx);
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
   uint32_t Owner = 0, Offset = 0;
   int IsFactoryAddress = 0;
@@ -255,8 +255,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueTypeId) {
   SliceContext Ctx;
-  if (!currentContext(&Ctx))
-    return Pointer;
+  currentContext(&Ctx);
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
   if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
