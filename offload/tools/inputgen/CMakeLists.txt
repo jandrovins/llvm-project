@@ -17,6 +17,7 @@ llvm_update_compile_flags(llvm-inputgen-gpu)
 
 target_include_directories(llvm-inputgen-gpu PRIVATE
   ${LIBOMPTARGET_INCLUDE_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}/../../liboffload/API
 )
 target_link_libraries(llvm-inputgen-gpu PRIVATE
   inputgen_gpu_host

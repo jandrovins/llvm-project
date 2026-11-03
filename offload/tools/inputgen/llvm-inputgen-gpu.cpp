@@ -226,7 +226,8 @@ void buildKernelLaunchArguments(const InputGenInvocation &Invocation,
   Args.KernelArgs.ArgPtrs = Args.ArgPtrs;
   Args.KernelArgs.ArgSizes = Args.ArgSizes;
   Args.KernelArgs.ArgTypes = Args.ArgTypes;
-  Args.KernelArgs.Flags.StrictBlocksAndThreads = 1;
+  Args.KernelArgs.Flags.StrictBlocks = 1;
+  Args.KernelArgs.Flags.StrictThreads = 1;
   Args.KernelArgs.UserNumBlocks[0] = Invocation.FactoryConfig.NumTeams;
   Args.KernelArgs.UserNumBlocks[1] = 1;
   Args.KernelArgs.UserNumBlocks[2] = 1;
