@@ -142,48 +142,35 @@ static uint64_t generatedBits(int32_t TypeId, int64_t Size, int *IsValid) {
   return 0;
 }
 
-static char *findObject(const SliceContext *Ctx, void *Pointer,
-                        int32_t PointerAS, int64_t Size, int64_t Alignment,
-                        uint32_t *ObjectIndex, uint32_t *OffsetOut,
-                        int *IsFactoryAddress) {
-  // Resolve a real AS0 address against allocated object-data ranges in the
-  // current GPU thread's fixed slice. External addresses pass through.
-  InputGenGPUFactorySliceHeader *Slice = Ctx->Slice;
-  *IsFactoryAddress = 0;
-  if (PointerAS != 0)
+// Only generic addresses in this thread's slice belong to the factory. Any
+// other access is left alone.
+static int inSlice(const SliceContext *Ctx, void *Pointer, int32_t PointerAS) {
+  return PointerAS == 0 &&
+         (uintptr_t)Pointer - (uintptr_t)Ctx->Slice < Ctx->Layout.SliceBytes;
+}
+
+// Resolve an address in the slice to a live object's data. Slots are fixed, so
+// the address gives the object and the offset within it. Returns null for
+// anything else in the slice: the header, the relation table, an unallocated
+// slot, an object's mask or saved region, or a misaligned or overlong access.
+static char *findObject(const SliceContext *Ctx, void *Pointer, int64_t Size,
+                        int64_t Alignment, uint32_t *ObjectIndex,
+                        uint32_t *OffsetOut) {
+  uint64_t Address = (uintptr_t)Pointer - (uintptr_t)Ctx->Slice;
+  if (Address < Ctx->Layout.ObjectStorageOffset)
     return 0;
-
-  // Every object slot lies within this thread's slice, so an address outside
-  // the slice cannot match one below. Leaving here keeps an ordinary access to
-  // non-factory memory off the object scan entirely.
-  uintptr_t Address = (uintptr_t)Pointer;
-  uintptr_t SliceBegin = (uintptr_t)Slice;
-  if (Address < SliceBegin || Address - SliceBegin >= Ctx->Layout.SliceBytes)
+  Address -= Ctx->Layout.ObjectStorageOffset;
+  uint64_t Index = Address / Ctx->Layout.ObjectSlotBytes;
+  if (Index >= Ctx->Slice->ObjectCount)
     return 0;
-  *IsFactoryAddress = 1;
-
-  for (uint32_t Index = 0; Index < Slice->ObjectCount; ++Index) {
-    char *Data = getObject(Ctx, Index);
-    uintptr_t DataAddress = (uintptr_t)Data;
-    if (Address < DataAddress)
-      continue;
-    uint64_t Capacity = objectCapacity(Ctx, Index);
-    uint64_t Offset = Address - DataAddress;
-    if (Offset > Capacity || (uint64_t)Size > Capacity - Offset)
-      continue;
-    if ((Address & ((uintptr_t)Alignment - 1)) != 0) {
-      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
-      return 0;
-    }
-    *ObjectIndex = Index;
-    *OffsetOut = (uint32_t)Offset;
-    return Data;
-  }
-
-  // In the slice but not in any object's data range: the slice header, a
-  // table, an unallocated slot, or an object's mask or saved region.
-  fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
-  return 0;
+  uint64_t Offset = Address % Ctx->Layout.ObjectSlotBytes;
+  uint64_t Capacity = objectCapacity(Ctx, (uint32_t)Index);
+  if (Offset > Capacity || (uint64_t)Size > Capacity - Offset ||
+      ((uintptr_t)Pointer & ((uintptr_t)Alignment - 1)) != 0)
+    return 0;
+  *ObjectIndex = (uint32_t)Index;
+  *OffsetOut = (uint32_t)Offset;
+  return getObject(Ctx, (uint32_t)Index);
 }
 
 static InputGenGPUFactoryPointerRelation *
@@ -201,12 +188,13 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   SliceContext Ctx;
   currentContext(&Ctx);
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
+  if (!inSlice(&Ctx, Pointer, PointerAS))
+    return Pointer;
   uint32_t Owner = 0, Offset = 0;
-  int IsFactoryAddress = 0;
-  char *Object = findObject(&Ctx, Pointer, PointerAS, ValueSize, Alignment,
-                            &Owner, &Offset, &IsFactoryAddress);
+  char *Object =
+      findObject(&Ctx, Pointer, ValueSize, Alignment, &Owner, &Offset);
   if (!Object)
-    return IsFactoryAddress ? (void *)&Slice->ErrorScratch : Pointer;
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
 
   char *Data = Object;
   unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
@@ -259,12 +247,13 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   InputGenGPUFactorySliceHeader *Slice = Ctx.Slice;
   if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+  if (!inSlice(&Ctx, Pointer, PointerAS))
+    return Pointer;
   uint32_t Owner = 0, Offset = 0;
-  int IsFactoryAddress = 0;
-  char *Object = findObject(&Ctx, Pointer, PointerAS, ValueSize, Alignment,
-                            &Owner, &Offset, &IsFactoryAddress);
+  char *Object =
+      findObject(&Ctx, Pointer, ValueSize, Alignment, &Owner, &Offset);
   if (!Object)
-    return IsFactoryAddress ? (void *)&Slice->ErrorScratch : Pointer;
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
   char *Data = Object;
   unsigned char *Mask = (unsigned char *)(Data + Ctx.Layout.ObjectBytes);
   char *Saved = (char *)(Mask + Ctx.Layout.ObjectBytes);
