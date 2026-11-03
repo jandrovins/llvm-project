@@ -21,7 +21,7 @@ static constexpr uint64_t ArgumentBytes = 64;
 
 struct Slice {
   Factory F;
-  InputGenGPUFactoryLayout Layout;
+  const InputGenGPUFactoryHeader *Layout;
   InputGenGPUFactorySliceHeader *Header;
   char *Arguments;
   char *Object1;
@@ -41,7 +41,7 @@ static void prepare(Slice &S) {
   assert(S.Arguments);
   S.Object1 = *static_cast<char **>(
       __ig_pre_load(S.Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
-  S.Object2 = S.Object1 + S.Layout.ObjectSlotBytes;
+  S.Object2 = S.Object1 + 3 * ObjectBytes;
   assert(S.Header->Error == 0 && S.Header->ObjectCount == 2);
 }
 
@@ -82,11 +82,9 @@ static void passesThrough(Slice &S, char *Address, int32_t AddressSpace = 0) {
 
 int main() {
   Slice S{makeFactory()};
-  bool Valid = inputgenGPUComputeLayout(1, 1, ObjectBytes, 3, &S.Layout);
-  assert(Valid);
-  (void)Valid;
+  S.Layout = reinterpret_cast<const InputGenGPUFactoryHeader *>(S.F.data());
   S.Header = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      S.F.data() + inputgenGPUSliceOffset(&S.Layout, 0));
+      S.F.data() + inputgenGPUSliceOffset(S.Layout, 0));
   prepare(S);
   char *Base = reinterpret_cast<char *>(S.Header);
 
@@ -99,8 +97,8 @@ int main() {
   // The slice header and relation table, before any object.
   faults(S, Base, 4, 4);
   faults(S, Base + 8, 8, 8);
-  faults(S, Base + S.Layout.RelationTableOffset, 4, 4);
-  faults(S, Base + S.Layout.ObjectStorageOffset - 8, 8, 8);
+  faults(S, Base + sizeof(InputGenGPUFactorySliceHeader), 4, 4);
+  faults(S, Base + inputgenGPUObjectOffset(S.Layout, 0) - 8, 8, 8);
 
   // Object 0 past the argument capacity, and straddling it.
   faults(S, S.Arguments + ArgumentBytes, 4, 4);
@@ -126,7 +124,7 @@ int main() {
 
   // Outside this slice, and another address space, even with a slice address.
   passesThrough(S, Base - 8);
-  passesThrough(S, Base + S.Layout.SliceBytes);
+  passesThrough(S, Base + inputgenGPUObjectOffset(S.Layout, 3));
   passesThrough(S, S.Arguments, /*AddressSpace=*/1);
 
   // A pointer load of the wrong size is error 5. A 32-bit address space does
