@@ -16,21 +16,18 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/Frontend/OpenMP/OMPConstants.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Frontend/Offloading/Utility.h"
+#include "llvm/Frontend/OpenMP/OMPConstants.h"
 #include "llvm/Support/CommandLine.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <cinttypes>
+#include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <utility>
 
 using namespace llvm;
 
@@ -38,48 +35,8 @@ using namespace llvm;
 
 namespace {
 
-constexpr uint64_t DefaultObjectBytes = 1024;
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 constexpr int32_t DeviceId = 0;
-
-// Holds one parsed launcher invocation.  The codec validates and materializes
-// the factory-related fields.
-struct InputGenInvocation {
-  bool IsGenerate;
-  std::string DataFilename;
-  inputgen_gpu::FactoryConfig FactoryConfig;
-};
-
-// Owns the launcher-allocated device factory and releases it on destruction.
-class DeviceAllocation {
-public:
-  DeviceAllocation(void *Factory, int32_t DeviceId)
-      : Factory(Factory), DeviceId(DeviceId) {}
-  DeviceAllocation(const DeviceAllocation &) = delete;
-  DeviceAllocation &operator=(const DeviceAllocation &) = delete;
-  DeviceAllocation(DeviceAllocation &&Other)
-      : Factory(Other.Factory), DeviceId(Other.DeviceId) {
-    Other.Factory = nullptr;
-  }
-  DeviceAllocation &operator=(DeviceAllocation &&) = delete;
-  ~DeviceAllocation() {
-    if (Factory)
-      omp_target_free(Factory, DeviceId);
-  }
-
-  void *Factory = nullptr;
-  int32_t DeviceId = 0;
-};
-
-// Owns the arrays backing the factory context and runtime-owned dyn_ptr slot
-// of an InputGen entry-kernel launch. The device entry ignores dyn_ptr.
-struct KernelLaunchArguments {
-  void *ArgBasePtrs[2] = {};
-  void *ArgPtrs[2] = {};
-  int64_t ArgSizes[2] = {};
-  int64_t ArgTypes[2] = {};
-  KernelArgsTy KernelArgs{};
-};
 
 cl::OptionCategory InputGenGPUCategory(TOOL_NAME " Options");
 
@@ -105,210 +62,137 @@ cl::opt<uint64_t> ObjectBytesOpt(
     "object-bytes",
     cl::desc("Set generation capacity for each lazily allocated object "
              "(replay uses the recorded capacity)"),
-    cl::init(DefaultObjectBytes), cl::cat(InputGenGPUCategory));
+    cl::init(1024), cl::cat(InputGenGPUCategory));
 cl::opt<uint32_t> ObjectsPerThreadOpt(
     "objects-per-thread",
     cl::desc("Total object capacity per GPU thread, including the argument "
              "object, when generating (replay uses the recorded capacity)"),
     cl::init(4), cl::cat(InputGenGPUCategory));
 
-template <typename... ArgsTy>
-Error createErr(const char *ErrFmt, ArgsTy &&...Args) {
-  return createStringError(inconvertibleErrorCode(), ErrFmt,
-                           std::forward<ArgsTy>(Args)...);
+// Report a failure, and give the tool's exit code.
+int fail(const Twine &Message) {
+  WithColor::error(errs(), TOOL_NAME) << Message << "\n";
+  return 1;
 }
 
-Error convertError(const inputgen_gpu::Error &Failure) {
-  return createErr("%s", Failure.message().c_str());
-}
-
-std::string getDefaultInputGenDataFilename(StringRef ImagePath) {
-  SmallString<256> Path(ImagePath);
-  sys::path::replace_extension(Path, "inputgen");
-  return std::string(Path);
-}
-
-Expected<InputGenInvocation> parseInvocation() {
-  if (ModeArg != "generate" && ModeArg != "replay")
-    return createErr("invalid mode '%s'; expected 'generate' or 'replay'",
-                     ModeArg.c_str());
-
-  InputGenInvocation Invocation{
-      ModeArg == "generate",
-      InputGenDataFilename.empty()
-          ? getDefaultInputGenDataFilename(ImageFilename)
-          : InputGenDataFilename.getValue(),
-      {NumTeamsOpt > 0 ? NumTeamsOpt.getValue() : 1,
-       NumThreadsOpt > 0 ? NumThreadsOpt.getValue() : 1, ObjectBytesOpt,
-       ObjectsPerThreadOpt},
-  };
-  return Invocation;
-}
-
-Expected<std::unique_ptr<MemoryBuffer>> loadDeviceImage() {
-  auto ImageBufferOrErr = MemoryBuffer::getFile(
-      ImageFilename, /*IsText=*/false, /*RequiresNullTerminator=*/false);
-  if (!ImageBufferOrErr)
-    return createErr("failed to read image file '%s'", ImageFilename.c_str());
-  return std::move(*ImageBufferOrErr);
-}
-
-void buildOffloadEntries(
-    SmallVectorImpl<llvm::offloading::EntryTy> &OffloadEntries) {
-  OffloadEntries.assign(
-      1, llvm::offloading::EntryTy{0x0, 0x1, object::OffloadKind::OFK_OpenMP, 0,
-                                   nullptr, nullptr, 0, 0, nullptr});
-  OffloadEntries[0].SymbolName =
-      const_cast<char *>(InputGenGPUEntryPointName.data());
-  OffloadEntries[0].Address = reinterpret_cast<void *>(0x1);
-}
-
-void registerDeviceImage(
-    MemoryBuffer &ImageBuffer,
-    SmallVectorImpl<llvm::offloading::EntryTy> &OffloadEntries,
-    __tgt_device_image &DeviceImage, __tgt_bin_desc &Desc) {
-  DeviceImage.ImageStart = const_cast<char *>(ImageBuffer.getBufferStart());
-  DeviceImage.ImageEnd = const_cast<char *>(ImageBuffer.getBufferEnd());
-  DeviceImage.EntriesBegin = &OffloadEntries[0];
-  DeviceImage.EntriesEnd = OffloadEntries.data() + OffloadEntries.size();
-  Desc.NumDeviceImages = 1;
-  Desc.DeviceImages = &DeviceImage;
-  Desc.HostEntriesBegin = &OffloadEntries[0];
-  Desc.HostEntriesEnd = OffloadEntries.data() + OffloadEntries.size();
-  __tgt_register_lib(&Desc);
-}
-
-Expected<DeviceAllocation> allocateFactory(int32_t DeviceId, uint64_t Size) {
-  void *Factory = omp_target_alloc(Size, DeviceId);
-  if (!Factory)
-    return createErr("omp_target_alloc failed on device %" PRId32, DeviceId);
-  return DeviceAllocation(Factory, DeviceId);
-}
-
-Error copyToDevice(DeviceAllocation &Allocation,
-                   const inputgen_gpu::Factory &Factory, int HostDevice) {
-  if (omp_target_memcpy(Allocation.Factory, Factory.data(), Factory.size(), 0,
-                        0, Allocation.DeviceId, HostDevice) != 0)
-    return createErr("failed to copy factory to device");
-  return Error::success();
-}
-
-void buildKernelLaunchArguments(const InputGenInvocation &Invocation,
-                                DeviceAllocation &Allocation,
-                                KernelLaunchArguments &Args) {
-  // A literal target parameter is forwarded verbatim by libomptarget. Pass
-  // the device allocation value, not the address of this host-side variable
-  // that stores it; the latter would make the GPU dereference host memory.
-  Args.ArgBasePtrs[0] = Allocation.Factory;
-  Args.ArgPtrs[0] = Allocation.Factory;
-  Args.ArgSizes[0] = sizeof(Allocation.Factory);
-  Args.ArgTypes[0] = OMP_TGT_MAPTYPE_TARGET_PARAM | OMP_TGT_MAPTYPE_LITERAL;
-  // Reserve the current OpenMP ABI's final dyn_ptr slot. libomptarget fills
-  // this runtime-owned value immediately before launch; __ig_entry receives
-  // it only to match the ABI and deliberately never dereferences it.
-  Args.ArgSizes[1] = sizeof(void *);
-  Args.ArgTypes[1] = OMP_TGT_MAPTYPE_TARGET_PARAM | OMP_TGT_MAPTYPE_LITERAL;
-  Args.KernelArgs.Version = OMP_KERNEL_ARG_VERSION;
-  Args.KernelArgs.NumArgs = 2;
-  Args.KernelArgs.ArgBasePtrs = Args.ArgBasePtrs;
-  Args.KernelArgs.ArgPtrs = Args.ArgPtrs;
-  Args.KernelArgs.ArgSizes = Args.ArgSizes;
-  Args.KernelArgs.ArgTypes = Args.ArgTypes;
-  Args.KernelArgs.Flags.StrictBlocks = 1;
-  Args.KernelArgs.Flags.StrictThreads = 1;
-  Args.KernelArgs.UserNumBlocks[0] = Invocation.FactoryConfig.NumTeams;
-  Args.KernelArgs.UserNumBlocks[1] = 1;
-  Args.KernelArgs.UserNumBlocks[2] = 1;
-  Args.KernelArgs.UserThreadLimit[0] = Invocation.FactoryConfig.NumThreads;
-  Args.KernelArgs.UserThreadLimit[1] = 1;
-  Args.KernelArgs.UserThreadLimit[2] = 1;
-}
-
-Error launchEntryKernel(const InputGenInvocation &Invocation,
-                        llvm::offloading::EntryTy &Entry,
-                        KernelLaunchArguments &Args) {
-  if (__tgt_target_kernel(nullptr, DeviceId, Invocation.FactoryConfig.NumTeams,
-                          Invocation.FactoryConfig.NumThreads, Entry.Address,
-                          &Args.KernelArgs) != OMP_TGT_SUCCESS)
-    return createErr("failed to launch entry kernel '%s'",
-                     InputGenGPUEntryPointName.data());
-  return Error::success();
-}
-
-Error reportResults(const InputGenInvocation &Invocation,
-                    const inputgen_gpu::Factory &Factory) {
+int reportResults(const inputgen_gpu::Factory &Factory, bool IsGenerate) {
   auto Results = inputgen_gpu::inspectThreadResults(Factory);
   if (!Results)
-    return convertError(Results.error());
+    return fail(Results.error().message());
   for (const inputgen_gpu::ThreadResult &Result : Results.value()) {
     if (Result.ErrorCode)
-      return createErr(
-          "device GPU thread %u reported InputGen factory error %u",
-          Result.ThreadIndex, Result.ErrorCode);
-    if (!Result.ResultSize)
-      continue;
-    outs() << (Invocation.IsGenerate ? "result" : "replay result") << "["
-           << Result.ThreadIndex << "] = " << Result.ResultBits << "\n";
+      return fail("device GPU thread " + Twine(Result.ThreadIndex) +
+                  " reported InputGen factory error " +
+                  Twine(Result.ErrorCode));
+    if (Result.ResultSize)
+      outs() << (IsGenerate ? "result" : "replay result") << "["
+             << Result.ThreadIndex << "] = " << Result.ResultBits << "\n";
   }
-  return Error::success();
+  return 0;
 }
 
-Error runInputGenGPU() {
-  Expected<InputGenInvocation> InvocationOrErr = parseInvocation();
-  if (!InvocationOrErr)
-    return InvocationOrErr.takeError();
-  InputGenInvocation Invocation = std::move(*InvocationOrErr);
+int runInputGenGPU() {
+  if (ModeArg != "generate" && ModeArg != "replay")
+    return fail("invalid mode '" + ModeArg +
+                "'; expected 'generate' or 'replay'");
+  bool IsGenerate = ModeArg == "generate";
 
-  auto CreateFactory = [&]() -> inputgen_gpu::Result<inputgen_gpu::Factory> {
-    if (Invocation.IsGenerate)
-      return inputgen_gpu::createGenerationFactory(Invocation.FactoryConfig);
-    return inputgen_gpu::createReplayFactory(Invocation.DataFilename);
-  };
-  inputgen_gpu::Result<inputgen_gpu::Factory> FactoryOrErr = CreateFactory();
+  SmallString<256> DataFilename(InputGenDataFilename);
+  if (DataFilename.empty()) {
+    DataFilename = ImageFilename;
+    sys::path::replace_extension(DataFilename, "inputgen");
+  }
+
+  // Create the factory: from the options, or from the recording for replay.
+  auto FactoryOrErr =
+      IsGenerate ? inputgen_gpu::createGenerationFactory(
+                       {std::max(NumTeamsOpt.getValue(), 1u),
+                        std::max(NumThreadsOpt.getValue(), 1u), ObjectBytesOpt,
+                        ObjectsPerThreadOpt})
+                 : inputgen_gpu::createReplayFactory(DataFilename.str().str());
   if (!FactoryOrErr)
-    return convertError(FactoryOrErr.error());
+    return fail(FactoryOrErr.error().message());
   inputgen_gpu::Factory HostFactory = std::move(FactoryOrErr).value();
-  Invocation.FactoryConfig = HostFactory.Config;
 
-  Expected<std::unique_ptr<MemoryBuffer>> ImageBufferOrErr = loadDeviceImage();
-  if (!ImageBufferOrErr)
-    return ImageBufferOrErr.takeError();
-  std::unique_ptr<MemoryBuffer> ImageBuffer = std::move(*ImageBufferOrErr);
-
-  SmallVector<llvm::offloading::EntryTy> OffloadEntries;
-  buildOffloadEntries(OffloadEntries);
+  // Register the image, whose only entry is the kernel.
+  auto ImageBuffer = MemoryBuffer::getFile(ImageFilename, /*IsText=*/false,
+                                           /*RequiresNullTerminator=*/false);
+  if (!ImageBuffer)
+    return fail("failed to read image file '" + ImageFilename + "'");
+  llvm::offloading::EntryTy Entry{0x0, 0x1,     object::OffloadKind::OFK_OpenMP,
+                                  0,   nullptr, nullptr,
+                                  0,   0,       nullptr};
+  Entry.SymbolName = const_cast<char *>(InputGenGPUEntryPointName.data());
+  Entry.Address = reinterpret_cast<void *>(0x1);
   __tgt_device_image DeviceImage;
+  DeviceImage.ImageStart = const_cast<char *>((*ImageBuffer)->getBufferStart());
+  DeviceImage.ImageEnd = const_cast<char *>((*ImageBuffer)->getBufferEnd());
+  DeviceImage.EntriesBegin = &Entry;
+  DeviceImage.EntriesEnd = &Entry + 1;
   __tgt_bin_desc Desc;
-  registerDeviceImage(*ImageBuffer, OffloadEntries, DeviceImage, Desc);
+  Desc.NumDeviceImages = 1;
+  Desc.DeviceImages = &DeviceImage;
+  Desc.HostEntriesBegin = &Entry;
+  Desc.HostEntriesEnd = &Entry + 1;
+  __tgt_register_lib(&Desc);
 
   if (omp_get_num_devices() <= 0)
-    return createErr("no OpenMP target devices are available");
+    return fail("no OpenMP target devices are available");
 
+  // Copy the factory to the device.
   int HostDevice = omp_get_initial_device();
-  Expected<DeviceAllocation> AllocationOrErr =
-      allocateFactory(DeviceId, HostFactory.size());
-  if (!AllocationOrErr)
-    return AllocationOrErr.takeError();
-  DeviceAllocation Allocation = std::move(*AllocationOrErr);
-  if (Error Err = copyToDevice(Allocation, HostFactory, HostDevice))
-    return Err;
+  void *DeviceFactory = omp_target_alloc(HostFactory.size(), DeviceId);
+  if (!DeviceFactory)
+    return fail("omp_target_alloc failed on device " + Twine(DeviceId));
+  scope_exit FreeDeviceFactory(
+      [&] { omp_target_free(DeviceFactory, DeviceId); });
+  if (omp_target_memcpy(DeviceFactory, HostFactory.data(), HostFactory.size(),
+                        0, 0, DeviceId, HostDevice) != 0)
+    return fail("failed to copy factory to device");
 
-  KernelLaunchArguments LaunchArgs;
-  buildKernelLaunchArguments(Invocation, Allocation, LaunchArgs);
-  if (Error Err = launchEntryKernel(Invocation, OffloadEntries[0], LaunchArgs))
-    return Err;
+  // Launch the kernel. A literal target parameter is forwarded verbatim by
+  // libomptarget, so pass the device allocation's value, not the address of
+  // this host variable, which the GPU would dereference. libomptarget fills the
+  // second slot with the OpenMP ABI's dyn_ptr, which __ig_entry never
+  // dereferences.
+  void *ArgBasePtrs[2] = {DeviceFactory, nullptr};
+  void *ArgPtrs[2] = {DeviceFactory, nullptr};
+  int64_t ArgSizes[2] = {sizeof(DeviceFactory), sizeof(void *)};
+  int64_t ArgTypes[2] = {OMP_TGT_MAPTYPE_TARGET_PARAM | OMP_TGT_MAPTYPE_LITERAL,
+                         OMP_TGT_MAPTYPE_TARGET_PARAM |
+                             OMP_TGT_MAPTYPE_LITERAL};
+  const inputgen_gpu::FactoryConfig &Config = HostFactory.Config;
+  KernelArgsTy KernelArgs{};
+  KernelArgs.Version = OMP_KERNEL_ARG_VERSION;
+  KernelArgs.NumArgs = 2;
+  KernelArgs.ArgBasePtrs = ArgBasePtrs;
+  KernelArgs.ArgPtrs = ArgPtrs;
+  KernelArgs.ArgSizes = ArgSizes;
+  KernelArgs.ArgTypes = ArgTypes;
+  KernelArgs.Flags.StrictBlocks = 1;
+  KernelArgs.Flags.StrictThreads = 1;
+  KernelArgs.UserNumBlocks[0] = Config.NumTeams;
+  KernelArgs.UserNumBlocks[1] = 1;
+  KernelArgs.UserNumBlocks[2] = 1;
+  KernelArgs.UserThreadLimit[0] = Config.NumThreads;
+  KernelArgs.UserThreadLimit[1] = 1;
+  KernelArgs.UserThreadLimit[2] = 1;
+  if (__tgt_target_kernel(nullptr, DeviceId, Config.NumTeams, Config.NumThreads,
+                          Entry.Address, &KernelArgs) != OMP_TGT_SUCCESS)
+    return fail("failed to launch entry kernel '" + InputGenGPUEntryPointName +
+                "'");
 
-  if (omp_target_memcpy(HostFactory.data(), Allocation.Factory,
-                        HostFactory.size(), 0, 0, HostDevice, DeviceId) != 0)
-    return createErr("failed to copy factory from device");
+  if (omp_target_memcpy(HostFactory.data(), DeviceFactory, HostFactory.size(),
+                        0, 0, HostDevice, DeviceId) != 0)
+    return fail("failed to copy factory from device");
 
-  if (Invocation.IsGenerate) {
+  if (IsGenerate) {
     if (inputgen_gpu::Error Failure = inputgen_gpu::writeGenerationRecord(
-            Invocation.DataFilename, HostFactory))
-      return convertError(Failure);
-    outs() << "serialized input = " << Invocation.DataFilename << "\n";
+            DataFilename.str().str(), HostFactory))
+      return fail(Failure.message());
+    outs() << "serialized input = " << DataFilename << "\n";
   }
-  return reportResults(Invocation, HostFactory);
+  return reportResults(HostFactory, IsGenerate);
 }
 
 } // namespace
@@ -317,10 +201,5 @@ int main(int Argc, char **Argv) {
   cl::HideUnrelatedOptions(InputGenGPUCategory);
   cl::ParseCommandLineOptions(
       Argc, Argv, "Launch an InputGen GPU entry kernel from a device image\n");
-
-  if (Error Err = runInputGenGPU()) {
-    WithColor::error(errs(), TOOL_NAME) << toString(std::move(Err)) << "\n";
-    return 1;
-  }
-  return 0;
+  return runInputGenGPU();
 }
