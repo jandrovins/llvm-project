@@ -31,47 +31,36 @@
 
 using namespace llvm;
 
-#define TOOL_NAME "llvm-inputgen-gpu"
-
 namespace {
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 constexpr int32_t DeviceId = 0;
 
-cl::OptionCategory InputGenGPUCategory(TOOL_NAME " Options");
-
 cl::opt<std::string> ModeArg(cl::Positional, cl::desc("<generate|replay>"),
-                             cl::Required, cl::cat(InputGenGPUCategory));
+                             cl::Required);
 cl::opt<std::string> ImageFilename(cl::Positional, cl::desc("<image>"),
-                                   cl::Required, cl::cat(InputGenGPUCategory));
-cl::opt<std::string> InputGenDataFilename(
-    "inputgen-data",
-    cl::desc("Binary file used to write generated input and read replay input"),
-    cl::init(""), cl::cat(InputGenGPUCategory));
-cl::opt<uint32_t>
-    NumTeamsOpt("num-teams",
-                cl::desc("Set generation launch geometry (replay uses the "
-                         "recorded geometry)"),
-                cl::init(0), cl::cat(InputGenGPUCategory));
-cl::opt<uint32_t>
-    NumThreadsOpt("num-threads",
-                  cl::desc("Set generation launch geometry (replay uses the "
-                           "recorded geometry)"),
-                  cl::init(0), cl::cat(InputGenGPUCategory));
-cl::opt<uint64_t> ObjectBytesOpt(
-    "object-bytes",
-    cl::desc("Set generation capacity for each lazily allocated object "
-             "(replay uses the recorded capacity)"),
-    cl::init(1024), cl::cat(InputGenGPUCategory));
+                                   cl::Required);
+cl::opt<std::string>
+    InputGenDataFilename("inputgen-data",
+                         cl::desc("File to write generated input to, or read "
+                                  "replay input from"));
+
+// Replay uses the geometry and capacity that were recorded.
+cl::opt<uint32_t> NumTeamsOpt("num-teams",
+                              cl::desc("Teams to launch when generating"));
+cl::opt<uint32_t> NumThreadsOpt("num-threads",
+                                cl::desc("Threads per team when generating"));
+cl::opt<uint64_t> ObjectBytesOpt("object-bytes",
+                                 cl::desc("Capacity of each object"),
+                                 cl::init(1024));
 cl::opt<uint32_t> ObjectsPerThreadOpt(
     "objects-per-thread",
-    cl::desc("Total object capacity per GPU thread, including the argument "
-             "object, when generating (replay uses the recorded capacity)"),
-    cl::init(4), cl::cat(InputGenGPUCategory));
+    cl::desc("Objects per GPU thread, including the argument object"),
+    cl::init(4));
 
 // Report a failure, and give the tool's exit code.
 int fail(const Twine &Message) {
-  WithColor::error(errs(), TOOL_NAME) << Message << "\n";
+  WithColor::error(errs(), "llvm-inputgen-gpu") << Message << "\n";
   return 1;
 }
 
@@ -196,7 +185,6 @@ int runInputGenGPU() {
 } // namespace
 
 int main(int Argc, char **Argv) {
-  cl::HideUnrelatedOptions(InputGenGPUCategory);
   cl::ParseCommandLineOptions(
       Argc, Argv, "Launch an InputGen GPU entry kernel from a device image\n");
   return runInputGenGPU();
