@@ -49,6 +49,11 @@ using FunctionSet = SmallPtrSet<Function *, 8>;
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 
+bool warn(LLVMContext &Ctx, const Twine &Message) {
+  Ctx.diagnose(DiagnosticInfoInstrumentation(Message, DS_Warning));
+  return false;
+}
+
 // Accept scalar values the factory callbacks can fabricate byte-for-byte by
 // checking both their kind and fixed store size.
 bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
@@ -114,14 +119,12 @@ bool collectInstrumentedFunctions(Function *EntryFn,
         bool IsKnownNonFactoryStorage =
             isa<AllocaInst>(Destination) || isa<GlobalVariable>(Destination);
         if (Store->getValueOperand()->getType()->isPointerTy() &&
-            !IsKnownNonFactoryStorage) {
-          IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
+            !IsKnownNonFactoryStorage)
+          return warn(
+              IIRB.Ctx,
               Twine("InputGen GPU does not yet support pointer stores in '") +
                   EntryFn->getName() +
-                  "'; logical relation updates must be implemented first",
-              DS_Warning));
-          return false;
-        }
+                  "'; logical relation updates must be implemented first");
       }
       auto *Call = dyn_cast<CallBase>(&I);
       if (!Call)
@@ -131,14 +134,12 @@ bool collectInstrumentedFunctions(Function *EntryFn,
         return Arg->getType()->isPointerTy();
       });
       if (!Callee || Callee->isDeclaration()) {
-        if (HasPointerArgument) {
-          IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
+        if (HasPointerArgument)
+          return warn(
+              IIRB.Ctx,
               Twine("InputGen GPU does not support passing pointer arguments "
                     "to indirect or external calls in '") +
-                  EntryFn->getName() + "'",
-              DS_Warning));
-          return false;
-        }
+                  EntryFn->getName() + "'");
         continue;
       }
       Worklist.push_back(Callee);
@@ -208,13 +209,10 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                                   FunctionSet &Instrumented) {
   // Require a defined user function before constructing a wrapper.
   Function *EntryFn = M.getFunction(EntryFunctionName);
-  if (!EntryFn || EntryFn->isDeclaration()) {
-    IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
-        Twine("inputgen entry function '") + EntryFunctionName +
-            "' was not found or is only a declaration",
-        DS_Warning));
-    return false;
-  }
+  if (!EntryFn || EntryFn->isDeclaration())
+    return warn(IIRB.Ctx, Twine("inputgen entry function '") +
+                              EntryFunctionName +
+                              "' was not found or is only a declaration");
 
   if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
     return false;
@@ -228,21 +226,16 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   } else if (T.isNVPTX()) {
     KernelCallingConv = CallingConv::PTX_Kernel;
   } else {
-    IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
+    return warn(
+        IIRB.Ctx,
         Twine("InputGen GPU objects require AMDGPU or NVPTX, not target '") +
-            T.str() + "'",
-        DS_Warning));
-    return false;
+            T.str() + "'");
   }
 
   // Reserve a deterministic wrapper name and avoid replacing an existing one.
-  if (M.getNamedValue(InputGenGPUEntryPointName)) {
-    IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
-        Twine("inputgen entry point '") + InputGenGPUEntryPointName +
-            "' already exists",
-        DS_Warning));
-    return false;
-  }
+  if (M.getNamedValue(InputGenGPUEntryPointName))
+    return warn(IIRB.Ctx, Twine("inputgen entry point '") +
+                              InputGenGPUEntryPointName + "' already exists");
 
   // Lay out every runtime argument in object zero. Pointer target objects are
   // created lazily by the pointer-typed pre-load of their argument slots.
@@ -251,20 +244,16 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   uint64_t ArgumentBytes = 0;
   for (Argument &Arg : EntryFn->args()) {
     Type *Ty = Arg.getType();
-    if (Ty->isPointerTy() && Ty->getPointerAddressSpace() != 0) {
-      IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
+    if (Ty->isPointerTy() && Ty->getPointerAddressSpace() != 0)
+      return warn(
+          IIRB.Ctx,
           Twine("InputGen GPU objects require generic pointer arguments in '") +
-              EntryFunctionName + "'",
-          DS_Warning));
-      return false;
-    }
-    if (!Ty->isPointerTy() && !isSupportedScalarType(Ty, DL)) {
-      IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
+              EntryFunctionName + "'");
+    if (!Ty->isPointerTy() && !isSupportedScalarType(Ty, DL))
+      return warn(
+          IIRB.Ctx,
           Twine("InputGen GPU objects do not support argument type in '") +
-              EntryFunctionName + "'",
-          DS_Warning));
-      return false;
-    }
+              EntryFunctionName + "'");
 
     ArgumentBytes = alignTo(ArgumentBytes, DL.getABITypeAlign(Ty).value());
     ArgumentOffsets.push_back(ArgumentBytes);
@@ -275,13 +264,11 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   // Results use one fixed-width driver slot per thread, so reject unsupported
   // return types before the wrapper is emitted.
   if (!EntryFn->getReturnType()->isVoidTy() &&
-      !isSupportedScalarType(EntryFn->getReturnType(), DL)) {
-    IIRB.Ctx.diagnose(DiagnosticInfoInstrumentation(
+      !isSupportedScalarType(EntryFn->getReturnType(), DL))
+    return warn(
+        IIRB.Ctx,
         Twine("InputGen GPU objects do not support the return type of '") +
-            EntryFunctionName + "'",
-        DS_Warning));
-    return false;
-  }
+            EntryFunctionName + "'");
 
   // The launcher passes the opaque factory context followed by the current
   // OpenMP kernel-launch-environment slot. InputGen does not use the latter:
@@ -370,32 +357,12 @@ public:
   // belongs to an InputGen object; restricting this to original arguments
   // would miss nested pointers and helper-function arguments.
   bool shouldInstrumentMemory(Instruction &I) const {
-    Value *Pointer = nullptr;
-    Type *ValueTy = nullptr;
-    bool IsAtomic = false;
-    bool IsVolatile = false;
-    if (auto *Load = dyn_cast<LoadInst>(&I)) {
-      Pointer = Load->getPointerOperand();
-      ValueTy = Load->getType();
-      IsAtomic = Load->isAtomic();
-      IsVolatile = Load->isVolatile();
-    } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
-      Pointer = Store->getPointerOperand();
-      ValueTy = Store->getValueOperand()->getType();
-      IsAtomic = Store->isAtomic();
-      IsVolatile = Store->isVolatile();
-    } else {
-      return false;
-    }
-
+    Type *ValueTy = getLoadStoreType(&I);
     bool IsPointerLoad = isa<LoadInst>(I) && ValueTy->isPointerTy();
-    if ((!isSupportedScalarType(ValueTy, I.getModule()->getDataLayout()) &&
-         !IsPointerLoad) ||
-        Pointer->getType()->getPointerAddressSpace() != 0 || IsAtomic ||
-        IsVolatile)
-      return false;
-
-    return Instrumented.contains(I.getFunction());
+    return (IsPointerLoad ||
+            isSupportedScalarType(ValueTy, I.getDataLayout())) &&
+           getLoadStoreAddressSpace(&I) == 0 && !I.isAtomic() &&
+           !I.isVolatile() && Instrumented.contains(I.getFunction());
   }
 
 private:
@@ -411,35 +378,24 @@ private:
     RuntimeBitcodes->setStringList(RuntimeBitcodeRefs);
     InlineRuntimeEagerly->setBool(false);
 
-    LoadIO::ConfigTy LoadConfig(/*Enable=*/false);
-    LoadConfig.set(LoadIO::PassPointer);
-    LoadConfig.set(LoadIO::ReplacePointer);
-    LoadConfig.set(LoadIO::PassPointerAS);
-    LoadConfig.set(LoadIO::PassValueSize);
-    LoadConfig.set(LoadIO::PassAlignment);
-    LoadConfig.set(LoadIO::PassValueTypeId);
-    auto *Load = InstrumentationConfig::allocate<LoadIO>(
-        InstrumentationLocation::INSTRUCTION_PRE);
-    Load->CB = [&](Value &V) {
-      return shouldInstrumentMemory(cast<Instruction>(V));
-    };
-    Load->init(*this, IIRB, &LoadConfig);
-    setInputGenGPUValueKindGetter(*Load);
+    addMemoryCallback<LoadIO>(IIRB, LoadIO::PassValueSize);
+    addMemoryCallback<StoreIO>(IIRB, StoreIO::PassStoredValueSize);
+  }
 
-    StoreIO::ConfigTy StoreConfig(/*Enable=*/false);
-    StoreConfig.set(StoreIO::PassPointer);
-    StoreConfig.set(StoreIO::ReplacePointer);
-    StoreConfig.set(StoreIO::PassPointerAS);
-    StoreConfig.set(StoreIO::PassStoredValueSize);
-    StoreConfig.set(StoreIO::PassAlignment);
-    StoreConfig.set(StoreIO::PassValueTypeId);
-    auto *Store = InstrumentationConfig::allocate<StoreIO>(
+  template <typename IO>
+  void addMemoryCallback(InstrumentorIRBuilderTy &IIRB,
+                         typename IO::ConfigKind PassSize) {
+    typename IO::ConfigTy Config(/*Enable=*/false);
+    for (auto Kind : {IO::PassPointer, IO::ReplacePointer, IO::PassPointerAS,
+                      PassSize, IO::PassAlignment, IO::PassValueTypeId})
+      Config.set(Kind);
+    auto *Callback = InstrumentationConfig::allocate<IO>(
         InstrumentationLocation::INSTRUCTION_PRE);
-    Store->CB = [&](Value &V) {
+    Callback->CB = [this](Value &V) {
       return shouldInstrumentMemory(cast<Instruction>(V));
     };
-    Store->init(*this, IIRB, &StoreConfig);
-    setInputGenGPUValueKindGetter(*Store);
+    Callback->init(*this, IIRB, &Config);
+    setInputGenGPUValueKindGetter(*Callback);
   }
 
   FunctionSet &Instrumented;
