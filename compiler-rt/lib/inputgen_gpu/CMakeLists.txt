@@ -29,26 +29,6 @@ endif()
 # instrumentation pass consumes the linked bitcode module, while the archive
 # keeps the sources available to regular compiler-rt build machinery.
 
-set(INPUTGEN_GPU_SOURCES
-  inputgen_gpu_runtime_state.c)
-set(INPUTGEN_GPU_HEADERS
-  inputgen_gpu_runtime_internal.h)
-set(INPUTGEN_GPU_CFLAGS
-  -ffreestanding
-  -nogpulib
-  -nostdlibinc
-  -fconvergent-functions
-  -fvisibility=protected
-  -flto)
-
-find_program(INPUTGEN_GPU_LLVM_LINK llvm-link
-  PATHS ${LLVM_TOOLS_BINARY_DIR}
-  NO_DEFAULT_PATH)
-if(NOT INPUTGEN_GPU_LLVM_LINK)
-  message(FATAL_ERROR
-    "llvm-link not found (LLVM_TOOLS_BINARY_DIR='${LLVM_TOOLS_BINARY_DIR}')")
-endif()
-
 foreach(arch ${COMPILER_RT_SUPPORTED_ARCH})
   if(NOT "${arch}" MATCHES "^(amdgpu|amdgcn|nvptx64)$")
     continue()
@@ -57,9 +37,15 @@ foreach(arch ${COMPILER_RT_SUPPORTED_ARCH})
   add_compiler_rt_runtime(clang_rt.inputgen_gpu
     STATIC
     ARCHS ${arch}
-    SOURCES ${INPUTGEN_GPU_SOURCES}
-    CFLAGS ${INPUTGEN_GPU_CFLAGS}
-    ADDITIONAL_HEADERS ${INPUTGEN_GPU_HEADERS}
+    SOURCES inputgen_gpu_runtime_state.c
+    CFLAGS
+      -ffreestanding
+      -nogpulib
+      -nostdlibinc
+      -fconvergent-functions
+      -fvisibility=protected
+      -flto
+    ADDITIONAL_HEADERS inputgen_gpu_runtime_internal.h
     C_STANDARD 11
     PARENT_TARGET inputgen-gpu)
 
@@ -73,7 +59,7 @@ foreach(arch ${COMPILER_RT_SUPPORTED_ARCH})
   # members before publishing the pass-consumable runtime artifact.
   add_custom_command(
     OUTPUT "${INPUTGEN_GPU_BC_OUTPUT}"
-    COMMAND "${INPUTGEN_GPU_LLVM_LINK}"
+    COMMAND "${LLVM_TOOLS_BINARY_DIR}/llvm-link"
             "$<TARGET_FILE:clang_rt.inputgen_gpu-${arch}>"
             -o "${INPUTGEN_GPU_BC_OUTPUT}"
     DEPENDS clang_rt.inputgen_gpu-${arch}

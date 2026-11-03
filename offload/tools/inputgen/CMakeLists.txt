@@ -9,8 +9,6 @@ if(NOT TARGET inputgen_gpu_host)
   return()
 endif()
 
-message(STATUS "Building the llvm-inputgen-gpu tool")
-
 add_offload_tool(llvm-inputgen-gpu llvm-inputgen-gpu.cpp)
 
 llvm_update_compile_flags(llvm-inputgen-gpu)
