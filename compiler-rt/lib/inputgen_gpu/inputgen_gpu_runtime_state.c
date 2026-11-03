@@ -48,11 +48,6 @@ static void *fail(InputGenGPUFactorySliceHeader *Slice, uint32_t Error) {
   return &Slice->ErrorScratch;
 }
 
-static InputGenGPUFactoryPointerRelation *
-relationTable(InputGenGPUFactorySliceHeader *Slice) {
-  return (InputGenGPUFactoryPointerRelation *)(Slice + 1);
-}
-
 // Resolve a logical object index to its deterministic fixed slot.
 static char *getObject(const InputGenGPUFactoryHeader *Factory,
                        InputGenGPUFactorySliceHeader *Slice,
@@ -106,17 +101,12 @@ int32_t __ig_error_pending(void) {
          INPUTGEN_GPU_FACTORY_ERROR_NONE;
 }
 
-static uint64_t generatedBits(int32_t TypeId, int64_t Size, int *IsValid) {
+static uint64_t generatedBits(int32_t TypeId) {
   // Fabricate the deterministic scalar value used for unseen generated input.
-  *IsValid = 1;
   if (TypeId == INPUTGEN_GPU_VALUE_INTEGER)
     return 9;
-  if (TypeId == INPUTGEN_GPU_VALUE_FLOAT && Size == 4)
-    return 0x41100000ULL;
-  if (TypeId == INPUTGEN_GPU_VALUE_DOUBLE && Size == 8)
-    return 0x4022000000000000ULL;
-  *IsValid = 0;
-  return 0;
+  return TypeId == INPUTGEN_GPU_VALUE_FLOAT ? 0x41100000ULL
+                                            : 0x4022000000000000ULL;
 }
 
 // Only generic addresses in this thread's slice belong to the factory. Any
@@ -155,17 +145,6 @@ static char *findObject(const InputGenGPUFactoryHeader *Factory,
   return getObject(Factory, Slice, (uint32_t)Index);
 }
 
-static InputGenGPUFactoryPointerRelation *
-findRelation(InputGenGPUFactorySliceHeader *Slice, uint32_t Owner,
-             uint32_t Offset) {
-  // Find the target object already assigned to this pointer slot.
-  InputGenGPUFactoryPointerRelation *Relations = relationTable(Slice);
-  for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
-    if (Relations[I].OwnerObject == Owner && Relations[I].SlotOffset == Offset)
-      return &Relations[I];
-  return 0;
-}
-
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueTypeId) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
@@ -183,15 +162,21 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     // Pointer slots record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-    InputGenGPUFactoryPointerRelation *Relation =
-        findRelation(Slice, Owner, Offset);
+    // Find the target object already assigned to this pointer slot.
+    InputGenGPUFactoryPointerRelation *Relations =
+        (InputGenGPUFactoryPointerRelation *)(Slice + 1);
+    InputGenGPUFactoryPointerRelation *Relation = 0;
+    for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
+      if (Relations[I].OwnerObject == Owner &&
+          Relations[I].SlotOffset == Offset)
+        Relation = &Relations[I];
     if (!Relation) {
       // Generation reserves the target object; replay requires its relation.
       if (Factory->Mode != INPUTGEN_MODE_GENERATE)
         return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
       if (Slice->ObjectCount >= Factory->ObjectsPerThread)
         return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-      Relation = &relationTable(Slice)[Slice->ObjectCount - 1];
+      Relation = &Relations[Slice->ObjectCount - 1];
       Relation->OwnerObject = Owner;
       Relation->SlotOffset = Offset;
       Relation->TargetObject = Slice->ObjectCount++;
@@ -205,10 +190,11 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return Object + Offset;
   }
 
-  int IsValid = 0;
-  uint64_t Bits = generatedBits(ValueTypeId, ValueSize, &IsValid);
-  if (!IsValid)
+  if (ValueTypeId != INPUTGEN_GPU_VALUE_INTEGER &&
+      ValueTypeId != INPUTGEN_GPU_VALUE_FLOAT &&
+      ValueTypeId != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+  uint64_t Bits = generatedBits(ValueTypeId);
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     unsigned char State = Mask[Offset + I];
     if (State & (INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_WRITTEN))
