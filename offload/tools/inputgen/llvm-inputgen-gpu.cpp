@@ -40,13 +40,13 @@ namespace {
 
 constexpr uint64_t DefaultObjectBytes = 1024;
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
+constexpr int32_t DeviceId = 0;
 
 // Holds one parsed launcher invocation.  The codec validates and materializes
-// the factory-related fields; DeviceId remains launcher-only state.
+// the factory-related fields.
 struct InputGenInvocation {
   bool IsGenerate;
   std::string DataFilename;
-  int32_t DeviceId;
   inputgen_gpu::FactoryConfig FactoryConfig;
 };
 
@@ -91,8 +91,6 @@ cl::opt<std::string> InputGenDataFilename(
     "inputgen-data",
     cl::desc("Binary file used to write generated input and read replay input"),
     cl::init(""), cl::cat(InputGenGPUCategory));
-cl::opt<int32_t> DeviceIdOpt("device-id", cl::desc("Select the target device"),
-                             cl::init(0), cl::cat(InputGenGPUCategory));
 cl::opt<uint32_t>
     NumTeamsOpt("num-teams",
                 cl::desc("Set generation launch geometry (replay uses the "
@@ -140,7 +138,6 @@ Expected<InputGenInvocation> parseInvocation() {
       InputGenDataFilename.empty()
           ? getDefaultInputGenDataFilename(ImageFilename)
           : InputGenDataFilename.getValue(),
-      DeviceIdOpt,
       {NumTeamsOpt > 0 ? NumTeamsOpt.getValue() : 1,
        NumThreadsOpt > 0 ? NumThreadsOpt.getValue() : 1, ObjectBytesOpt,
        ObjectsPerThreadOpt},
@@ -230,8 +227,7 @@ void buildKernelLaunchArguments(const InputGenInvocation &Invocation,
 Error launchEntryKernel(const InputGenInvocation &Invocation,
                         llvm::offloading::EntryTy &Entry,
                         KernelLaunchArguments &Args) {
-  if (__tgt_target_kernel(nullptr, Invocation.DeviceId,
-                          Invocation.FactoryConfig.NumTeams,
+  if (__tgt_target_kernel(nullptr, DeviceId, Invocation.FactoryConfig.NumTeams,
                           Invocation.FactoryConfig.NumThreads, Entry.Address,
                           &Args.KernelArgs) != OMP_TGT_SUCCESS)
     return createErr("failed to launch entry kernel '%s'",
@@ -285,17 +281,12 @@ Error runInputGenGPU() {
   __tgt_bin_desc Desc;
   registerDeviceImage(*ImageBuffer, OffloadEntries, DeviceImage, Desc);
 
-  int NumDevices = omp_get_num_devices();
-  if (NumDevices <= 0)
+  if (omp_get_num_devices() <= 0)
     return createErr("no OpenMP target devices are available");
-  if (Invocation.DeviceId < 0 || Invocation.DeviceId >= NumDevices)
-    return createErr("requested device %" PRId32
-                     " is outside the available device range [0, %d)",
-                     Invocation.DeviceId, NumDevices);
 
   int HostDevice = omp_get_initial_device();
   Expected<DeviceAllocation> AllocationOrErr =
-      allocateFactory(Invocation.DeviceId, HostFactory.size());
+      allocateFactory(DeviceId, HostFactory.size());
   if (!AllocationOrErr)
     return AllocationOrErr.takeError();
   DeviceAllocation Allocation = std::move(*AllocationOrErr);
@@ -308,8 +299,7 @@ Error runInputGenGPU() {
     return Err;
 
   if (omp_target_memcpy(HostFactory.data(), Allocation.Factory,
-                        HostFactory.size(), 0, 0, HostDevice,
-                        Invocation.DeviceId) != 0)
+                        HostFactory.size(), 0, 0, HostDevice, DeviceId) != 0)
     return createErr("failed to copy factory from device");
 
   if (Invocation.IsGenerate) {
