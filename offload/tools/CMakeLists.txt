@@ -51,9 +51,9 @@ function(add_offload_tool name)
 endfunction()
 
 add_subdirectory(deviceinfo)
+add_subdirectory(inputgen)
 
 # kernelreplay requires libomptarget which is not available on Windows
 if(BUILD_LIBOMPTARGET)
   add_subdirectory(kernelreplay)
-  add_subdirectory(inputgen)
 endif()
