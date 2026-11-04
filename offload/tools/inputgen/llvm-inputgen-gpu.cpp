@@ -140,19 +140,17 @@ int runInputGenGPU() {
 
   // Launch the kernel. Without a queue the call returns when the kernel has
   // finished. Each element of Args points to an argument's value, so pass the
-  // address of this host variable, which holds the device allocation. __ig_entry
-  // never reads its second parameter.
+  // address of this host variable, which holds the device allocation.
   const inputgen_gpu::FactoryConfig &Config = HostFactory.Config;
   ol_kernel_launch_size_args_t LaunchSize{};
   LaunchSize.Dimensions = 1;
   LaunchSize.NumGroups = {Config.NumTeams, 1, 1};
   LaunchSize.GroupSize = {Config.NumThreads, 1, 1};
-  void *Unused = nullptr;
-  void *Args[] = {&DeviceFactory, &Unused};
-  size_t ArgSizes[] = {sizeof(DeviceFactory), sizeof(Unused)};
+  void *Args[] = {&DeviceFactory};
+  size_t ArgSizes[] = {sizeof(DeviceFactory)};
   if (ol_result_t Result =
           olLaunchKernel(/*Queue=*/nullptr, Device, Kernel, &LaunchSize,
-                         /*Properties=*/nullptr, 2, Args, ArgSizes))
+                         /*Properties=*/nullptr, 1, Args, ArgSizes))
     return fail("failed to launch entry kernel '" + InputGenGPUEntryPointName +
                     "'",
                 Result);

@@ -202,17 +202,15 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                 "InputGen GPU objects do not support the return type of '" +
                     EntryFunctionName + "'");
 
-  // The launcher passes the factory, then the OpenMP kernel-launch-environment
-  // slot that only satisfies libomptarget's kernel ABI.
+  // The launcher passes the factory, the kernel's only argument.
   Function *EntryPoint = Function::Create(
-      FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy, IIRB.PtrTy}, false),
+      FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy}, false),
       GlobalValue::ExternalLinkage, InputGenGPUEntryPointName, M);
   EntryPoint->setCallingConv(KernelCallingConv);
   EntryPoint->addFnAttr("instrument");
 
   Argument *Context = &*EntryPoint->arg_begin();
   Context->setName("context");
-  EntryPoint->getArg(1)->setName("dyn_ptr");
 
   // Use a plain IRBuilder: InstrumentorIRBuilder's bookkeeping skips
   // pass-created instructions, while the scalar argument loads need hooks.
