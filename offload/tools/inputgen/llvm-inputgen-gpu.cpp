@@ -122,8 +122,9 @@ int runInputGenGPU() {
           olCreateProgram(Context, Device, Image, ImageSize, &Program))
     return fail("failed to load image '" + ImageFilename + "'", Result);
   ol_symbol_handle_t Kernel;
-  if (ol_result_t Result = olGetSymbol(Program, InputGenGPUEntryPointName.data(),
-                                       OL_SYMBOL_KIND_KERNEL, &Kernel))
+  if (ol_result_t Result =
+          olGetSymbol(Program, InputGenGPUEntryPointName.data(),
+                      OL_SYMBOL_KIND_KERNEL, &Kernel))
     return fail("failed to find kernel '" + InputGenGPUEntryPointName +
                     "' in image '" + ImageFilename + "'",
                 Result);
