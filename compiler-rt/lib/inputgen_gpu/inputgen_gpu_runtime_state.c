@@ -167,7 +167,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     InputGenGPUFactoryPointerRelation *Relations =
         (InputGenGPUFactoryPointerRelation *)(Slice + 1);
     InputGenGPUFactoryPointerRelation *Relation = 0;
-    for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
+    for (uint32_t I = 0; !Relation && I + 1 < Slice->ObjectCount; ++I)
       if (Relations[I].OwnerObject == Owner &&
           Relations[I].SlotOffset == Offset)
         Relation = &Relations[I];
