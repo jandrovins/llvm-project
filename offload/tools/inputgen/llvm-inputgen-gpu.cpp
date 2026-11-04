@@ -6,19 +6,17 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Launch a prebuilt direct-entry InputGen GPU image through libomptarget.
+// Launch a prebuilt direct-entry InputGen GPU image through liboffload.
 // compiler-rt's host codec owns the factory and input-record representations;
-// this tool owns command-line policy, device-image registration, and launch.
+// this tool owns command-line policy and the launch.
 //
 //===----------------------------------------------------------------------===//
 
-#include "omptarget.h"
+#include "OffloadAPI.h"
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
-#include "llvm/ADT/ScopeExit.h"
-#include "llvm/Frontend/Offloading/Utility.h"
-#include "llvm/Frontend/OpenMP/OMPConstants.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -34,7 +32,6 @@ using namespace llvm;
 namespace {
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
-constexpr int32_t DeviceId = 0;
 
 cl::opt<std::string> ModeArg(cl::Positional, cl::desc("<generate|replay>"),
                              cl::Required);
@@ -64,6 +61,11 @@ int fail(const Twine &Message) {
   return 1;
 }
 
+// Report a failed liboffload call, with liboffload's reason.
+int fail(const Twine &Message, ol_result_t Result) {
+  return fail(Message + ": " + Result->Details);
+}
+
 int runInputGenGPU() {
   if (ModeArg != "generate" && ModeArg != "replay")
     return fail("invalid mode '" + ModeArg +
@@ -87,77 +89,78 @@ int runInputGenGPU() {
     return fail(FactoryOrErr.error().message());
   inputgen_gpu::Factory HostFactory = std::move(FactoryOrErr).value();
 
-  // Register the image, whose only entry is the kernel.
   auto ImageBuffer = MemoryBuffer::getFile(ImageFilename, /*IsText=*/false,
                                            /*RequiresNullTerminator=*/false);
   if (!ImageBuffer)
     return fail("failed to read image file '" + ImageFilename + "'");
-  llvm::offloading::EntryTy Entry{0x0, 0x1,     object::OffloadKind::OFK_OpenMP,
-                                  0,   nullptr, nullptr,
-                                  0,   0,       nullptr};
-  Entry.SymbolName = const_cast<char *>(InputGenGPUEntryPointName.data());
-  Entry.Address = reinterpret_cast<void *>(0x1);
-  __tgt_device_image DeviceImage;
-  DeviceImage.ImageStart = const_cast<char *>((*ImageBuffer)->getBufferStart());
-  DeviceImage.ImageEnd = const_cast<char *>((*ImageBuffer)->getBufferEnd());
-  DeviceImage.EntriesBegin = &Entry;
-  DeviceImage.EntriesEnd = &Entry + 1;
-  __tgt_bin_desc Desc;
-  Desc.NumDeviceImages = 1;
-  Desc.DeviceImages = &DeviceImage;
-  Desc.HostEntriesBegin = &Entry;
-  Desc.HostEntriesEnd = &Entry + 1;
-  __tgt_register_lib(&Desc);
+  const char *Image = (*ImageBuffer)->getBufferStart();
+  size_t ImageSize = (*ImageBuffer)->getBufferSize();
 
-  if (omp_get_num_devices() <= 0)
-    return fail("no OpenMP target devices are available");
+  // Nothing below is released: liboffload shuts itself down when the process
+  // exits, and releasing it by hand after a kernel fault only adds errors.
+  if (ol_result_t Result = olInit(nullptr))
+    return fail("failed to initialize liboffload", Result);
+
+  // Use the first device that can run the image.
+  ol_device_handle_t Device = nullptr;
+  if (ol_result_t Result = olIterateCompatibleDevices(
+          Image, ImageSize,
+          [](ol_device_handle_t Compatible, void *UserData) {
+            *static_cast<ol_device_handle_t *>(UserData) = Compatible;
+            return false;
+          },
+          &Device))
+    return fail("failed to look for a device", Result);
+  if (!Device)
+    return fail("no device is compatible with image '" + ImageFilename + "'");
+
+  ol_context_handle_t Context;
+  if (ol_result_t Result = olCreateContext(1, &Device, &Context))
+    return fail("failed to create a context on the device", Result);
+  ol_program_handle_t Program;
+  if (ol_result_t Result =
+          olCreateProgram(Context, Device, Image, ImageSize, &Program))
+    return fail("failed to load image '" + ImageFilename + "'", Result);
+  ol_symbol_handle_t Kernel;
+  if (ol_result_t Result = olGetSymbol(Program, InputGenGPUEntryPointName.data(),
+                                       OL_SYMBOL_KIND_KERNEL, &Kernel))
+    return fail("failed to find kernel '" + InputGenGPUEntryPointName +
+                    "' in image '" + ImageFilename + "'",
+                Result);
 
   // Copy the factory to the device.
-  int HostDevice = omp_get_initial_device();
-  void *DeviceFactory = omp_target_alloc(HostFactory.size(), DeviceId);
-  if (!DeviceFactory)
-    return fail("omp_target_alloc failed on device " + Twine(DeviceId));
-  scope_exit FreeDeviceFactory(
-      [&] { omp_target_free(DeviceFactory, DeviceId); });
-  if (omp_target_memcpy(DeviceFactory, HostFactory.data(), HostFactory.size(),
-                        0, 0, DeviceId, HostDevice) != 0)
-    return fail("failed to copy factory to device");
+  void *DeviceFactory;
+  if (ol_result_t Result = olMemAlloc(Context, Device, OL_ALLOC_TYPE_DEVICE,
+                                      HostFactory.size(), &DeviceFactory))
+    return fail("failed to allocate the factory on the device", Result);
+  if (ol_result_t Result =
+          olMemcpy(/*Queue=*/nullptr, DeviceFactory, Device, HostFactory.data(),
+                   /*SrcDevice=*/nullptr, HostFactory.size()))
+    return fail("failed to copy factory to device", Result);
 
-  // Launch the kernel. A literal target parameter is forwarded verbatim by
-  // libomptarget, so pass the device allocation's value, not the address of
-  // this host variable, which the GPU would dereference. libomptarget fills the
-  // second slot with the OpenMP ABI's dyn_ptr, which __ig_entry never
-  // dereferences.
-  void *ArgBasePtrs[2] = {DeviceFactory, nullptr};
-  void *ArgPtrs[2] = {DeviceFactory, nullptr};
-  int64_t ArgSizes[2] = {sizeof(DeviceFactory), sizeof(void *)};
-  int64_t ArgTypes[2] = {OMP_TGT_MAPTYPE_TARGET_PARAM | OMP_TGT_MAPTYPE_LITERAL,
-                         OMP_TGT_MAPTYPE_TARGET_PARAM |
-                             OMP_TGT_MAPTYPE_LITERAL};
+  // Launch the kernel. Without a queue the call returns when the kernel has
+  // finished. Each element of Args points to an argument's value, so pass the
+  // address of this host variable, which holds the device allocation. __ig_entry
+  // never reads its second parameter.
   const inputgen_gpu::FactoryConfig &Config = HostFactory.Config;
-  KernelArgsTy KernelArgs{};
-  KernelArgs.Version = OMP_KERNEL_ARG_VERSION;
-  KernelArgs.NumArgs = 2;
-  KernelArgs.ArgBasePtrs = ArgBasePtrs;
-  KernelArgs.ArgPtrs = ArgPtrs;
-  KernelArgs.ArgSizes = ArgSizes;
-  KernelArgs.ArgTypes = ArgTypes;
-  KernelArgs.Flags.StrictBlocks = 1;
-  KernelArgs.Flags.StrictThreads = 1;
-  KernelArgs.UserNumBlocks[0] = Config.NumTeams;
-  KernelArgs.UserNumBlocks[1] = 1;
-  KernelArgs.UserNumBlocks[2] = 1;
-  KernelArgs.UserThreadLimit[0] = Config.NumThreads;
-  KernelArgs.UserThreadLimit[1] = 1;
-  KernelArgs.UserThreadLimit[2] = 1;
-  if (__tgt_target_kernel(nullptr, DeviceId, Config.NumTeams, Config.NumThreads,
-                          Entry.Address, &KernelArgs) != OMP_TGT_SUCCESS)
+  ol_kernel_launch_size_args_t LaunchSize{};
+  LaunchSize.Dimensions = 1;
+  LaunchSize.NumGroups = {Config.NumTeams, 1, 1};
+  LaunchSize.GroupSize = {Config.NumThreads, 1, 1};
+  void *Unused = nullptr;
+  void *Args[] = {&DeviceFactory, &Unused};
+  size_t ArgSizes[] = {sizeof(DeviceFactory), sizeof(Unused)};
+  if (ol_result_t Result =
+          olLaunchKernel(/*Queue=*/nullptr, Device, Kernel, &LaunchSize,
+                         /*Properties=*/nullptr, 2, Args, ArgSizes))
     return fail("failed to launch entry kernel '" + InputGenGPUEntryPointName +
-                "'");
+                    "'",
+                Result);
 
-  if (omp_target_memcpy(HostFactory.data(), DeviceFactory, HostFactory.size(),
-                        0, 0, HostDevice, DeviceId) != 0)
-    return fail("failed to copy factory from device");
+  if (ol_result_t Result =
+          olMemcpy(/*Queue=*/nullptr, HostFactory.data(), /*DstDevice=*/nullptr,
+                   DeviceFactory, Device, HostFactory.size()))
+    return fail("failed to copy factory from device", Result);
 
   if (IsGenerate) {
     if (inputgen_gpu::Error Failure = inputgen_gpu::writeGenerationRecord(

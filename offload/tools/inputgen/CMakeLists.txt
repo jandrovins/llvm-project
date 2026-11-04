@@ -6,17 +6,11 @@ if(NOT TARGET inputgen_gpu_host)
   return()
 endif()
 
-add_offload_tool(llvm-inputgen-gpu llvm-inputgen-gpu.cpp)
-
-llvm_update_compile_flags(llvm-inputgen-gpu)
-
-target_include_directories(llvm-inputgen-gpu PRIVATE
-  ${LIBOMPTARGET_INCLUDE_DIR}
-  ${CMAKE_CURRENT_BINARY_DIR}/../../liboffload/API
+add_offload_tool(llvm-inputgen-gpu llvm-inputgen-gpu.cpp
+  LINK_COMPONENTS Support
 )
+
 target_link_libraries(llvm-inputgen-gpu PRIVATE
   inputgen_gpu_host
-  LLVMSupport
-  omp
-  omptarget
+  LLVMOffload
 )
