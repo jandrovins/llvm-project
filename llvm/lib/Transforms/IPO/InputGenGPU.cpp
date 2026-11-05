@@ -119,20 +119,27 @@ bool collectInstrumentedFunctions(Function *EntryFn,
 
 // Discard the attributes instrumentation invalidates: the function gains
 // runtime calls touching memory no argument reaches, and it writes through
-// pointers it only read. An optimizer believing them could delete the accesses
-// being observed.
+// pointers it only read. An optimizer believing them, on the function or on a
+// call to it, could delete the accesses being observed.
 void dropInvalidatedAttributes(Function &Fn) {
-  Fn.removeFnAttr(Attribute::Memory);
-  Fn.removeFnAttr(Attribute::NoSync);
-
   AttributeMask InvalidatedPointerAttrs;
   for (Attribute::AttrKind Kind :
        {Attribute::ReadOnly, Attribute::WriteOnly, Attribute::ReadNone,
         Attribute::NoAlias, Attribute::Captures})
     InvalidatedPointerAttrs.addAttribute(Kind);
-  for (Argument &Arg : Fn.args())
-    if (Arg.getType()->isPointerTy())
-      Fn.removeParamAttrs(Arg.getArgNo(), InvalidatedPointerAttrs);
+  auto DropFrom = [&](auto &FunctionOrCall) {
+    FunctionOrCall.removeFnAttr(Attribute::Memory);
+    FunctionOrCall.removeFnAttr(Attribute::NoSync);
+    for (Argument &Arg : Fn.args())
+      if (Arg.getType()->isPointerTy())
+        FunctionOrCall.removeParamAttrs(Arg.getArgNo(),
+                                        InvalidatedPointerAttrs);
+  };
+  DropFrom(Fn);
+  for (User *U : Fn.users())
+    if (auto *Call = dyn_cast<CallBase>(U);
+        Call && Call->getCalledFunction() == &Fn)
+      DropFrom(*Call);
 
   // AMDGPUAttributor believes an existing "amdgpu-no-*" attribute instead of
   // re-deriving it, but the runtime reads hardware IDs to locate this thread's

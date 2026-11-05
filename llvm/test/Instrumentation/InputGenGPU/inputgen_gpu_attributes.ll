@@ -18,6 +18,12 @@
 ;
 ; RUN: opt < %s -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu \
 ; RUN:   -inputgen-gpu-entry-function=vvv_foo -S | FileCheck %s
+;
+; Call sites make the same promises. A stale one lets CSE delete a call whose
+; result is unused, and with it the inputs and errors the callee would report.
+; RUN: opt < %s -mtriple=amdgcn-amd-amdhsa \
+; RUN:   -passes='inputgen-gpu,function(early-cse)' \
+; RUN:   -inputgen-gpu-entry-function=vvv_foo -S | FileCheck %s --check-prefix=CSE
 
 target datalayout = "e-p:64:64-i64:64-n32:64"
 
@@ -33,6 +39,7 @@ define hidden i32 @vvv_foo(ptr noundef readonly captures(none) %a, ptr noundef r
 entry:
   %x = load i32, ptr %a, align 4
   %y = call i32 @helper(ptr %b)
+  %ignored = call i32 @helper(ptr readonly %b) nounwind willreturn memory(argmem: read)
   %r = add i32 %x, %y
   ret i32 %r
 }
@@ -58,3 +65,6 @@ attributes #1 = { nofree norecurse nosync nounwind memory(argmem: read) "amdgpu-
 ; CHECK-NOT: memory(
 ; CHECK-NOT: nosync
 ; CHECK-NOT: amdgpu-no-
+
+; CSE-LABEL: define hidden i32 @vvv_foo(
+; CSE-COUNT-2: call i32 @helper(
