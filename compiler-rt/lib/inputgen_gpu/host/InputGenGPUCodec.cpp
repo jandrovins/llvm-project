@@ -110,8 +110,9 @@ bool walkRecord(std::string_view Body, const InputGenGPUFactoryHeader &Geometry,
         return false;
       const char *Mask = Body.data() + ObjectBytes;
       for (uint64_t Offset = 0; Offset < ObjectBytes; ++Offset)
-        if (Mask[Offset] != 0 && (Mask[Offset] != INPUTGEN_GPU_MASK_READ ||
-                                  Offset >= Capacity(ObjectIndex)))
+        if (Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN &&
+            (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT ||
+             Offset >= Capacity(ObjectIndex)))
           return false;
       if (Out)
         std::memcpy(SliceStart +
@@ -212,24 +213,20 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
     Append(Slice.ObjectCount);
     for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
          ++ObjectIndex) {
-      const uint8_t *Data =
-          SliceStart + inputgenGPUObjectOffset(&Geometry, ObjectIndex);
-      const uint8_t *Mask = Data + Config.ObjectBytes;
-      const uint8_t *Saved = Mask + Config.ObjectBytes;
-      // Only input leaves the device: pointer slots are rebuilt from relations,
-      // and an overwritten byte records the value it had when it was read.
+      const uint8_t *Mask = SliceStart +
+                            inputgenGPUObjectOffset(&Geometry, ObjectIndex) +
+                            Config.ObjectBytes;
+      const uint8_t *Input = Mask + Config.ObjectBytes;
+      // Only input leaves the device, with the value it had when it was read.
       size_t Start = Buffer.size();
       Buffer.resize(Start + 2 * Config.ObjectBytes);
       uint64_t Capacity =
           ObjectIndex == 0 ? Slice.ArgumentBytes : Config.ObjectBytes;
       for (uint64_t Offset = 0; Offset < Capacity; ++Offset) {
-        if (!(Mask[Offset] & INPUTGEN_GPU_MASK_READ) ||
-            (Mask[Offset] & INPUTGEN_GPU_MASK_POINTER))
+        if (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT)
           continue;
-        Buffer[Start + Offset] = static_cast<char>(
-            (Mask[Offset] & INPUTGEN_GPU_MASK_WRITTEN) ? Saved[Offset]
-                                                       : Data[Offset]);
-        Buffer[Start + Config.ObjectBytes + Offset] = INPUTGEN_GPU_MASK_READ;
+        Buffer[Start + Offset] = static_cast<char>(Input[Offset]);
+        Buffer[Start + Config.ObjectBytes + Offset] = INPUTGEN_GPU_BYTE_INPUT;
       }
     }
     auto *Relations =

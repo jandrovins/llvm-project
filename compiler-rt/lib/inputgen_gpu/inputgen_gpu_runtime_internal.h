@@ -29,11 +29,14 @@ enum {
   INPUTGEN_MODE_REPLAY = 2,
 };
 
-// Track input bytes, later writes, and logical pointer-slot bytes separately.
+// A byte's mask holds its state. The first callback to touch the byte decides
+// it, and it never changes afterwards: a read makes the byte input, while a
+// store or a pointer load supplies the bytes itself. Records hold only
+// INPUTGEN_GPU_BYTE_UNSEEN and INPUTGEN_GPU_BYTE_INPUT.
 enum {
-  INPUTGEN_GPU_MASK_READ = 1u,
-  INPUTGEN_GPU_MASK_WRITTEN = 2u,
-  INPUTGEN_GPU_MASK_POINTER = 4u,
+  INPUTGEN_GPU_BYTE_UNSEEN = 0u,
+  INPUTGEN_GPU_BYTE_INPUT = 1u,
+  INPUTGEN_GPU_BYTE_NOT_INPUT = 2u,
 };
 
 // Describes the launch-wide factory allocation passed as the opaque context.
@@ -84,7 +87,8 @@ typedef struct InputGenGPUFactorySliceHeader {
 //
 //   slice header | relation table | object 0 | object 1 | ...
 //
-// and each object slot is three equal-sized regions: data | mask | saved.  The
+// and each object slot is three equal-sized regions: data | mask | input, where
+// input holds the value each input byte had when it was first read.  The
 // headers contain a uint64_t and ObjectBytes is a multiple of eight, so every
 // region is 8-byte aligned.  The relation table starts right after the slice
 // header.  The host validates a geometry before using these.

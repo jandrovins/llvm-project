@@ -135,8 +135,8 @@ static Factory generate() {
   Slice->ArgumentBytes = 16;
   char *Data =
       reinterpret_cast<char *>(Slice) + inputgenGPUObjectOffset(Layout, 0);
-  Data[0] = 0x2a;
-  Data[Layout->ObjectBytes] = INPUTGEN_GPU_MASK_READ;
+  Data[2 * Layout->ObjectBytes] = 0x2a;
+  Data[Layout->ObjectBytes] = INPUTGEN_GPU_BYTE_INPUT;
   return F;
 }
 
@@ -180,13 +180,13 @@ static void checkReplayFactory() {
   const char *Mask0 = Object0 + Layout->ObjectBytes;
   for (int I = 0; I < 16; ++I) {
     bool IsInput = I >= 8 && I < 14;
-    assert(Mask0[I] == (IsInput ? INPUTGEN_GPU_MASK_READ : 0));
+    assert(Mask0[I] == (IsInput ? INPUTGEN_GPU_BYTE_INPUT : 0));
   }
   assert(Object0[8] == 9 && Object0[12] == 9);
   // The overwritten input keeps the value it had when it was read.
   const char *Object1 = Base + inputgenGPUObjectOffset(Layout, 1);
   assert(Object1[0] == 9 &&
-         Object1[Layout->ObjectBytes] == INPUTGEN_GPU_MASK_READ);
+         Object1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
   assert(Object1[Layout->ObjectBytes + 8] == 0);
 
   InputGenGPUFactorySliceHeader *S1 = sliceHeader(F, 1);
@@ -194,7 +194,7 @@ static void checkReplayFactory() {
   const char *Data1 =
       reinterpret_cast<const char *>(S1) + inputgenGPUObjectOffset(Layout, 0);
   assert(Data1[0] == 0x2a &&
-         Data1[Layout->ObjectBytes] == INPUTGEN_GPU_MASK_READ);
+         Data1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
 }
 
 // Replay must fail when a thread could not prepare its slice, whatever the reason,
@@ -251,6 +251,42 @@ static void checkReplayMismatches() {
          !Results.value()[0].ResultSize);
 }
 
+// A byte's first read decides that it is input, whatever happens to it later.
+static void checkInputKept() {
+  // A pointer load of bytes already read as an integer.
+  auto G = createGenerationFactory({1, 1, 64, 2});
+  assert(G);
+  Factory F = std::move(G).value();
+  char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 9);
+  __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  std::string Name = Path + ".kept-input";
+  assert(!writeGenerationRecord(Name, F));
+  auto R = createReplayFactory(Name);
+  assert(R);
+  F = std::move(R).value();
+  A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 9);
+  char *Target =
+      *static_cast<char **>(__ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+  assert(Target == A + 3 * 64);
+  assert(!__ig_error_pending());
+
+  // An overwrite the callbacks do not see, as an atomic store is.
+  G = createGenerationFactory({1, 1, 64, 1});
+  assert(G);
+  F = std::move(G).value();
+  A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+  *static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) = 31;
+  assert(!writeGenerationRecord(Name, F));
+  R = createReplayFactory(Name);
+  assert(R);
+  F = std::move(R).value();
+  A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+  assert(*static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) == 9);
+  assert(!__ig_error_pending());
+}
+
 static Bytes with32(Bytes B, size_t At, uint32_t Value) {
   std::memcpy(&B[At], &Value, 4);
   return B;
@@ -286,7 +322,8 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, ObjectCountAt, 4), Invalid);
   rejects(with32(Good, Thread1ObjectCountAt, 2), Invalid);
 
-  // Masks: an unknown bit, a pointer slot, and input past object 0's arguments.
+  // Masks: a state records never hold, an unknown one, and input past object 0's
+  // arguments.
   rejects(with32(Good, Object0MaskAt, 2), Invalid);
   rejects(with32(Good, Object0MaskAt, 4), Invalid);
   rejects(with32(Good, Object0MaskAt + 16, 1), Invalid);
@@ -380,6 +417,7 @@ int main(int, char **Argv) {
   checkGolden(Expected);
   checkReplayFactory();
   checkReplayMismatches();
+  checkInputKept();
   checkMalformed(Expected);
   checkRejectedWrites();
   return 0;

@@ -108,7 +108,7 @@ int main() {
   // Object 1 straddling its capacity into its mask.
   faults(S, S.Object1 + ObjectBytes - 4, 8, 4);
 
-  // Mask and saved regions of live objects.
+  // Mask and input regions of live objects.
   faults(S, S.Arguments + ObjectBytes, 4, 4);
   faults(S, S.Arguments + 2 * ObjectBytes, 4, 4);
   faults(S, S.Object1 + ObjectBytes, 4, 4);

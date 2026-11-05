@@ -121,18 +121,18 @@ static int inSlice(const InputGenGPUFactoryHeader *Factory,
 }
 
 // A checked access to a live object's data: the object and offset, and where
-// the accessed bytes and their mask and saved bytes are.
+// the accessed bytes and their mask and input bytes are.
 typedef struct ObjectAccess {
   uint32_t Object;
   uint32_t Offset;
   char *Data;
   unsigned char *Mask;
-  char *Saved;
+  char *Input;
 } ObjectAccess;
 
 // Check an access and describe it. Slots are fixed, so the address gives the
 // object and the offset within it. Fails for anything else in the slice: the
-// header, the relation table, an unallocated slot, an object's mask or saved
+// header, the relation table, an unallocated slot, an object's mask or input
 // region, or a misaligned or overlong access.
 static int findObject(const InputGenGPUFactoryHeader *Factory,
                       InputGenGPUFactorySliceHeader *Slice, void *Pointer,
@@ -154,7 +154,7 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
   Access->Offset = (uint32_t)Offset;
   Access->Data = (char *)Pointer;
   Access->Mask = (unsigned char *)Pointer + Factory->ObjectBytes;
-  Access->Saved = (char *)Pointer + 2 * Factory->ObjectBytes;
+  Access->Input = (char *)Pointer + 2 * Factory->ObjectBytes;
   return 1;
 }
 
@@ -187,6 +187,14 @@ relationFor(const InputGenGPUFactoryHeader *Factory,
   return Relation;
 }
 
+// A store or a pointer load supplies the bytes itself, so any byte no read got
+// to first is not input.
+static void markNotInput(const ObjectAccess *Access, int64_t Size) {
+  for (uint32_t I = 0; I < (uint32_t)Size; ++I)
+    if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
+      Access->Mask[I] = INPUTGEN_GPU_BYTE_NOT_INPUT;
+}
+
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
@@ -207,8 +215,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       return &Slice->ErrorScratch;
     *(void **)Pointer = getObject(Factory, Slice, Relation->TargetObject) +
                         Relation->TargetOffset;
-    for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
-      Access.Mask[I] |= INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_POINTER;
+    markNotInput(&Access, ValueSize);
     return Pointer;
   }
 
@@ -218,14 +225,12 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
   uint64_t Bits = generatedBits(ValueKind);
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
-    unsigned char State = Access.Mask[I];
-    if (State & (INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_WRITTEN))
+    if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
       continue;
     if (Factory->Mode == INPUTGEN_MODE_REPLAY)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
-    // First reads become input; a prior write supplies the current value.
-    Access.Data[I] = (char)(Bits >> (I * 8));
-    Access.Mask[I] = State | INPUTGEN_GPU_MASK_READ;
+    Access.Data[I] = Access.Input[I] = (char)(Bits >> (I * 8));
+    Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
   return Pointer;
 }
@@ -239,13 +244,6 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   ObjectAccess Access;
   if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
-  // Preserve input before its first overwrite so serialization keeps the read.
-  for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
-    unsigned char State = Access.Mask[I];
-    if ((State & INPUTGEN_GPU_MASK_READ) &&
-        !(State & INPUTGEN_GPU_MASK_WRITTEN))
-      Access.Saved[I] = Access.Data[I];
-    Access.Mask[I] = State | INPUTGEN_GPU_MASK_WRITTEN;
-  }
+  markNotInput(&Access, ValueSize);
   return Pointer;
 }
