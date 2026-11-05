@@ -85,11 +85,12 @@ typedef struct InputGenGPUFactorySliceHeader {
 //   slice header | relation table | object 0 | object 1 | ...
 //
 // and each object slot is three equal-sized regions: data | mask | input, where
-// input holds the value each input byte had when it was first read.  So the mask
-// of the data byte at P is at P + ObjectBytes, and its input at
-// P + 2 * ObjectBytes.  The headers contain a uint64_t and ObjectBytes is a
-// multiple of eight, so every region is 8-byte aligned.  The layout depends only
-// on ObjectsPerThread and ObjectBytes, which the host validates before using these.
+// input holds the value each input byte had when it was first read.  So the
+// mask of the data byte at P is at P + ObjectBytes, and its input at P + 2 *
+// ObjectBytes.  The headers contain a uint64_t and ObjectBytes is a multiple of
+// eight, so every region is 8-byte aligned.  The layout depends only on
+// ObjectsPerThread and ObjectBytes, which the host validates before using
+// these.
 static inline uint64_t inputgenGPUObjectOffset(uint32_t ObjectsPerThread,
                                                uint64_t ObjectBytes,
                                                uint32_t ObjectIndex) {
@@ -129,9 +130,9 @@ inputgenGPUObjectCapacity(const InputGenGPUFactorySliceHeader *Slice,
 }
 
 // Begins the on-disk input record and fixes replay-compatible geometry. Every
-// slice follows, laid out as in the factory and holding what replay starts from:
-// its counts and live relations, and each input byte in the data region with its
-// mask. Everything else is zero, so a record never holds an address.
+// slice follows, laid out as in the factory and holding what replay starts
+// from: its counts and live relations, and each input byte in the data region
+// with its mask. Everything else is zero, so a record never holds an address.
 typedef struct InputGenGPUInputFileHeader {
   uint64_t Magic;
   uint64_t ObjectBytes;

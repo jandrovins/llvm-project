@@ -59,14 +59,14 @@ uint64_t allSlicesBytes(const FactoryConfig &Config) {
 }
 
 Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
-  InputGenGPUFactoryHeader Header = {                                     INPUTGEN_GPU_FACTORY_VERSION,
+  InputGenGPUFactoryHeader Header = {INPUTGEN_GPU_FACTORY_VERSION,
                                      Mode,
                                      Config.NumThreads,
                                      numGPUThreads(Config),
                                      Config.ObjectsPerThread,
                                      Config.ObjectBytes};
-  Factory Value{Config, std::vector<uint8_t>(
-                            sliceOffset(Config, numGPUThreads(Config)))};
+  Factory Value{
+      Config, std::vector<uint8_t>(sliceOffset(Config, numGPUThreads(Config)))};
   std::memcpy(Value.data(), &Header, sizeof(Header));
   return Value;
 }
@@ -82,8 +82,8 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
 namespace {
 
 // Offsets on the host come from Factory::Config, never from the header in a
-// factory's bytes, which comes back from the device, where user code shares that
-// memory.
+// factory's bytes, which comes back from the device, where user code shares
+// that memory.
 const InputGenGPUFactorySliceHeader &sliceAt(const Factory &Value,
                                              uint32_t ThreadIndex) {
   return *reinterpret_cast<const InputGenGPUFactorySliceHeader *>(
@@ -107,12 +107,13 @@ bool hasValidRelations(const FactoryConfig &Config,
     if (Relation.OwnerObject >= Slice.ObjectCount ||
         Relation.TargetObject >= Slice.ObjectCount)
       return false;
-    uint64_t OwnerCapacity =
-        inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, Relation.OwnerObject);
+    uint64_t OwnerCapacity = inputgenGPUObjectCapacity(
+        &Slice, Config.ObjectBytes, Relation.OwnerObject);
     if (Relation.SlotOffset > OwnerCapacity ||
         sizeof(uint64_t) > OwnerCapacity - Relation.SlotOffset ||
         Relation.TargetOffset >
-            inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, Relation.TargetObject))
+            inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes,
+                                      Relation.TargetObject))
       return false;
   }
   return true;
@@ -130,7 +131,8 @@ bool isValidRecordedSlice(const FactoryConfig &Config,
     const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
                           objectOffset(Config, ObjectIndex) +
                           Config.ObjectBytes;
-    uint64_t Capacity = inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
+    uint64_t Capacity =
+        inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
     for (uint64_t Offset = 0; Offset < Config.ObjectBytes; ++Offset)
       if (Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN &&
           (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT || Offset >= Capacity))
@@ -170,8 +172,8 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   if (!isValidGeometry(Config))
     return Invalid;
 
-  // Check the size before allocating, so that a corrupt record cannot claim more
-  // memory than the file already holds.
+  // Check the size before allocating, so that a corrupt record cannot claim
+  // more memory than the file already holds.
   if (Buffer.size() - sizeof(Header) != allSlicesBytes(Config))
     return Invalid;
   Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY);
@@ -201,8 +203,8 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
       return invalidSlice(ThreadIndex);
   }
 
-  // A record is each slice as replay starts it: zero, apart from the counts, the
-  // live relations, and each input byte in the data region with its mask.
+  // A record is each slice as replay starts it: zero, apart from the counts,
+  // the live relations, and each input byte in the data region with its mask.
   std::vector<uint8_t> Body(allSlicesBytes(Config));
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
@@ -229,7 +231,8 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
       const uint8_t *Input = Mask + Config.ObjectBytes;
       uint8_t *RecordedData = RecordedStart + ObjectOffset;
       uint8_t *RecordedMask = RecordedData + Config.ObjectBytes;
-      uint64_t Capacity = inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
+      uint64_t Capacity =
+          inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
       for (uint64_t Offset = 0; Offset < Capacity; ++Offset) {
         if (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT)
           continue;
@@ -242,9 +245,12 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   std::ofstream File(Filename, std::ios::binary);
   if (!File)
     return Error("failed to open generated data file '" + Filename + "'");
-  InputGenGPUInputFileHeader Header = {
-      INPUTGEN_GPU_INPUT_MAGIC,     Config.ObjectBytes, INPUTGEN_GPU_FACTORY_VERSION,
-      Config.NumTeams,              Config.NumThreads,  Config.ObjectsPerThread};
+  InputGenGPUInputFileHeader Header = {INPUTGEN_GPU_INPUT_MAGIC,
+                                       Config.ObjectBytes,
+                                       INPUTGEN_GPU_FACTORY_VERSION,
+                                       Config.NumTeams,
+                                       Config.NumThreads,
+                                       Config.ObjectsPerThread};
   File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
   File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
   File.close();

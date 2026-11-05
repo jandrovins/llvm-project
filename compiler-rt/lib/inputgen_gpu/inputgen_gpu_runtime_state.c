@@ -77,9 +77,9 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
 
   if (Factory->Mode == INPUTGEN_MODE_GENERATE) {
     // Initialize tables and object zero; pointer loads allocate later objects.
-    __builtin_memset(Slice, 0,
-                     inputgenGPUSliceBytes(Factory->ObjectsPerThread,
-                                           Factory->ObjectBytes));
+    __builtin_memset(
+        Slice, 0,
+        inputgenGPUSliceBytes(Factory->ObjectsPerThread, Factory->ObjectBytes));
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
   }
@@ -118,10 +118,9 @@ static uint64_t generatedBits(int32_t ValueKind) {
 static int inSlice(const InputGenGPUFactoryHeader *Factory,
                    const InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                    int32_t PointerAS) {
-  return PointerAS == 0 &&
-         (uintptr_t)Pointer - (uintptr_t)Slice <
-             inputgenGPUSliceBytes(Factory->ObjectsPerThread,
-                                   Factory->ObjectBytes);
+  return PointerAS == 0 && (uintptr_t)Pointer - (uintptr_t)Slice <
+                               inputgenGPUSliceBytes(Factory->ObjectsPerThread,
+                                                     Factory->ObjectBytes);
 }
 
 // A checked access to a live object's data: the object and offset, and where

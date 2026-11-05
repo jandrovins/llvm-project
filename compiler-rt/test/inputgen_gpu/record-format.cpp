@@ -48,12 +48,12 @@ static void putObject(Bytes &B,
 
 // Append a slice header: only the object count and the argument size are set.
 static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
-  put(B, 0, 4);           // Prepared.
-  put(B, 0, 4);           // Error.
+  put(B, 0, 4); // Prepared.
+  put(B, 0, 4); // Error.
   put(B, ObjectCount, 4);
-  put(B, 0, 4);           // Result size.
-  put(B, 16, 8);          // Argument bytes.
-  put(B, 0, 8);           // Result bits.
+  put(B, 0, 4);  // Result size.
+  put(B, 16, 8); // Argument bytes.
+  put(B, 0, 8);  // Result bits.
 }
 
 // One team of two threads, 64-byte objects, three slots, 16 argument bytes.
@@ -155,7 +155,8 @@ static Factory generate() {
   Slice->ObjectCount = 1;
   Slice->ArgumentBytes = 16;
   char *Data =
-      reinterpret_cast<char *>(Slice) + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
+      reinterpret_cast<char *>(Slice) +
+      inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
   Data[2 * Layout->ObjectBytes] = 0x2a;
   Data[Layout->ObjectBytes] = INPUTGEN_GPU_BYTE_INPUT;
   return F;
@@ -197,7 +198,8 @@ static void checkReplayFactory() {
   assert(Relation->OwnerObject == 0 && Relation->SlotOffset == 0);
   assert(Relation->TargetObject == 1 && Relation->TargetOffset == 0);
 
-  const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
+  const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
+                                                       Layout->ObjectBytes, 0);
   const char *Mask0 = Object0 + Layout->ObjectBytes;
   for (int I = 0; I < 16; ++I) {
     bool IsInput = I >= 8 && I < 14;
@@ -205,7 +207,8 @@ static void checkReplayFactory() {
   }
   assert(Object0[8] == 9 && Object0[12] == 9);
   // The overwritten input keeps the value it had when it was read.
-  const char *Object1 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 1);
+  const char *Object1 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
+                                                       Layout->ObjectBytes, 1);
   assert(Object1[0] == 9 &&
          Object1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
   assert(Object1[Layout->ObjectBytes + 8] == 0);
@@ -213,7 +216,8 @@ static void checkReplayFactory() {
   InputGenGPUFactorySliceHeader *S1 = sliceHeader(F, 1);
   assert(S1->ObjectCount == 1);
   const char *Data1 =
-      reinterpret_cast<const char *>(S1) + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
+      reinterpret_cast<const char *>(S1) +
+      inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
   assert(Data1[0] == 0x2a &&
          Data1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
 }
@@ -288,8 +292,8 @@ static void checkInputKept() {
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
   assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 9);
-  char *Target =
-      *static_cast<char **>(__ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+  char *Target = *static_cast<char **>(
+      __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
   assert(Target == A + 3 * 64);
   assert(!__ig_error_pending());
 
