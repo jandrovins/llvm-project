@@ -103,12 +103,12 @@ int32_t __ig_error_pending(void) {
          INPUTGEN_GPU_FACTORY_ERROR_NONE;
 }
 
-static uint64_t generatedBits(int32_t TypeId) {
+static uint64_t generatedBits(int32_t ValueKind) {
   // Fabricate the deterministic scalar value used for unseen generated input.
-  if (TypeId == INPUTGEN_GPU_VALUE_INTEGER)
+  if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER)
     return 9;
-  return TypeId == INPUTGEN_GPU_VALUE_FLOAT ? 0x41100000ULL
-                                            : 0x4022000000000000ULL;
+  return ValueKind == INPUTGEN_GPU_VALUE_FLOAT ? 0x41100000ULL
+                                               : 0x4022000000000000ULL;
 }
 
 // Only generic addresses in this thread's slice belong to the factory. Any
@@ -120,14 +120,23 @@ static int inSlice(const InputGenGPUFactoryHeader *Factory,
          (uintptr_t)Pointer - (uintptr_t)Slice < inputgenGPUSliceBytes(Factory);
 }
 
-// Resolve an address in the slice to a live object's data. Slots are fixed, so
-// the address gives the object and the offset within it. Returns null for
-// anything else in the slice: the header, the relation table, an unallocated
-// slot, an object's mask or saved region, or a misaligned or overlong access.
-static char *findObject(const InputGenGPUFactoryHeader *Factory,
-                        InputGenGPUFactorySliceHeader *Slice, void *Pointer,
-                        int64_t Size, int64_t Alignment, uint32_t *ObjectIndex,
-                        uint32_t *OffsetOut) {
+// A checked access to a live object's data: the object and offset, and where
+// the accessed bytes and their mask and saved bytes are.
+typedef struct ObjectAccess {
+  uint32_t Object;
+  uint32_t Offset;
+  char *Data;
+  unsigned char *Mask;
+  char *Saved;
+} ObjectAccess;
+
+// Check an access and describe it. Slots are fixed, so the address gives the
+// object and the offset within it. Fails for anything else in the slice: the
+// header, the relation table, an unallocated slot, an object's mask or saved
+// region, or a misaligned or overlong access.
+static int findObject(const InputGenGPUFactoryHeader *Factory,
+                      InputGenGPUFactorySliceHeader *Slice, void *Pointer,
+                      int64_t Size, int64_t Alignment, ObjectAccess *Access) {
   uint64_t Address = (uintptr_t)Pointer - (uintptr_t)Slice;
   uint64_t Storage = inputgenGPUObjectOffset(Factory, 0);
   if (Address < Storage)
@@ -141,94 +150,102 @@ static char *findObject(const InputGenGPUFactoryHeader *Factory,
   if (Offset > Capacity || (uint64_t)Size > Capacity - Offset ||
       ((uintptr_t)Pointer & ((uintptr_t)Alignment - 1)) != 0)
     return 0;
-  *ObjectIndex = (uint32_t)Index;
-  *OffsetOut = (uint32_t)Offset;
-  return getObject(Factory, Slice, (uint32_t)Index);
+  Access->Object = (uint32_t)Index;
+  Access->Offset = (uint32_t)Offset;
+  Access->Data = (char *)Pointer;
+  Access->Mask = (unsigned char *)Pointer + Factory->ObjectBytes;
+  Access->Saved = (char *)Pointer + 2 * Factory->ObjectBytes;
+  return 1;
+}
+
+// The relation of the pointer slot being accessed. Generation creates it on the
+// first load, reserving the next object; replay requires it. Returns null after
+// recording an error.
+static InputGenGPUFactoryPointerRelation *
+relationFor(const InputGenGPUFactoryHeader *Factory,
+            InputGenGPUFactorySliceHeader *Slice, const ObjectAccess *Access) {
+  InputGenGPUFactoryPointerRelation *Relations =
+      (InputGenGPUFactoryPointerRelation *)(Slice + 1);
+  for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
+    if (Relations[I].OwnerObject == Access->Object &&
+        Relations[I].SlotOffset == Access->Offset)
+      return &Relations[I];
+  if (Factory->Mode != INPUTGEN_MODE_GENERATE) {
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
+    return 0;
+  }
+  if (Slice->ObjectCount >= Factory->ObjectsPerThread) {
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
+    return 0;
+  }
+  InputGenGPUFactoryPointerRelation *Relation =
+      &Relations[Slice->ObjectCount - 1];
+  Relation->OwnerObject = Access->Object;
+  Relation->SlotOffset = Access->Offset;
+  Relation->TargetObject = Slice->ObjectCount++;
+  Relation->TargetOffset = 0;
+  return Relation;
 }
 
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
-                    int64_t Alignment, int32_t ValueTypeId) {
+                    int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   if (!inSlice(Factory, Slice, Pointer, PointerAS))
     return Pointer;
-  uint32_t Owner = 0, Offset = 0;
-  char *Object = findObject(Factory, Slice, Pointer, ValueSize, Alignment,
-                            &Owner, &Offset);
-  if (!Object)
+  ObjectAccess Access;
+  if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
 
-  unsigned char *Mask = (unsigned char *)(Object + Factory->ObjectBytes);
-  if (ValueTypeId == INPUTGEN_GPU_VALUE_POINTER) {
+  if (ValueKind == INPUTGEN_GPU_VALUE_POINTER) {
     // Pointer slots record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-    // Find the target object already assigned to this pointer slot.
-    InputGenGPUFactoryPointerRelation *Relations =
-        (InputGenGPUFactoryPointerRelation *)(Slice + 1);
-    InputGenGPUFactoryPointerRelation *Relation = 0;
-    for (uint32_t I = 0; !Relation && I + 1 < Slice->ObjectCount; ++I)
-      if (Relations[I].OwnerObject == Owner &&
-          Relations[I].SlotOffset == Offset)
-        Relation = &Relations[I];
-    if (!Relation) {
-      // Generation reserves the target object; replay requires its relation.
-      if (Factory->Mode != INPUTGEN_MODE_GENERATE)
-        return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
-      if (Slice->ObjectCount >= Factory->ObjectsPerThread)
-        return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-      Relation = &Relations[Slice->ObjectCount - 1];
-      Relation->OwnerObject = Owner;
-      Relation->SlotOffset = Offset;
-      Relation->TargetObject = Slice->ObjectCount++;
-      Relation->TargetOffset = 0;
-    }
-    *(void **)(Object + Offset) =
-        getObject(Factory, Slice, Relation->TargetObject) +
-        Relation->TargetOffset;
+    InputGenGPUFactoryPointerRelation *Relation =
+        relationFor(Factory, Slice, &Access);
+    if (!Relation)
+      return &Slice->ErrorScratch;
+    *(void **)Pointer = getObject(Factory, Slice, Relation->TargetObject) +
+                        Relation->TargetOffset;
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
-      Mask[Offset + I] |= INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_POINTER;
-    return Object + Offset;
+      Access.Mask[I] |= INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_POINTER;
+    return Pointer;
   }
 
-  if (ValueTypeId != INPUTGEN_GPU_VALUE_INTEGER &&
-      ValueTypeId != INPUTGEN_GPU_VALUE_FLOAT &&
-      ValueTypeId != INPUTGEN_GPU_VALUE_DOUBLE)
+  if (ValueKind != INPUTGEN_GPU_VALUE_INTEGER &&
+      ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
+      ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-  uint64_t Bits = generatedBits(ValueTypeId);
+  uint64_t Bits = generatedBits(ValueKind);
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
-    unsigned char State = Mask[Offset + I];
+    unsigned char State = Access.Mask[I];
     if (State & (INPUTGEN_GPU_MASK_READ | INPUTGEN_GPU_MASK_WRITTEN))
       continue;
     if (Factory->Mode == INPUTGEN_MODE_REPLAY)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
     // First reads become input; a prior write supplies the current value.
-    Object[Offset + I] = (char)(Bits >> (I * 8));
-    Mask[Offset + I] = State | INPUTGEN_GPU_MASK_READ;
+    Access.Data[I] = (char)(Bits >> (I * 8));
+    Access.Mask[I] = State | INPUTGEN_GPU_MASK_READ;
   }
-  return Object + Offset;
+  return Pointer;
 }
 
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
-                     int64_t Alignment, int32_t ValueTypeId) {
+                     int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   if (!inSlice(Factory, Slice, Pointer, PointerAS))
     return Pointer;
-  uint32_t Owner = 0, Offset = 0;
-  char *Object = findObject(Factory, Slice, Pointer, ValueSize, Alignment,
-                            &Owner, &Offset);
-  if (!Object)
+  ObjectAccess Access;
+  if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
-  unsigned char *Mask = (unsigned char *)(Object + Factory->ObjectBytes);
-  char *Saved = (char *)(Mask + Factory->ObjectBytes);
   // Preserve input before its first overwrite so serialization keeps the read.
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
-    unsigned char State = Mask[Offset + I];
+    unsigned char State = Access.Mask[I];
     if ((State & INPUTGEN_GPU_MASK_READ) &&
         !(State & INPUTGEN_GPU_MASK_WRITTEN))
-      Saved[Offset + I] = Object[Offset + I];
-    Mask[Offset + I] = State | INPUTGEN_GPU_MASK_WRITTEN;
+      Access.Saved[I] = Access.Data[I];
+    Access.Mask[I] = State | INPUTGEN_GPU_MASK_WRITTEN;
   }
-  return Object + Offset;
+  return Pointer;
 }
