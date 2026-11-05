@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 6u
+#define INPUTGEN_GPU_FACTORY_VERSION 7u
 #define INPUTGEN_GPU_FACTORY_SLICE_MAGIC 0x4947534Cu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
@@ -114,13 +114,13 @@ inputgenGPUSliceOffset(const InputGenGPUFactoryHeader *Factory,
          (uint64_t)ThreadIndex * inputgenGPUSliceBytes(Factory);
 }
 
-// Begins the on-disk input record and fixes replay-compatible geometry. Each
-// GPU thread follows, as a uint32_t object count, then each object's data and
-// mask of ObjectBytes each, then its relations.
+// Begins the on-disk input record and fixes replay-compatible geometry. Every
+// slice follows, laid out as in the factory and holding what replay starts from:
+// its counts and live relations, and each input byte in the data region with its
+// mask. Everything else is zero, so a record never holds an address.
 typedef struct InputGenGPUInputFileHeader {
   uint64_t Magic;
   uint64_t ObjectBytes;
-  uint64_t ArgumentBytes;
   uint32_t Version;
   uint32_t NumTeams;
   uint32_t NumThreads;

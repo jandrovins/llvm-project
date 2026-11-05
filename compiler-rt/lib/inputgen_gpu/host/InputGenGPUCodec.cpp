@@ -14,20 +14,10 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
-#include <string_view>
 #include <utility>
 
 namespace inputgen_gpu {
 namespace {
-
-// Read one fixed-size field from the front of a record held in memory.
-template <typename T> bool take(std::string_view &Body, T &Value) {
-  if (Body.size() < sizeof(T))
-    return false;
-  std::memcpy(&Value, Body.data(), sizeof(T));
-  Body.remove_prefix(sizeof(T));
-  return true;
-}
 
 // The factory header for a geometry. Offsets on the host come from this rather
 // than from the header in a factory's bytes, which comes back from the device,
@@ -79,63 +69,74 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
 
 namespace {
 
-// Walk the threads of a record, whose header was already checked, and report
-// whether every field is valid. With Out set, also fill the factory bytes at
-// Out. A record is walked once before its factory is allocated, so a corrupt
-// one is an error whatever geometry it claims.
-bool walkRecord(std::string_view Body, const InputGenGPUFactoryHeader &Geometry,
-                uint64_t ArgumentBytes, uint8_t *Out) {
-  uint64_t ObjectBytes = Geometry.ObjectBytes;
-  auto Capacity = [&](uint32_t Object) {
-    return Object == 0 ? ArgumentBytes : ObjectBytes;
-  };
-  for (uint32_t ThreadIndex = 0; ThreadIndex < Geometry.NumGPUThreads;
-       ++ThreadIndex) {
-    uint32_t ObjectCount;
-    if (!take(Body, ObjectCount) || !ObjectCount ||
-        ObjectCount > Geometry.ObjectsPerThread)
+const InputGenGPUFactorySliceHeader &
+sliceAt(const Factory &Value, const InputGenGPUFactoryHeader &Geometry,
+        uint32_t ThreadIndex) {
+  return *reinterpret_cast<const InputGenGPUFactorySliceHeader *>(
+      Value.data() + inputgenGPUSliceOffset(&Geometry, ThreadIndex));
+}
+
+uint64_t objectCapacity(const FactoryConfig &Config,
+                        const InputGenGPUFactorySliceHeader &Slice,
+                        uint32_t ObjectIndex) {
+  return ObjectIndex == 0 ? Slice.ArgumentBytes : Config.ObjectBytes;
+}
+
+// A slice's counts come from a file or from memory user code shares, so check
+// them before they index anything.
+bool hasValidCounts(const FactoryConfig &Config,
+                    const InputGenGPUFactorySliceHeader &Slice) {
+  return Slice.ObjectCount && Slice.ObjectCount <= Config.ObjectsPerThread &&
+         Slice.ArgumentBytes <= Config.ObjectBytes;
+}
+
+// The same for its live relations, given valid counts.
+bool hasValidRelations(const FactoryConfig &Config,
+                       const InputGenGPUFactorySliceHeader &Slice) {
+  auto *Relations =
+      reinterpret_cast<const InputGenGPUFactoryPointerRelation *>(&Slice + 1);
+  for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
+    const InputGenGPUFactoryPointerRelation &Relation = Relations[I];
+    if (Relation.OwnerObject >= Slice.ObjectCount ||
+        Relation.TargetObject >= Slice.ObjectCount)
       return false;
-
-    uint8_t *SliceStart =
-        Out ? Out + inputgenGPUSliceOffset(&Geometry, ThreadIndex) : nullptr;
-    if (Out) {
-      auto *Slice =
-          reinterpret_cast<InputGenGPUFactorySliceHeader *>(SliceStart);
-      Slice->ObjectCount = ObjectCount;
-      Slice->ArgumentBytes = ArgumentBytes;
-    }
-
-    for (uint32_t ObjectIndex = 0; ObjectIndex < ObjectCount; ++ObjectIndex) {
-      if (Body.size() < 2 * ObjectBytes)
-        return false;
-      const char *Mask = Body.data() + ObjectBytes;
-      for (uint64_t Offset = 0; Offset < ObjectBytes; ++Offset)
-        if (Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN &&
-            (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT ||
-             Offset >= Capacity(ObjectIndex)))
-          return false;
-      if (Out)
-        std::memcpy(SliceStart +
-                        inputgenGPUObjectOffset(&Geometry, ObjectIndex),
-                    Body.data(), 2 * ObjectBytes);
-      Body.remove_prefix(2 * ObjectBytes);
-    }
-
-    for (uint32_t I = 0; I + 1 < ObjectCount; ++I) {
-      InputGenGPUFactoryPointerRelation Relation;
-      if (!take(Body, Relation) || Relation.OwnerObject >= ObjectCount ||
-          Relation.TargetObject >= ObjectCount ||
-          Relation.SlotOffset > Capacity(Relation.OwnerObject) ||
-          sizeof(uint64_t) >
-              Capacity(Relation.OwnerObject) - Relation.SlotOffset ||
-          Relation.TargetOffset > Capacity(Relation.TargetObject))
-        return false;
-      if (Out)
-        reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
-            SliceStart + sizeof(InputGenGPUFactorySliceHeader))[I] = Relation;
-    }
+    uint64_t OwnerCapacity =
+        objectCapacity(Config, Slice, Relation.OwnerObject);
+    if (Relation.SlotOffset > OwnerCapacity ||
+        sizeof(uint64_t) > OwnerCapacity - Relation.SlotOffset ||
+        Relation.TargetOffset >
+            objectCapacity(Config, Slice, Relation.TargetObject))
+      return false;
   }
-  return Body.empty();
+  return true;
+}
+
+// Whether a slice read from a record is one replay can start from: no thread
+// has run in it yet, and its live masks mark only input the object can hold.
+bool isValidRecordedSlice(const FactoryConfig &Config,
+                          const InputGenGPUFactoryHeader &Geometry,
+                          const InputGenGPUFactorySliceHeader &Slice) {
+  if (Slice.Magic || Slice.Error || Slice.ResultSize || Slice.ResultBits ||
+      !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
+    return false;
+  for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
+       ++ObjectIndex) {
+    const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
+                          inputgenGPUObjectOffset(&Geometry, ObjectIndex) +
+                          Config.ObjectBytes;
+    uint64_t Capacity = objectCapacity(Config, Slice, ObjectIndex);
+    for (uint64_t Offset = 0; Offset < Config.ObjectBytes; ++Offset)
+      if (Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN &&
+          (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT || Offset >= Capacity))
+        return false;
+  }
+  return true;
+}
+
+// Bytes of all the slices, which is what follows the header in a record.
+uint64_t sliceBytes(const InputGenGPUFactoryHeader &Geometry) {
+  return inputgenGPUSliceOffset(&Geometry, Geometry.NumGPUThreads) -
+         sizeof(InputGenGPUFactoryHeader);
 }
 
 Error invalidSlice(uint32_t ThreadIndex) {
@@ -155,98 +156,102 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   if (!Contents)
     return Error("failed to read InputGen data");
   const std::string Buffer = Contents.str();
-  std::string_view Body = Buffer;
 
   const Error Invalid("invalid InputGen data file '" + Filename + "'");
   InputGenGPUInputFileHeader Header;
-  if (!take(Body, Header) || Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
+  if (Buffer.size() < sizeof(Header))
+    return Invalid;
+  std::memcpy(&Header, Buffer.data(), sizeof(Header));
+  if (Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
       Header.Version != INPUTGEN_GPU_FACTORY_VERSION)
     return Invalid;
   FactoryConfig Config{Header.NumTeams, Header.NumThreads, Header.ObjectBytes,
                        Header.ObjectsPerThread};
-  if (!isValidGeometry(Config) || Header.ArgumentBytes > Header.ObjectBytes)
+  if (!isValidGeometry(Config))
     return Invalid;
 
+  // Check the size before allocating, so that a corrupt record cannot claim more
+  // memory than the file already holds.
   const InputGenGPUFactoryHeader Geometry = makeHeader(Config);
-  if (!walkRecord(Body, Geometry, Header.ArgumentBytes, nullptr))
+  if (Buffer.size() - sizeof(Header) != sliceBytes(Geometry))
     return Invalid;
   Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY);
-  walkRecord(Body, Geometry, Header.ArgumentBytes, Value.data());
+  std::memcpy(Value.data() + sizeof(InputGenGPUFactoryHeader),
+              Buffer.data() + sizeof(Header), sliceBytes(Geometry));
+  for (uint32_t ThreadIndex = 0; ThreadIndex < Geometry.NumGPUThreads;
+       ++ThreadIndex)
+    if (!isValidRecordedSlice(Config, Geometry,
+                              sliceAt(Value, Geometry, ThreadIndex)))
+      return Invalid;
   return Value;
 }
 
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   const FactoryConfig &Config = Value.Config;
   const InputGenGPUFactoryHeader Geometry = makeHeader(Config);
-  InputGenGPUInputFileHeader Header = {
-      INPUTGEN_GPU_INPUT_MAGIC,     Config.ObjectBytes, 0,
-      INPUTGEN_GPU_FACTORY_VERSION, Config.NumTeams,    Config.NumThreads,
-      Config.ObjectsPerThread};
 
-  std::string Buffer(sizeof(Header), '\0');
-  auto Append = [&Buffer](const auto &Value) {
-    Buffer.append(reinterpret_cast<const char *>(&Value), sizeof(Value));
-  };
-
+  // Only a thread that reached __ig_prepare_thread writes the magic. The other
+  // fields are in memory user code shares. A reported error wins.
   for (uint32_t ThreadIndex = 0; ThreadIndex < Geometry.NumGPUThreads;
        ++ThreadIndex) {
-    const uint8_t *SliceStart =
-        Value.data() + inputgenGPUSliceOffset(&Geometry, ThreadIndex);
-    auto &Slice =
-        *reinterpret_cast<const InputGenGPUFactorySliceHeader *>(SliceStart);
-    // Only a thread that reached __ig_prepare_thread writes the magic. The
-    // other fields are in memory user code shares, so check them before they
-    // index host memory. A reported error wins.
+    auto &Slice = sliceAt(Value, Geometry, ThreadIndex);
     if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
       return invalidSlice(ThreadIndex);
     if (Slice.Error)
       return Error("device GPU thread " + std::to_string(ThreadIndex) +
                    " reported InputGen factory error " +
                    std::to_string(Slice.Error));
-    if (ThreadIndex == 0)
-      Header.ArgumentBytes = Slice.ArgumentBytes;
-    if (!Slice.ObjectCount || Slice.ObjectCount > Config.ObjectsPerThread ||
-        Slice.ArgumentBytes > Config.ObjectBytes ||
-        Slice.ArgumentBytes != Header.ArgumentBytes)
+    if (!hasValidCounts(Config, Slice))
       return invalidSlice(ThreadIndex);
+  }
 
-    Append(Slice.ObjectCount);
+  // A record is each slice as replay starts it: zero, apart from the counts, the
+  // live relations, and each input byte in the data region with its mask.
+  std::vector<uint8_t> Body(sliceBytes(Geometry));
+  for (uint32_t ThreadIndex = 0; ThreadIndex < Geometry.NumGPUThreads;
+       ++ThreadIndex) {
+    auto &Slice = sliceAt(Value, Geometry, ThreadIndex);
+    // Never write a record that replay would reject.
+    if (!hasValidRelations(Config, Slice))
+      return Error("generated an invalid InputGen record");
+
+    uint8_t *RecordedStart = Body.data() +
+                             inputgenGPUSliceOffset(&Geometry, ThreadIndex) -
+                             sizeof(InputGenGPUFactoryHeader);
+    auto *Recorded =
+        reinterpret_cast<InputGenGPUFactorySliceHeader *>(RecordedStart);
+    Recorded->ObjectCount = Slice.ObjectCount;
+    Recorded->ArgumentBytes = Slice.ArgumentBytes;
+    std::memcpy(Recorded + 1, &Slice + 1,
+                (Slice.ObjectCount - 1) *
+                    sizeof(InputGenGPUFactoryPointerRelation));
+
     for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
          ++ObjectIndex) {
-      const uint8_t *Mask = SliceStart +
-                            inputgenGPUObjectOffset(&Geometry, ObjectIndex) +
-                            Config.ObjectBytes;
+      uint64_t ObjectOffset = inputgenGPUObjectOffset(&Geometry, ObjectIndex);
+      const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
+                            ObjectOffset + Config.ObjectBytes;
       const uint8_t *Input = Mask + Config.ObjectBytes;
-      // Only input leaves the device, with the value it had when it was read.
-      size_t Start = Buffer.size();
-      Buffer.resize(Start + 2 * Config.ObjectBytes);
-      uint64_t Capacity =
-          ObjectIndex == 0 ? Slice.ArgumentBytes : Config.ObjectBytes;
+      uint8_t *RecordedData = RecordedStart + ObjectOffset;
+      uint8_t *RecordedMask = RecordedData + Config.ObjectBytes;
+      uint64_t Capacity = objectCapacity(Config, Slice, ObjectIndex);
       for (uint64_t Offset = 0; Offset < Capacity; ++Offset) {
         if (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT)
           continue;
-        Buffer[Start + Offset] = static_cast<char>(Input[Offset]);
-        Buffer[Start + Config.ObjectBytes + Offset] = INPUTGEN_GPU_BYTE_INPUT;
+        RecordedData[Offset] = Input[Offset];
+        RecordedMask[Offset] = INPUTGEN_GPU_BYTE_INPUT;
       }
     }
-    auto *Relations =
-        reinterpret_cast<const InputGenGPUFactoryPointerRelation *>(
-            SliceStart + sizeof(InputGenGPUFactorySliceHeader));
-    for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
-      Append(Relations[I]);
   }
-  Buffer.replace(0, sizeof(Header), reinterpret_cast<const char *>(&Header),
-                 sizeof(Header));
-
-  // Never write a record that replay would reject.
-  if (!walkRecord(std::string_view(Buffer).substr(sizeof(Header)), Geometry,
-                  Header.ArgumentBytes, nullptr))
-    return Error("generated an invalid InputGen record");
 
   std::ofstream File(Filename, std::ios::binary);
   if (!File)
     return Error("failed to open generated data file '" + Filename + "'");
-  File.write(Buffer.data(), Buffer.size());
+  InputGenGPUInputFileHeader Header = {
+      INPUTGEN_GPU_INPUT_MAGIC,     Config.ObjectBytes, INPUTGEN_GPU_FACTORY_VERSION,
+      Config.NumTeams,              Config.NumThreads,  Config.ObjectsPerThread};
+  File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
+  File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
   File.close();
   if (!File)
     return Error("failed to write InputGen data");
@@ -259,8 +264,7 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
   Results.reserve(Geometry.NumGPUThreads);
   for (uint32_t ThreadIndex = 0; ThreadIndex < Geometry.NumGPUThreads;
        ++ThreadIndex) {
-    auto &Slice = *reinterpret_cast<const InputGenGPUFactorySliceHeader *>(
-        Value.data() + inputgenGPUSliceOffset(&Geometry, ThreadIndex));
+    auto &Slice = sliceAt(Value, Geometry, ThreadIndex);
     if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
       return invalidSlice(ThreadIndex);
     Results.push_back({Slice.Error, Slice.ResultSize, Slice.ResultBits});

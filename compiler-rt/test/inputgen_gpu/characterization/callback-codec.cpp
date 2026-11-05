@@ -84,7 +84,10 @@ int main(int, char **V) {
   // A relation's nonzero target offset must survive disk reconstruction.
   Bad = Bytes;
   uint32_t Offset = 8;
-  std::memcpy(&Bad[Bad.size()-sizeof(uint32_t)], &Offset, sizeof(Offset));
+  const size_t LastRelation = sizeof(InputGenGPUInputFileHeader) +
+                              sizeof(InputGenGPUFactorySliceHeader) +
+                              sizeof(InputGenGPUFactoryPointerRelation);
+  std::memcpy(&Bad[LastRelation+12], &Offset, sizeof(Offset));
   { std::ofstream Out(std::string(V[1])+".offset", std::ios::binary);
     Out.write(Bad.data(), Bad.size()); }
   auto Shifted = createReplayFactory(std::string(V[1])+".offset");
@@ -95,11 +98,11 @@ int main(int, char **V) {
   assert(*(uint32_t *)load(Q, 4) == 9 && !error(S));
   // Out-of-range relation targets and slot offsets are rejected at the API.
   Bad = Bytes; Offset = 129;
-  std::memcpy(&Bad[Bad.size()-4], &Offset, 4); reject(Bad);
+  std::memcpy(&Bad[LastRelation+12], &Offset, 4); reject(Bad);
   Bad = Bytes; Offset = 99;
-  std::memcpy(&Bad[Bad.size()-8], &Offset, 4); reject(Bad);
+  std::memcpy(&Bad[LastRelation+8], &Offset, 4); reject(Bad);
   Bad = Bytes; Offset = 64;
-  std::memcpy(&Bad[Bad.size()-12], &Offset, 4); reject(Bad);
+  std::memcpy(&Bad[LastRelation+4], &Offset, 4); reject(Bad);
   assert(!createGenerationFactory({0,1,128,4}));
   assert(!createGenerationFactory({1,1,7,4}));
   assert(!createGenerationFactory({1,1,128,0}));

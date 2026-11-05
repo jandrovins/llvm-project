@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 6 record, strict parsing of malformed
+// Pin the exact bytes of a version 7 record, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -33,8 +33,9 @@ static void put(Bytes &B, uint64_t Value, unsigned Size) {
     B.push_back(char(Value >> (8 * I)));
 }
 
-// Append an object's data and mask, where runs gives each stretch of input as
-// {offset, bytes...}. Bytes that are not input are zero in both.
+// Append an object slot as replay starts it, where runs gives each stretch of
+// input as {offset, bytes...}. Bytes that are not input are zero in the data and
+// the mask, and the input region is empty.
 static void putObject(Bytes &B,
                       std::initializer_list<std::pair<unsigned, Bytes>> Runs) {
   Bytes Data(ObjectSize, '\0'), Mask(ObjectSize, '\0');
@@ -42,7 +43,18 @@ static void putObject(Bytes &B,
     Data.replace(Offset, Run.size(), Run);
     Mask.replace(Offset, Run.size(), Run.size(), char(1));
   }
-  B += Data + Mask;
+  B += Data + Mask + Bytes(ObjectSize, '\0');
+}
+
+// Append a slice header: only the object count and the argument size are set.
+static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
+  put(B, 0, 4);           // Marks a thread that prepared the slice.
+  put(B, 0, 4);           // Error.
+  put(B, ObjectCount, 4);
+  put(B, 0, 4);           // Result size.
+  put(B, 16, 8);          // Argument bytes.
+  put(B, 0, 8);           // Result bits.
+  put(B, 0, 8);           // Error scratch.
 }
 
 // One team of two threads, 64-byte objects, three slots, 16 argument bytes.
@@ -50,41 +62,49 @@ static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  put(B, 16, 8);                    // ArgumentBytes.
-  for (uint32_t V : {6, 1, 2, 3})   // Version, teams, threads, slots.
+  for (uint32_t V : {7, 1, 2, 3})   // Version, teams, threads, slots.
     put(B, V, 4);
-  // Thread 0: two objects, so one relation.
-  put(B, 2, 4);
+  // Thread 0: two objects, so one relation: {owner 0, slot 0} -> {target 1,
+  // offset 0}. The table's other entry is unused.
+  putSliceHeader(B, 2);
+  for (uint32_t V : {0, 0, 1, 0, 0, 0, 0, 0})
+    put(B, V, 4);
   // Object 0: the pointer slot at 0 is excluded, and 8..14 is input.
   putObject(B, {{8, Bytes("\x09\0\0\0\x09\0", 6)}});
   // Object 1: the input at 0 was later overwritten, and 16..24 is a double. The
   // write-before-read bytes at 8 are not input.
   putObject(
       B, {{0, Bytes("\x09\0\0\0", 4)}, {16, Bytes("\0\0\0\0\0\0\x22\x40", 8)}});
-  // Relation: {owner 0, slot 0} -> {target 1, offset 0}.
-  for (uint32_t V : {0, 0, 1, 0})
-    put(B, V, 4);
+  putObject(B, {}); // Never allocated.
   // Thread 1: one object, so no relations, and one input byte.
-  put(B, 1, 4);
+  putSliceHeader(B, 1);
+  B += Bytes(32, '\0');
   putObject(B, {{0, Bytes("\x2a", 1)}});
+  putObject(B, {});
+  putObject(B, {});
   return B;
 }
 
 // Offsets of fields in expectedRecord().
 enum : size_t {
   ObjectBytesAt = 8,
-  ArgumentBytesAt = 16,
-  VersionAt = 24,
-  NumTeamsAt = 28,
-  ObjectCountAt = 40,
-  Object0At = 44,
-  Object0MaskAt = Object0At + ObjectSize,
-  OwnerAt = Object0At + 4 * ObjectSize,
+  VersionAt = 16,
+  NumTeamsAt = 20,
+  Slice0At = 32,
+  ErrorAt = Slice0At + 4,
+  ObjectCountAt = Slice0At + 8,
+  ResultSizeAt = Slice0At + 12,
+  ArgumentBytesAt = Slice0At + 16,
+  ResultBitsAt = Slice0At + 24,
+  OwnerAt = Slice0At + 40,
   SlotAt = OwnerAt + 4,
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
-  Thread1ObjectCountAt = OwnerAt + 16,
-  RecordSize = Thread1ObjectCountAt + 4 + 2 * ObjectSize,
+  Object0At = OwnerAt + 2 * 16,
+  Object0MaskAt = Object0At + ObjectSize,
+  Slice1At = Object0At + 3 * 3 * ObjectSize,
+  Thread1ObjectCountAt = Slice1At + 8,
+  RecordSize = Slice1At + 72 + 3 * 3 * ObjectSize,
 };
 
 static std::string Path;
@@ -309,7 +329,7 @@ static void checkMalformed(const Bytes &Good) {
 
   rejects(with32(Good, 0, 0x12345678), Invalid);
   rejects(with32(Good, VersionAt, 4), Invalid);
-  rejects(with32(Good, VersionAt, 5), Invalid);
+  rejects(with32(Good, VersionAt, 6), Invalid);
   rejects(Good + "x", Invalid);
 
   // Geometry and argument size.
@@ -320,7 +340,15 @@ static void checkMalformed(const Bytes &Good) {
   // Object and relation counts.
   rejects(with32(Good, ObjectCountAt, 0), Invalid);
   rejects(with32(Good, ObjectCountAt, 4), Invalid);
-  rejects(with32(Good, Thread1ObjectCountAt, 2), Invalid);
+  rejects(with32(Good, Thread1ObjectCountAt, 4), Invalid);
+
+  // No thread has run in a recorded slice, so a file cannot claim that one did.
+  rejects(with32(Good, Slice0At, 1), Invalid);
+  rejects(with32(Good, Slice1At, 1), Invalid);
+  rejects(with32(Good, ErrorAt, 2), Invalid);
+  rejects(with32(Good, Slice1At + 4, 2), Invalid);
+  rejects(with32(Good, ResultSizeAt, 4), Invalid);
+  rejects(with32(Good, ResultBitsAt, 7), Invalid);
 
   // Masks: a state records never hold, an unknown one, and input past object 0's
   // arguments.
@@ -353,7 +381,7 @@ static void checkMalformed(const Bytes &Good) {
 
   // A header claiming an enormous object, with nothing after it, is an error
   // before the factory it describes is allocated.
-  Bytes Huge = Good.substr(0, 40);
+  Bytes Huge = Good.substr(0, Slice0At);
   uint64_t HugeObject = 0xfffffff8;
   std::memcpy(&Huge[ObjectBytesAt], &HugeObject, 8);
   rejects(Huge, Invalid);
@@ -393,7 +421,6 @@ static void checkRejectedWrites() {
   rejectedWrite([&](Factory &F) { Slice1(F)->Magic = 0; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ObjectCount = 0; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ObjectCount = 4; });
-  rejectedWrite([&](Factory &F) { Slice1(F)->ArgumentBytes = 8; });
   rejectedWrite([&](Factory &F) {
     Slice1(F)->ArgumentBytes = 72;
     sliceHeader(F, 0)->ArgumentBytes = 72;
