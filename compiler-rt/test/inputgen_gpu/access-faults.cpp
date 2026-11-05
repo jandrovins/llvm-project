@@ -84,7 +84,7 @@ int main() {
   Slice S{makeFactory()};
   S.Layout = reinterpret_cast<const InputGenGPUFactoryHeader *>(S.F.data());
   S.Header = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      S.F.data() + inputgenGPUSliceOffset(S.Layout, 0));
+      S.F.data() + inputgenGPUSliceOffset(S.Layout->ObjectsPerThread, S.Layout->ObjectBytes, 0));
   prepare(S);
   char *Base = reinterpret_cast<char *>(S.Header);
 
@@ -98,7 +98,7 @@ int main() {
   faults(S, Base, 4, 4);
   faults(S, Base + 8, 8, 8);
   faults(S, Base + sizeof(InputGenGPUFactorySliceHeader), 4, 4);
-  faults(S, Base + inputgenGPUObjectOffset(S.Layout, 0) - 8, 8, 8);
+  faults(S, Base + inputgenGPUObjectOffset(S.Layout->ObjectsPerThread, S.Layout->ObjectBytes, 0) - 8, 8, 8);
 
   // Object 0 past the argument capacity, and straddling it.
   faults(S, S.Arguments + ArgumentBytes, 4, 4);
@@ -124,7 +124,7 @@ int main() {
 
   // Outside this slice, and another address space, even with a slice address.
   passesThrough(S, Base - 8);
-  passesThrough(S, Base + inputgenGPUSliceBytes(S.Layout));
+  passesThrough(S, Base + inputgenGPUSliceBytes(S.Layout->ObjectsPerThread, S.Layout->ObjectBytes));
   passesThrough(S, S.Arguments, /*AddressSpace=*/1);
 
   // A pointer load of the wrong size is error 5. A 32-bit address space does

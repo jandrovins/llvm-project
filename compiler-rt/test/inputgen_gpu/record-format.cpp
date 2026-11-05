@@ -124,8 +124,10 @@ static const InputGenGPUFactoryHeader *headerOf(const Factory &F) {
 }
 
 static InputGenGPUFactorySliceHeader *sliceHeader(Factory &F, uint32_t Thread) {
+  const InputGenGPUFactoryHeader *Layout = headerOf(F);
   return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(headerOf(F), Thread));
+      F.data() + inputgenGPUSliceOffset(Layout->ObjectsPerThread,
+                                        Layout->ObjectBytes, Thread));
 }
 
 static Factory generate() {
@@ -154,7 +156,7 @@ static Factory generate() {
   Slice->ObjectCount = 1;
   Slice->ArgumentBytes = 16;
   char *Data =
-      reinterpret_cast<char *>(Slice) + inputgenGPUObjectOffset(Layout, 0);
+      reinterpret_cast<char *>(Slice) + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
   Data[2 * Layout->ObjectBytes] = 0x2a;
   Data[Layout->ObjectBytes] = INPUTGEN_GPU_BYTE_INPUT;
   return F;
@@ -196,7 +198,7 @@ static void checkReplayFactory() {
   assert(Relation->OwnerObject == 0 && Relation->SlotOffset == 0);
   assert(Relation->TargetObject == 1 && Relation->TargetOffset == 0);
 
-  const char *Object0 = Base + inputgenGPUObjectOffset(Layout, 0);
+  const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
   const char *Mask0 = Object0 + Layout->ObjectBytes;
   for (int I = 0; I < 16; ++I) {
     bool IsInput = I >= 8 && I < 14;
@@ -204,7 +206,7 @@ static void checkReplayFactory() {
   }
   assert(Object0[8] == 9 && Object0[12] == 9);
   // The overwritten input keeps the value it had when it was read.
-  const char *Object1 = Base + inputgenGPUObjectOffset(Layout, 1);
+  const char *Object1 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 1);
   assert(Object1[0] == 9 &&
          Object1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
   assert(Object1[Layout->ObjectBytes + 8] == 0);
@@ -212,7 +214,7 @@ static void checkReplayFactory() {
   InputGenGPUFactorySliceHeader *S1 = sliceHeader(F, 1);
   assert(S1->ObjectCount == 1);
   const char *Data1 =
-      reinterpret_cast<const char *>(S1) + inputgenGPUObjectOffset(Layout, 0);
+      reinterpret_cast<const char *>(S1) + inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
   assert(Data1[0] == 0x2a &&
          Data1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
 }

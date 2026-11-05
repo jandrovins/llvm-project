@@ -88,30 +88,47 @@ typedef struct InputGenGPUFactorySliceHeader {
 //   slice header | relation table | object 0 | object 1 | ...
 //
 // and each object slot is three equal-sized regions: data | mask | input, where
-// input holds the value each input byte had when it was first read.  The
-// headers contain a uint64_t and ObjectBytes is a multiple of eight, so every
-// region is 8-byte aligned.  The relation table starts right after the slice
-// header.  The host validates a geometry before using these.
-static inline uint64_t
-inputgenGPUObjectOffset(const InputGenGPUFactoryHeader *Factory,
-                        uint32_t ObjectIndex) {
+// input holds the value each input byte had when it was first read.  So the mask
+// of the data byte at P is at P + ObjectBytes, and its input at
+// P + 2 * ObjectBytes.  The headers contain a uint64_t and ObjectBytes is a
+// multiple of eight, so every region is 8-byte aligned.  The layout depends only
+// on ObjectsPerThread and ObjectBytes, which the host validates before using these.
+static inline uint64_t inputgenGPUObjectOffset(uint32_t ObjectsPerThread,
+                                               uint64_t ObjectBytes,
+                                               uint32_t ObjectIndex) {
   return sizeof(InputGenGPUFactorySliceHeader) +
-         (uint64_t)(Factory->ObjectsPerThread - 1) *
+         (uint64_t)(ObjectsPerThread - 1) *
              sizeof(InputGenGPUFactoryPointerRelation) +
-         (uint64_t)ObjectIndex * 3 * Factory->ObjectBytes;
+         (uint64_t)ObjectIndex * 3 * ObjectBytes;
 }
 
 // Bytes of one slice: it ends where an object after its last slot would start.
-static inline uint64_t
-inputgenGPUSliceBytes(const InputGenGPUFactoryHeader *Factory) {
-  return inputgenGPUObjectOffset(Factory, Factory->ObjectsPerThread);
+static inline uint64_t inputgenGPUSliceBytes(uint32_t ObjectsPerThread,
+                                             uint64_t ObjectBytes) {
+  return inputgenGPUObjectOffset(ObjectsPerThread, ObjectBytes,
+                                 ObjectsPerThread);
 }
 
-static inline uint64_t
-inputgenGPUSliceOffset(const InputGenGPUFactoryHeader *Factory,
-                       uint32_t ThreadIndex) {
+static inline uint64_t inputgenGPUSliceOffset(uint32_t ObjectsPerThread,
+                                              uint64_t ObjectBytes,
+                                              uint32_t ThreadIndex) {
   return sizeof(InputGenGPUFactoryHeader) +
-         (uint64_t)ThreadIndex * inputgenGPUSliceBytes(Factory);
+         (uint64_t)ThreadIndex *
+             inputgenGPUSliceBytes(ObjectsPerThread, ObjectBytes);
+}
+
+// The relation table comes right after the slice header. Each object after the
+// first has one relation.
+static inline InputGenGPUFactoryPointerRelation *
+inputgenGPURelations(const InputGenGPUFactorySliceHeader *Slice) {
+  return (InputGenGPUFactoryPointerRelation *)(Slice + 1);
+}
+
+// Bytes of an object's data that are usable: object 0 holds just the arguments.
+static inline uint64_t
+inputgenGPUObjectCapacity(const InputGenGPUFactorySliceHeader *Slice,
+                          uint64_t ObjectBytes, uint32_t ObjectIndex) {
+  return ObjectIndex == 0 ? Slice->ArgumentBytes : ObjectBytes;
 }
 
 // Begins the on-disk input record and fixes replay-compatible geometry. Every

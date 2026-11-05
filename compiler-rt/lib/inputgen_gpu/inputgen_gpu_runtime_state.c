@@ -29,7 +29,9 @@ static InputGenGPUFactorySliceHeader *sliceAt(InputGenGPUFactoryHeader *Factory,
                                               uint64_t ThreadIndex) {
   return (InputGenGPUFactorySliceHeader *)((char *)Factory +
                                            inputgenGPUSliceOffset(
-                                               Factory, (uint32_t)ThreadIndex));
+                                               Factory->ObjectsPerThread,
+                                               Factory->ObjectBytes,
+                                               (uint32_t)ThreadIndex));
 }
 
 // A callback only runs after __ig_prepare_thread succeeded for this thread, so
@@ -57,7 +59,9 @@ static void *fail(InputGenGPUFactorySliceHeader *Slice, uint32_t Error) {
 static char *getObject(const InputGenGPUFactoryHeader *Factory,
                        InputGenGPUFactorySliceHeader *Slice,
                        uint32_t ObjectIndex) {
-  return (char *)Slice + inputgenGPUObjectOffset(Factory, ObjectIndex);
+  return (char *)Slice + inputgenGPUObjectOffset(Factory->ObjectsPerThread,
+                                                 Factory->ObjectBytes,
+                                                 ObjectIndex);
 }
 
 void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
@@ -73,7 +77,9 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
 
   if (Factory->Mode == INPUTGEN_MODE_GENERATE) {
     // Initialize tables and object zero; pointer loads allocate later objects.
-    __builtin_memset(Slice, 0, inputgenGPUSliceBytes(Factory));
+    __builtin_memset(Slice, 0,
+                     inputgenGPUSliceBytes(Factory->ObjectsPerThread,
+                                           Factory->ObjectBytes));
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
   }
@@ -117,7 +123,9 @@ static int inSlice(const InputGenGPUFactoryHeader *Factory,
                    const InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                    int32_t PointerAS) {
   return PointerAS == 0 &&
-         (uintptr_t)Pointer - (uintptr_t)Slice < inputgenGPUSliceBytes(Factory);
+         (uintptr_t)Pointer - (uintptr_t)Slice <
+             inputgenGPUSliceBytes(Factory->ObjectsPerThread,
+                                   Factory->ObjectBytes);
 }
 
 // A checked access to a live object's data: the object and offset, and where
@@ -138,7 +146,8 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
                       InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                       int64_t Size, int64_t Alignment, ObjectAccess *Access) {
   uint64_t Address = (uintptr_t)Pointer - (uintptr_t)Slice;
-  uint64_t Storage = inputgenGPUObjectOffset(Factory, 0);
+  uint64_t Storage = inputgenGPUObjectOffset(Factory->ObjectsPerThread,
+                                             Factory->ObjectBytes, 0);
   if (Address < Storage)
     return 0;
   uint64_t SlotBytes = 3 * Factory->ObjectBytes;
@@ -146,7 +155,8 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
   if (Index >= Slice->ObjectCount)
     return 0;
   uint64_t Offset = (Address - Storage) % SlotBytes;
-  uint64_t Capacity = Index == 0 ? Slice->ArgumentBytes : Factory->ObjectBytes;
+  uint64_t Capacity =
+      inputgenGPUObjectCapacity(Slice, Factory->ObjectBytes, (uint32_t)Index);
   if (Offset > Capacity || (uint64_t)Size > Capacity - Offset ||
       ((uintptr_t)Pointer & ((uintptr_t)Alignment - 1)) != 0)
     return 0;
@@ -164,8 +174,7 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
 static InputGenGPUFactoryPointerRelation *
 relationFor(const InputGenGPUFactoryHeader *Factory,
             InputGenGPUFactorySliceHeader *Slice, const ObjectAccess *Access) {
-  InputGenGPUFactoryPointerRelation *Relations =
-      (InputGenGPUFactoryPointerRelation *)(Slice + 1);
+  InputGenGPUFactoryPointerRelation *Relations = inputgenGPURelations(Slice);
   for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
     if (Relations[I].OwnerObject == Access->Object &&
         Relations[I].SlotOffset == Access->Offset)
