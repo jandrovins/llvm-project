@@ -1,5 +1,5 @@
-// Every address inside a slice that is not live object data is error 3 and gets
-// aligned scratch, and addresses outside the slice pass through untouched.
+// Every address inside a slice that is not live object data is error 3, and
+// addresses outside the slice pass through untouched.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c \
 // RUN:   %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.runtime.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include \
@@ -47,15 +47,14 @@ static void prepare(Slice &S) {
 
 using Callback = void *(*)(void *, int32_t, int64_t, int64_t, int32_t);
 
-// Both callbacks must fault on this address, returning the scratch slot.
+// Both callbacks must fault on this address.
 static void faults(Slice &S, char *Address, int Size, int Alignment) {
   for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
     prepare(S);
     void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
     assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
     assert(__ig_error_pending());
-    assert(Result == &S.Header->ErrorScratch);
-    assert(reinterpret_cast<uintptr_t>(Result) % 8 == 0);
+    assert(Result == Address);
   }
 }
 
@@ -130,17 +129,15 @@ int main() {
   // A pointer load of the wrong size is error 5. A 32-bit address space does
   // this: its pointers are four bytes, loaded from generic memory.
   prepare(S);
-  void *Result =
-      __ig_pre_load(S.Arguments + 8, 0, 4, 4, INPUTGEN_GPU_VALUE_POINTER);
+  __ig_pre_load(S.Arguments + 8, 0, 4, 4, INPUTGEN_GPU_VALUE_POINTER);
   assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-  assert(Result == &S.Header->ErrorScratch);
 
-  // Running out of slots is error 2 with scratch, not a null address.
+  // Running out of slots is error 2.
   prepare(S);
   __ig_pre_load(S.Arguments + 8, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(S.Header->Error == 0 && S.Header->ObjectCount == 3);
-  Result = __ig_pre_load(S.Arguments + 16, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  __ig_pre_load(S.Arguments + 16, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
-  assert(Result == &S.Header->ErrorScratch && S.Header->ObjectCount == 3);
+  assert(S.Header->ObjectCount == 3);
   return 0;
 }

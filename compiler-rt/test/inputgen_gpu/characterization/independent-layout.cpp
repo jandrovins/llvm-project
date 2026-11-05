@@ -13,11 +13,11 @@
 using namespace inputgen_gpu;
 
 int main(int, char **Argv) {
-  // Header: 32 bytes. Slice header: 40 bytes. Relation: 16 bytes.
+  // Header: 32 bytes. Slice header: 32 bytes. Relation: 16 bytes.
   // Each slot has three ObjectBytes regions, including unused slots.
   for (uint64_t ObjectBytes : {8, 24, 128}) {
     for (uint32_t Slots : {1, 2, 5}) {
-      uint64_t SliceBytes = 40 + 16 * (Slots - 1) + 3 * ObjectBytes * Slots;
+      uint64_t SliceBytes = 32 + 16 * (Slots - 1) + 3 * ObjectBytes * Slots;
       auto Multi = createGenerationFactory({3, 2, ObjectBytes, Slots});
       assert(Multi && Multi.value().size() == 32 + 6 * SliceBytes);
 
@@ -26,7 +26,7 @@ int main(int, char **Argv) {
       Factory F = std::move(G).value();
       assert(F.size() == 32 + SliceBytes);
       char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-      assert(A == reinterpret_cast<char *>(F.data()) + 32 + 40 +
+      assert(A == reinterpret_cast<char *>(F.data()) + 32 + 32 +
                       16 * (Slots - 1));
       char *Slot = A;
       for (uint32_t I = 1; I < Slots; ++I) {

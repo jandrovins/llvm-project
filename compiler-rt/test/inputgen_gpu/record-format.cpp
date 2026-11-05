@@ -54,7 +54,6 @@ static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
   put(B, 0, 4);           // Result size.
   put(B, 16, 8);          // Argument bytes.
   put(B, 0, 8);           // Result bits.
-  put(B, 0, 8);           // Error scratch.
 }
 
 // One team of two threads, 64-byte objects, three slots, 16 argument bytes.
@@ -96,7 +95,7 @@ enum : size_t {
   ResultSizeAt = Slice0At + 12,
   ArgumentBytesAt = Slice0At + 16,
   ResultBitsAt = Slice0At + 24,
-  OwnerAt = Slice0At + 40,
+  OwnerAt = Slice0At + 32,
   SlotAt = OwnerAt + 4,
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
@@ -104,7 +103,7 @@ enum : size_t {
   Object0MaskAt = Object0At + ObjectSize,
   Slice1At = Object0At + 3 * 3 * ObjectSize,
   Thread1ObjectCountAt = Slice1At + 8,
-  RecordSize = Slice1At + 72 + 3 * 3 * ObjectSize,
+  RecordSize = Slice1At + 64 + 3 * 3 * ObjectSize,
 };
 
 static std::string Path;

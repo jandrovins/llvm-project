@@ -77,9 +77,6 @@ typedef struct InputGenGPUFactorySliceHeader {
   uint32_t ResultSize;
   uint64_t ArgumentBytes;
   uint64_t ResultBits;
-  // Aligned fallback storage returned after a callback error so the rewritten
-  // immediate access can complete and the launcher can report the error.
-  uint64_t ErrorScratch;
 } InputGenGPUFactorySliceHeader;
 
 // The single definition of the factory's byte layout.  A factory is its header,
