@@ -59,8 +59,7 @@ uint64_t allSlicesBytes(const FactoryConfig &Config) {
 }
 
 Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
-  InputGenGPUFactoryHeader Header = {INPUTGEN_GPU_FACTORY_SLICE_MAGIC,
-                                     INPUTGEN_GPU_FACTORY_VERSION,
+  InputGenGPUFactoryHeader Header = {                                     INPUTGEN_GPU_FACTORY_VERSION,
                                      Mode,
                                      Config.NumThreads,
                                      numGPUThreads(Config),
@@ -123,7 +122,7 @@ bool hasValidRelations(const FactoryConfig &Config,
 // has run in it yet, and its live masks mark only input the object can hold.
 bool isValidRecordedSlice(const FactoryConfig &Config,
                           const InputGenGPUFactorySliceHeader &Slice) {
-  if (Slice.Magic || Slice.Error || Slice.ResultSize || Slice.ResultBits ||
+  if (Slice.Prepared || Slice.Error || Slice.ResultSize || Slice.ResultBits ||
       !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
     return false;
   for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
@@ -188,12 +187,11 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   const FactoryConfig &Config = Value.Config;
 
-  // Only a thread that reached __ig_prepare_thread writes the magic. The other
-  // fields are in memory user code shares. A reported error wins.
+  // These fields are in memory user code shares. A reported error wins.
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
     auto &Slice = sliceAt(Value, ThreadIndex);
-    if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
+    if (!Slice.Prepared)
       return invalidSlice(ThreadIndex);
     if (Slice.Error)
       return Error("device GPU thread " + std::to_string(ThreadIndex) +
@@ -262,7 +260,7 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
     auto &Slice = sliceAt(Value, ThreadIndex);
-    if (Slice.Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC)
+    if (!Slice.Prepared)
       return invalidSlice(ThreadIndex);
     Results.push_back({Slice.Error, Slice.ResultSize, Slice.ResultBits});
   }

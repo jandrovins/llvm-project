@@ -66,8 +66,7 @@ static char *getObject(const InputGenGPUFactoryHeader *Factory,
 
 void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
-  if (!Factory || Factory->Magic != INPUTGEN_GPU_FACTORY_SLICE_MAGIC ||
-      Factory->Version != INPUTGEN_GPU_FACTORY_VERSION)
+  if (Factory->Version != INPUTGEN_GPU_FACTORY_VERSION)
     return 0;
   uint64_t ThreadIndex = threadIndex(Factory);
   if (ThreadIndex >= Factory->NumGPUThreads)
@@ -83,9 +82,7 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
   }
-  // Mark the slice as reached in both modes, so that the host rejects a slice
-  // no thread prepared instead of reading its empty result as success.
-  Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
+  Slice->Prepared = 1;
   // The arguments must fit an object. On replay the host rebuilt the slice from
   // a validated record, so what is left to check is that this image is the
   // function that was recorded.

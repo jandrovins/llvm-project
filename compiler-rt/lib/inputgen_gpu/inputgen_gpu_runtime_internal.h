@@ -20,7 +20,6 @@
 #include <stdint.h>
 
 #define INPUTGEN_GPU_FACTORY_VERSION 7u
-#define INPUTGEN_GPU_FACTORY_SLICE_MAGIC 0x4947534Cu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -41,7 +40,6 @@ enum {
 
 // Describes the launch-wide factory allocation passed as the opaque context.
 typedef struct InputGenGPUFactoryHeader {
-  uint32_t Magic;
   uint32_t Version;
   uint32_t Mode;
   uint32_t ThreadsPerTeam;
@@ -70,7 +68,9 @@ enum {
 
 // Records one GPU thread's fixed slice, allocator state, and return value.
 typedef struct InputGenGPUFactorySliceHeader {
-  uint32_t Magic;
+  // Set by the thread that prepared this slice. The host rejects a slice no
+  // thread reached rather than reading its empty result as success.
+  uint32_t Prepared;
   uint32_t Error;
   // Includes object zero. Each later object has one relation.
   uint32_t ObjectCount;

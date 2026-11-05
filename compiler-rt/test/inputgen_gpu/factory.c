@@ -12,7 +12,6 @@
 int main(void) {
   _Alignas(8) unsigned char Factory[4096] = {};
   InputGenGPUFactoryHeader *Header = (InputGenGPUFactoryHeader *)Factory;
-  Header->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
   Header->Version = INPUTGEN_GPU_FACTORY_VERSION;
   Header->Mode = INPUTGEN_MODE_GENERATE;
   Header->ThreadsPerTeam = 1;

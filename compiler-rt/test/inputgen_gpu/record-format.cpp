@@ -48,7 +48,7 @@ static void putObject(Bytes &B,
 
 // Append a slice header: only the object count and the argument size are set.
 static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
-  put(B, 0, 4);           // Marks a thread that prepared the slice.
+  put(B, 0, 4);           // Prepared.
   put(B, 0, 4);           // Error.
   put(B, ObjectCount, 4);
   put(B, 0, 4);           // Result size.
@@ -152,7 +152,7 @@ static Factory generate() {
   // Thread 1 is filled in as the device would have left it.
   const InputGenGPUFactoryHeader *Layout = headerOf(F);
   InputGenGPUFactorySliceHeader *Slice = sliceHeader(F, 1);
-  Slice->Magic = INPUTGEN_GPU_FACTORY_SLICE_MAGIC;
+  Slice->Prepared = 1;
   Slice->ObjectCount = 1;
   Slice->ArgumentBytes = 16;
   char *Data =
@@ -420,7 +420,7 @@ static void checkRejectedWrites() {
       Reported2);
 
   // Fields written by the device.
-  rejectedWrite([&](Factory &F) { Slice1(F)->Magic = 0; });
+  rejectedWrite([&](Factory &F) { Slice1(F)->Prepared = 0; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ObjectCount = 0; });
   rejectedWrite([&](Factory &F) { Slice1(F)->ObjectCount = 4; });
   rejectedWrite([&](Factory &F) {
