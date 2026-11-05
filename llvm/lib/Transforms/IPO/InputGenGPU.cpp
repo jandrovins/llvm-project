@@ -55,27 +55,30 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
   return Size == 1 || Size == 2 || Size == 4 || Size == 8;
 }
 
-// Pass the value kind rather than llvm::Type::TypeID, which is an LLVM
-// implementation detail. These literals must equal INPUTGEN_GPU_VALUE_* in
-// compiler-rt's lib/inputgen_gpu/inputgen_gpu_runtime_internal.h. LLVM cannot
-// include it, so nothing enforces that; a divergence shows up as a device
+// The value kind argument of a callback, rather than llvm::Type::TypeID, which
+// is an LLVM implementation detail. These literals must equal
+// INPUTGEN_GPU_VALUE_* in compiler-rt's
+// lib/inputgen_gpu/inputgen_gpu_runtime_internal.h. LLVM cannot include it, so
+// nothing enforces that; a divergence shows up as a device
 // INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end tests.
-void setInputGenGPUValueKindGetter(InstrumentationOpportunity &IO) {
-  for (IRTArg &Arg : IO.IRTArgs) {
-    if (Arg.Name != "value_type_id")
-      continue;
-    Arg.GetterCB = [](Value &V, Type &Ty, InstrumentationConfig &,
-                      InstrumentorIRBuilderTy &) {
-      Type *ValueTy = getLoadStoreType(&V);
-      uint32_t Kind = ValueTy->isIntegerTy()  ? 1
-                      : ValueTy->isFloatTy()  ? 2
-                      : ValueTy->isDoubleTy() ? 3
-                                              : 4;
-      return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
-    };
-    return;
-  }
-  llvm_unreachable("InputGen GPU callback is missing value_type_id");
+Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
+                    InstrumentorIRBuilderTy &) {
+  Type *ValueTy = getLoadStoreType(&V);
+  uint32_t Kind = ValueTy->isIntegerTy()  ? 1
+                  : ValueTy->isFloatTy()  ? 2
+                  : ValueTy->isDoubleTy() ? 3
+                                          : 4;
+  return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
+}
+
+// Whether a load or store gets a callback. The callbacks then decide whether
+// its pointer belongs to an InputGen object.
+bool isInstrumentedAccess(Instruction &I, const FunctionSet &Instrumented) {
+  Type *ValueTy = getLoadStoreType(&I);
+  bool IsPointerLoad = isa<LoadInst>(I) && ValueTy->isPointerTy();
+  return (IsPointerLoad || isSupportedScalarType(ValueTy, I.getDataLayout())) &&
+         getLoadStoreAddressSpace(&I) == 0 && !I.isAtomic() &&
+         !I.isVolatile() && Instrumented.contains(I.getFunction());
 }
 
 // Instrument the selected function and every direct, defined callee it can
@@ -209,6 +212,7 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                 "InputGen GPU objects do not support the return type of '" +
                     EntryFunctionName + "'");
 
+  // Everything above can reject the program, and so leaves the module alone.
   // The launcher passes the factory, the kernel's only argument.
   Function *EntryPoint = Function::Create(
       FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy}, false),
@@ -275,16 +279,6 @@ public:
       : Instrumented(Instrumented) {}
 
 private:
-  // The callbacks decide whether a pointer belongs to an InputGen object.
-  bool shouldInstrumentMemory(Instruction &I) const {
-    Type *ValueTy = getLoadStoreType(&I);
-    bool IsPointerLoad = isa<LoadInst>(I) && ValueTy->isPointerTy();
-    return (IsPointerLoad ||
-            isSupportedScalarType(ValueTy, I.getDataLayout())) &&
-           getLoadStoreAddressSpace(&I) == 0 && !I.isAtomic() &&
-           !I.isVolatile() && Instrumented.contains(I.getFunction());
-  }
-
   void populate(InstrumentorIRBuilderTy &IIRB) override {
     RuntimePrefix->setString("__ig_");
     HostEnabled->setBool(false);
@@ -292,49 +286,56 @@ private:
     RuntimeBitcodes->setStringList(StringRef(InputGenGPURuntimeBitcode));
     InlineRuntimeEagerly->setBool(false);
 
-    addMemoryCallback<LoadIO>(IIRB, LoadIO::PassValueSize);
-    addMemoryCallback<StoreIO>(IIRB, StoreIO::PassStoredValueSize);
+    addMemoryCallback<LoadIO>(IIRB);
+    addMemoryCallback<StoreIO>(IIRB);
   }
 
-  template <typename IO>
-  void addMemoryCallback(InstrumentorIRBuilderTy &IIRB,
-                         typename IO::ConfigKind PassSize) {
-    typename IO::ConfigTy Config(/*Enable=*/false);
-    for (auto Kind : {IO::PassPointer, IO::ReplacePointer, IO::PassPointerAS,
-                      PassSize, IO::PassAlignment, IO::PassValueTypeId})
-      Config.set(Kind);
+  // The arguments are __ig_pre_load's and __ig_pre_store's parameters, in
+  // order.
+  template <typename IO> void addMemoryCallback(InstrumentorIRBuilderTy &IIRB) {
     auto *Callback = InstrumentationConfig::allocate<IO>(
         InstrumentationLocation::INSTRUCTION_PRE);
     Callback->CB = [this](Value &V) {
-      return shouldInstrumentMemory(cast<Instruction>(V));
+      return isInstrumentedAccess(cast<Instruction>(V), Instrumented);
     };
-    Callback->init(*this, IIRB, &Config);
-    setInputGenGPUValueKindGetter(*Callback);
+    Callback->IRTArgs = {
+        IRTArg(IIRB.PtrTy, "pointer", "The accessed pointer.",
+               IRTArg::REPLACABLE, IO::getPointer, IO::setPointer),
+        IRTArg(IIRB.Int32Ty, "pointer_as", "The pointer's address space.",
+               IRTArg::NONE, IO::getPointerAS),
+        IRTArg(IIRB.Int64Ty, "value_size", "The size of the accessed value.",
+               IRTArg::NONE, IO::getValueSize),
+        IRTArg(IIRB.Int64Ty, "alignment", "The known access alignment.",
+               IRTArg::NONE, IO::getAlignment),
+        IRTArg(IIRB.Int32Ty, "value_kind", "The kind of the accessed value.",
+               IRTArg::NONE, getValueKind)};
+    addChoice(*Callback, IIRB.Ctx);
   }
 
   FunctionSet &Instrumented;
 };
 
-// Stop an instrumented function before it executes a memory operation whose
-// callback reported an error. Checks after direct calls propagate a helper's
-// error back through the selected call closure until the wrapper returns.
+// An error can be pending before an instrumented access, whose callback may
+// have reported it, and after a direct call to an instrumented function. Stop
+// there, so that the access does not run and a helper's error reaches the
+// kernel.
 void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
   FunctionCallee ErrorPending = M.getOrInsertFunction(
       "__ig_error_pending", Type::getInt32Ty(M.getContext()));
 
   for (Function *Fn : Instrumented) {
-    SmallVector<CallInst *> GuardedCalls;
+    SmallVector<Instruction *> Guarded;
     for (Instruction &I : instructions(Fn)) {
-      auto *Call = dyn_cast<CallInst>(&I);
-      if (!Call)
-        continue;
-      Function *Callee = Call->getCalledFunction();
-      if (Callee && (Callee->getName() == "__ig_pre_load" ||
-                     Callee->getName() == "__ig_pre_store" ||
-                     Instrumented.contains(Callee)))
-        GuardedCalls.push_back(Call);
+      if (isa<LoadInst, StoreInst>(I)) {
+        if (isInstrumentedAccess(I, Instrumented))
+          Guarded.push_back(&I);
+      } else if (auto *Call = dyn_cast<CallInst>(&I)) {
+        Function *Callee = Call->getCalledFunction();
+        if (Callee && Instrumented.contains(Callee))
+          Guarded.push_back(Call->getNextNode());
+      }
     }
-    if (GuardedCalls.empty())
+    if (Guarded.empty())
       continue;
 
     BasicBlock *ErrorBB =
@@ -345,12 +346,11 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
     else
       ErrorBuilder.CreateRet(Constant::getNullValue(Fn->getReturnType()));
 
-    for (CallInst *Call : reverse(GuardedCalls)) {
-      BasicBlock *CallBB = Call->getParent();
-      BasicBlock *ContinueBB =
-          CallBB->splitBasicBlock(Call->getNextNode(), "inputgen.no-error");
-      CallBB->getTerminator()->eraseFromParent();
-      IRBuilder<> GuardBuilder(CallBB);
+    for (Instruction *I : reverse(Guarded)) {
+      BasicBlock *BB = I->getParent();
+      BasicBlock *ContinueBB = BB->splitBasicBlock(I, "inputgen.no-error");
+      BB->getTerminator()->eraseFromParent();
+      IRBuilder<> GuardBuilder(BB);
       Value *HasError = GuardBuilder.CreateICmpNE(
           GuardBuilder.CreateCall(ErrorPending), GuardBuilder.getInt32(0));
       GuardBuilder.CreateCondBr(HasError, ErrorBB, ContinueBB);
