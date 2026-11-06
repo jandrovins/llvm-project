@@ -1,7 +1,7 @@
 // A sparse matrix-vector product, the dominant kernel of conjugate gradient
 // benchmarks such as HPCG, with a matrix that holds one column array and one
 // value array per row: a struct of pointers with row arrays reached through
-// double pointers, so one generated object per pointer slot. Written from
+// double pointers, so one generated object per pointer field. Written from
 // scratch for this test.
 //
 // RUN: %inputgen-gpu-build multiply -O0 %s %t

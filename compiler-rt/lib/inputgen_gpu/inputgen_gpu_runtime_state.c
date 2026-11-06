@@ -56,7 +56,7 @@ static void *fail(InputGenGPUFactorySliceHeader *Slice, uint32_t Error,
   return Result;
 }
 
-// Resolve a logical object index to its deterministic fixed slot.
+// Resolve a logical object index to its fixed object slot.
 static char *getObject(const InputGenGPUFactoryHeader *Factory,
                        InputGenGPUFactorySliceHeader *Slice,
                        uint32_t ObjectIndex) {
@@ -133,10 +133,10 @@ typedef struct ObjectAccess {
   char *Input;
 } ObjectAccess;
 
-// Check an access and describe it. Slots are fixed, so the address gives the
-// object and the offset within it. Fails for anything else in the slice: the
-// header, the relation table, an unallocated slot, an object's mask or input
-// region, or a misaligned or overlong access.
+// Check an access and describe it. Object slots are fixed, so the address gives
+// the object and the offset within it. Fails for anything else in the slice:
+// the header, the relation table, an unallocated object slot, an object's mask
+// or input region, or a misaligned or overlong access.
 static int findObject(const InputGenGPUFactoryHeader *Factory,
                       InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                       int64_t Size, int64_t Alignment, ObjectAccess *Access) {
@@ -163,16 +163,16 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
   return 1;
 }
 
-// The relation of the pointer slot being accessed. Generation creates it on the
-// first load, reserving the next object; replay requires it. Returns null after
-// recording an error.
+// The relation of the pointer field being accessed. Generation creates it on
+// the first load, reserving the next object; replay requires it. Returns null
+// after recording an error.
 static InputGenGPUFactoryPointerRelation *
 relationFor(const InputGenGPUFactoryHeader *Factory,
             InputGenGPUFactorySliceHeader *Slice, const ObjectAccess *Access) {
   InputGenGPUFactoryPointerRelation *Relations = inputgenGPURelations(Slice);
   for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
     if (Relations[I].OwnerObject == Access->Object &&
-        Relations[I].SlotOffset == Access->Offset)
+        Relations[I].FieldOffset == Access->Offset)
       return &Relations[I];
   if (Factory->Mode != INPUTGEN_MODE_GENERATE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, 0);
@@ -181,7 +181,7 @@ relationFor(const InputGenGPUFactoryHeader *Factory,
   InputGenGPUFactoryPointerRelation *Relation =
       &Relations[Slice->ObjectCount - 1];
   Relation->OwnerObject = Access->Object;
-  Relation->SlotOffset = Access->Offset;
+  Relation->FieldOffset = Access->Offset;
   Relation->TargetObject = Slice->ObjectCount++;
   Relation->TargetOffset = 0;
   return Relation;
@@ -206,7 +206,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, Pointer);
 
   if (ValueKind == INPUTGEN_GPU_VALUE_POINTER) {
-    // Pointer slots record object relationships, never a serialized address.
+    // Pointer fields record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
     InputGenGPUFactoryPointerRelation *Relation =

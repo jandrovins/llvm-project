@@ -184,7 +184,8 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
     return warn(IIRB.Ctx, "inputgen entry point '" + InputGenGPUEntryPointName +
                               "' already exists");
 
-  // Pointer target objects are created lazily, by the first load of their slot.
+  // Pointer target objects are created lazily, by the first load of the pointer
+  // field that refers to them.
   const DataLayout &DL = M.getDataLayout();
   SmallVector<uint64_t> ArgumentOffsets;
   uint64_t ArgumentBytes = 0;

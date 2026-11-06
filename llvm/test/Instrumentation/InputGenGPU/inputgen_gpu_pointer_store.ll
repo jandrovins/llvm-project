@@ -5,9 +5,9 @@
 target datalayout = "e-p:64:64"
 target triple = "amdgcn-amd-amdhsa"
 
-define hidden void @vvv_foo(ptr %slot, ptr %value) {
+define hidden void @vvv_foo(ptr %field, ptr %value) {
 entry:
-  store ptr %value, ptr %slot, align 8
+  store ptr %value, ptr %field, align 8
   ret void
 }
 

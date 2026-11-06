@@ -1,4 +1,4 @@
-// Verify lazy pointer-slot creation and replay reconstruction.
+// Verify lazy pointer-field objects and replay reconstruction.
 // RUN: %inputgen-gpu-cc -I%inputgen-gpu-src \
 // RUN:   %inputgen-gpu-src/inputgen_gpu_runtime_state.c %s -o %t
 // RUN: %t | FileCheck %s
@@ -20,9 +20,9 @@ int main(void) {
   Header->ObjectBytes = 64;
 
   void *Arguments = __ig_prepare_thread(Factory, 8);
-  void *PointerSlot =
+  void *PointerField =
       __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  void *Pointer = *(void **)PointerSlot;
+  void *Pointer = *(void **)PointerField;
   printf("real-pointer=%d\n", (unsigned char *)Pointer >= Factory &&
                                   (unsigned char *)Pointer < Factory + 4096);
   int *Value =
@@ -36,19 +36,19 @@ int main(void) {
 
   Header->Mode = INPUTGEN_MODE_REPLAY;
   Arguments = __ig_prepare_thread(Factory, 8);
-  PointerSlot = __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  Pointer = *(void **)PointerSlot;
+  PointerField = __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  Pointer = *(void **)PointerField;
   Value = (int *)__ig_pre_load(Pointer, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
   printf("replay=%d error=%u\n", *Value, Slice->Error);
 
   Header->Mode = INPUTGEN_MODE_GENERATE;
   Header->ObjectsPerThread = 3;
   Arguments = __ig_prepare_thread(Factory, 8);
-  PointerSlot = __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  Pointer = *(void **)PointerSlot;
-  void *NestedSlot =
+  PointerField = __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  Pointer = *(void **)PointerField;
+  void *NestedField =
       __ig_pre_load(Pointer, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  void *NestedPointer = *(void **)NestedSlot;
+  void *NestedPointer = *(void **)NestedField;
   Value =
       (int *)__ig_pre_load(NestedPointer, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
   printf("nested=%d objects=%u/%u relations=%u/%u\n", *Value,
@@ -57,10 +57,10 @@ int main(void) {
 
   Header->Mode = INPUTGEN_MODE_REPLAY;
   Arguments = __ig_prepare_thread(Factory, 8);
-  PointerSlot = __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  Pointer = *(void **)PointerSlot;
-  NestedSlot = __ig_pre_load(Pointer, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  NestedPointer = *(void **)NestedSlot;
+  PointerField = __ig_pre_load(Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  Pointer = *(void **)PointerField;
+  NestedField = __ig_pre_load(Pointer, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  NestedPointer = *(void **)NestedField;
   Value =
       (int *)__ig_pre_load(NestedPointer, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
   printf("nested-replay=%d error=%u\n", *Value, Slice->Error);

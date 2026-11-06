@@ -1,5 +1,5 @@
 // Relations identify both the owning object and the field offset. Replay must
-// follow those relations even when pointer slots are read in a different order.
+// follow those relations even when pointer fields are read in a different order.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -14,8 +14,8 @@
 
 using namespace inputgen_gpu;
 
-static char *pointer(char *Slot) {
-  return *static_cast<char **>(__ig_pre_load(Slot, 0, 8, 8, 4));
+static char *pointer(char *Field) {
+  return *static_cast<char **>(__ig_pre_load(Field, 0, 8, 8, 4));
 }
 
 static uint32_t read(char *P) {

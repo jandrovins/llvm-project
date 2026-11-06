@@ -25,8 +25,8 @@ static void select(unsigned I) {
   Thread = I % 3;
 }
 
-static char *pointer(char *Slot) {
-  return *static_cast<char **>(__ig_pre_load(Slot, 0, 8, 8, 4));
+static char *pointer(char *Field) {
+  return *static_cast<char **>(__ig_pre_load(Field, 0, 8, 8, 4));
 }
 
 static unsigned read(char *P) {
@@ -48,7 +48,7 @@ int main(int, char **Argv) {
     __ig_store_result(100 + I, 4);
   }
   // Revisit earlier threads after every slice has been written. Reading the
-  // pointer slot again must reach that thread's own object and stored value.
+  // pointer field again must reach that thread's own object and stored value.
   for (unsigned I = 0; I < 6; ++I) {
     select(I);
     assert(read(pointer(Arguments[I])) == 100 + I);

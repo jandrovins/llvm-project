@@ -49,10 +49,11 @@ typedef struct InputGenGPUFactoryHeader {
   uint64_t ObjectBytes;
 } InputGenGPUFactoryHeader;
 
-// Connects one pointer slot to a target object without recording an address.
+// Connects one pointer field, the pointer-sized bytes at FieldOffset in the
+// owner object's data, to a target object without recording an address.
 typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t OwnerObject;
-  uint32_t SlotOffset;
+  uint32_t FieldOffset;
   uint32_t TargetObject;
   uint32_t TargetOffset;
 } InputGenGPUFactoryPointerRelation;

@@ -24,8 +24,8 @@ uint32_t numGPUThreads(const FactoryConfig &Config) {
 }
 
 // Geometry comes from the command line and from records. Object data must be a
-// nonzero multiple of eight so the regions of a slot stay aligned, and must fit
-// the 32-bit offsets used by the relation table.
+// nonzero multiple of eight so the regions of an object slot stay aligned, and
+// must fit the 32-bit offsets used by the relation table.
 bool isValidGeometry(const FactoryConfig &Config) {
   if (!Config.NumTeams || !Config.NumThreads ||
       Config.NumTeams > UINT32_MAX / Config.NumThreads || !Config.ObjectBytes ||
@@ -109,8 +109,8 @@ bool hasValidRelations(const FactoryConfig &Config,
       return false;
     uint64_t OwnerCapacity = inputgenGPUObjectCapacity(
         &Slice, Config.ObjectBytes, Relation.OwnerObject);
-    if (Relation.SlotOffset > OwnerCapacity ||
-        sizeof(uint64_t) > OwnerCapacity - Relation.SlotOffset ||
+    if (Relation.FieldOffset > OwnerCapacity ||
+        sizeof(uint64_t) > OwnerCapacity - Relation.FieldOffset ||
         Relation.TargetOffset >
             inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes,
                                       Relation.TargetObject))

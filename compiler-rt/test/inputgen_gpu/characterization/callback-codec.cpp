@@ -96,7 +96,7 @@ int main(int, char **V) {
   A = (char *)__ig_prepare_thread(S.data(), 64);
   Q = *(void **)load(A+8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(*(uint32_t *)load(Q, 4) == 9 && !error(S));
-  // Out-of-range relation targets and slot offsets are rejected at the API.
+  // Out-of-range relation targets and field offsets are rejected at the API.
   Bad = Bytes; Offset = 129;
   std::memcpy(&Bad[LastRelation+12], &Offset, 4); reject(Bad);
   Bad = Bytes; Offset = 99;

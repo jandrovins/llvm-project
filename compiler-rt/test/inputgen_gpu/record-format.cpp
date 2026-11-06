@@ -63,12 +63,12 @@ static Bytes expectedRecord() {
   put(B, 64, 8);                    // ObjectBytes.
   for (uint32_t V : {7, 1, 2, 3})   // Version, teams, threads, slots.
     put(B, V, 4);
-  // Thread 0: two objects, so one relation: {owner 0, slot 0} -> {target 1,
+  // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
   // offset 0}. The table's other entry is unused.
   putSliceHeader(B, 2);
   for (uint32_t V : {0, 0, 1, 0, 0, 0, 0, 0})
     put(B, V, 4);
-  // Object 0: the pointer slot at 0 is excluded, and 8..14 is input.
+  // Object 0: the pointer field at 0 is excluded, and 8..14 is input.
   putObject(B, {{8, Bytes("\x09\0\0\0\x09\0", 6)}});
   // Object 1: the input at 0 was later overwritten, and 16..24 is a double. The
   // write-before-read bytes at 8 are not input.
@@ -96,7 +96,7 @@ enum : size_t {
   ArgumentBytesAt = Slice0At + 16,
   ResultBitsAt = Slice0At + 24,
   OwnerAt = Slice0At + 32,
-  SlotAt = OwnerAt + 4,
+  FieldAt = OwnerAt + 4,
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
   Object0At = OwnerAt + 2 * 16,
@@ -195,7 +195,7 @@ static void checkReplayFactory() {
   const char *Base = reinterpret_cast<const char *>(S0);
   auto *Relation = reinterpret_cast<const InputGenGPUFactoryPointerRelation *>(
       Base + sizeof(InputGenGPUFactorySliceHeader));
-  assert(Relation->OwnerObject == 0 && Relation->SlotOffset == 0);
+  assert(Relation->OwnerObject == 0 && Relation->FieldOffset == 0);
   assert(Relation->TargetObject == 1 && Relation->TargetOffset == 0);
 
   const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
@@ -361,14 +361,14 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, Object0MaskAt, 4), Invalid);
   rejects(with32(Good, Object0MaskAt + 16, 1), Invalid);
 
-  // Relations: owner, slot and target, on both sides of each limit.
+  // Relations: owner, field and target, on both sides of each limit.
   rejects(with32(Good, OwnerAt, 2), Invalid);
-  rejects(with32(Good, SlotAt, 9), Invalid);
-  rejects(with32(Good, SlotAt, 17), Invalid);
+  rejects(with32(Good, FieldAt, 9), Invalid);
+  rejects(with32(Good, FieldAt, 17), Invalid);
   rejects(with32(Good, TargetAt, 2), Invalid);
   rejects(with32(Good, TargetOffsetAt, 65), Invalid);
   std::string Name = Path + ".good";
-  writeFile(Name, with32(Good, SlotAt, 8));
+  writeFile(Name, with32(Good, FieldAt, 8));
   assert(createReplayFactory(Name));
   writeFile(Name, with32(Good, TargetOffsetAt, 64));
   assert(createReplayFactory(Name));

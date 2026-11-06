@@ -14,7 +14,7 @@ using namespace inputgen_gpu;
 
 int main(int, char **Argv) {
   // Header: 32 bytes. Slice header: 32 bytes. Relation: 16 bytes.
-  // Each slot has three ObjectBytes regions, including unused slots.
+  // Each object slot has three ObjectBytes regions, including unused ones.
   for (uint64_t ObjectBytes : {8, 24, 128}) {
     for (uint32_t Slots : {1, 2, 5}) {
       uint64_t SliceBytes = 32 + 16 * (Slots - 1) + 3 * ObjectBytes * Slots;
@@ -28,15 +28,15 @@ int main(int, char **Argv) {
       char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
       assert(A == reinterpret_cast<char *>(F.data()) + 32 + 32 +
                       16 * (Slots - 1));
-      char *Slot = A;
+      char *Object = A;
       for (uint32_t I = 1; I < Slots; ++I) {
-        char *Target = *static_cast<char **>(__ig_pre_load(Slot, 0, 8, 8, 4));
+        char *Target = *static_cast<char **>(__ig_pre_load(Object, 0, 8, 8, 4));
         assert(Target == A + I * 3 * ObjectBytes);
-        Slot = Target;
+        Object = Target;
       }
-      // The last byte of the last slot's data is usable, including when the
+      // The last byte of the last object's data is usable, including when the
       // arguments are the only object. No mask or saved bytes count as data.
-      char *Last = Slot + (Slots == 1 ? 8 : ObjectBytes) - 1;
+      char *Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
       assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) == 9);
       __ig_store_result(0xfedcba9876543210ULL, 8);
       auto Results = inspectThreadResults(F);
@@ -48,10 +48,10 @@ int main(int, char **Argv) {
       auto R = createReplayFactory(Argv[1]);
       assert(R && R.value().size() == F.size());
       Factory Replay = std::move(R).value();
-      Slot = static_cast<char *>(__ig_prepare_thread(Replay.data(), 8));
+      Object = static_cast<char *>(__ig_prepare_thread(Replay.data(), 8));
       for (uint32_t I = 1; I < Slots; ++I)
-        Slot = *static_cast<char **>(__ig_pre_load(Slot, 0, 8, 8, 4));
-      Last = Slot + (Slots == 1 ? 8 : ObjectBytes) - 1;
+        Object = *static_cast<char **>(__ig_pre_load(Object, 0, 8, 8, 4));
+      Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
       assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) == 9);
       assert(!__ig_error_pending());
     }
