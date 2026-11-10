@@ -20,6 +20,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/TargetParser/Triple.h"
@@ -143,8 +144,9 @@ bool collectInstrumentedFunctions(Function *EntryFn,
                                   I.getOpcodeName() +
                                   " of memory that may be input in '" +
                                   EntryFn->getName() + "'");
+      // A lifetime marker only describes a local, which is never input.
       auto *Call = dyn_cast<CallBase>(&I);
-      if (!Call)
+      if (!Call || isa<LifetimeIntrinsic>(Call))
         continue;
       Function *Callee = Call->getCalledFunction();
       if (Callee && !Callee->isDeclaration()) {
