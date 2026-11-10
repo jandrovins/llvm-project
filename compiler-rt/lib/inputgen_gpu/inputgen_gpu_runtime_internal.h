@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 7u
+#define INPUTGEN_GPU_FACTORY_VERSION 8u
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -75,7 +75,9 @@ typedef struct InputGenGPUFactorySliceHeader {
   uint32_t Error;
   // Includes object zero. Each later object has one relation.
   uint32_t ObjectCount;
-  uint32_t ResultSize;
+  // The return value's INPUTGEN_GPU_VALUE_* kind, or 0 for void. Integers are
+  // already extended to 64 bits, so the kind is all a reader needs.
+  uint32_t ResultKind;
   uint64_t ArgumentBytes;
   uint64_t ResultBits;
 } InputGenGPUFactorySliceHeader;
@@ -143,9 +145,9 @@ typedef struct InputGenGPUInputFileHeader {
   uint32_t ObjectsPerThread;
 } InputGenGPUInputFileHeader;
 
-// Stable InputGen GPU value kinds.  Do not use llvm::Type::TypeID values here:
-// they are an implementation detail of LLVM C++ and can change independently
-// of this device ABI.
+// Stable InputGen GPU value kinds, of accessed values and of results.  Do not
+// use llvm::Type::TypeID values here: they are an implementation detail of LLVM
+// C++ and can change independently of this device ABI.
 enum {
   INPUTGEN_GPU_VALUE_INTEGER = 1,
   INPUTGEN_GPU_VALUE_FLOAT = 2,
@@ -159,8 +161,9 @@ extern "C" {
 
 // Initializes or validates this GPU thread's slice and returns object zero.
 void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes);
-// Records one non-void user-function result in the current slice header.
-void __ig_store_result(uint64_t Bits, uint32_t Size);
+// Records one non-void user-function result, of kind INPUTGEN_GPU_VALUE_*, in
+// the current slice header.
+void __ig_store_result(uint64_t Bits, uint32_t Kind);
 // Reports whether the current GPU thread has recorded a callback error.
 int32_t __ig_error_pending(void);
 // Replaces a factory-backed load address with checked object data memory.

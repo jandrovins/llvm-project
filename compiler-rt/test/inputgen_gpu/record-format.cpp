@@ -51,7 +51,7 @@ static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
   put(B, 0, 4); // Prepared.
   put(B, 0, 4); // Error.
   put(B, ObjectCount, 4);
-  put(B, 0, 4);  // Result size.
+  put(B, 0, 4);  // Result kind.
   put(B, 16, 8); // Argument bytes.
   put(B, 0, 8);  // Result bits.
 }
@@ -61,7 +61,7 @@ static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  for (uint32_t V : {7, 1, 2, 3})   // Version, teams, threads, slots.
+  for (uint32_t V : {8, 1, 2, 3})   // Version, teams, threads, slots.
     put(B, V, 4);
   // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
   // offset 0}. The table's other entry is unused.
@@ -92,7 +92,7 @@ enum : size_t {
   Slice0At = 32,
   ErrorAt = Slice0At + 4,
   ObjectCountAt = Slice0At + 8,
-  ResultSizeAt = Slice0At + 12,
+  ResultKindAt = Slice0At + 12,
   ArgumentBytesAt = Slice0At + 16,
   ResultBitsAt = Slice0At + 24,
   OwnerAt = Slice0At + 32,
@@ -273,7 +273,14 @@ static void checkReplayMismatches() {
   assert(__ig_prepare_thread(F.data(), 8));
   Results = inspectThreadResults(F);
   assert(Results && !Results.value()[0].ErrorCode &&
-         !Results.value()[0].ResultSize);
+         Results.value()[0].Kind == ResultKind::None);
+
+  // The result kind is in memory user code shares, so an unknown one is an
+  // invalid slice.
+  __ig_store_result(9, INPUTGEN_GPU_VALUE_POINTER);
+  Results = inspectThreadResults(F);
+  assert(!Results && Results.error().message() ==
+                         "device GPU thread 0 has an invalid factory slice");
 }
 
 // A byte's first read decides that it is input, whatever happens to it later.
@@ -335,6 +342,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, 0, 0x12345678), Invalid);
   rejects(with32(Good, VersionAt, 4), Invalid);
   rejects(with32(Good, VersionAt, 6), Invalid);
+  rejects(with32(Good, VersionAt, 7), Invalid);
   rejects(Good + "x", Invalid);
 
   // Geometry and argument size.
@@ -352,7 +360,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, Slice1At, 1), Invalid);
   rejects(with32(Good, ErrorAt, 2), Invalid);
   rejects(with32(Good, Slice1At + 4, 2), Invalid);
-  rejects(with32(Good, ResultSizeAt, 4), Invalid);
+  rejects(with32(Good, ResultKindAt, 1), Invalid);
   rejects(with32(Good, ResultBitsAt, 7), Invalid);
 
   // Masks: a state records never hold, an unknown one, and input past object 0's

@@ -26,6 +26,6 @@ entry:
 ; COMMON: [[ARG:%.*]] = load ptr, ptr [[FIELD_ADDRESS]], align 8
 ; COMMON: [[RESULT_VAL:%.*]] = call i32 @vvv_foo(ptr [[ARG]])
 ; COMMON: call i32 @__ig_error_pending()
-; COMMON: [[RESULT_BITS:%.*]] = zext i32 [[RESULT_VAL]] to i64
-; COMMON: call void @__ig_store_result(i64 [[RESULT_BITS]], i32 4)
+; COMMON: [[RESULT_BITS:%.*]] = sext i32 [[RESULT_VAL]] to i64
+; COMMON: call void @__ig_store_result(i64 [[RESULT_BITS]], i32 1)
 ; COMMON: ret void

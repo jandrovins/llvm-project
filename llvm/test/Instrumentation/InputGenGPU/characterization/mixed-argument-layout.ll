@@ -29,4 +29,4 @@ define double @entry(i8 %a, ptr %p, i16 %b, float %c, double %d, i8 %e) {
 ; CHECK: [[E:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 32
 ; CHECK: call ptr @__ig_pre_load(ptr [[E]], i32 0, i64 1, i64 1, i32 1)
 ; CHECK: call double @entry(i8 {{.*}}, ptr {{.*}}, i16 {{.*}}, float {{.*}}, double {{.*}}, i8 {{.*}})
-; CHECK: call void @__ig_store_result(i64 {{.*}}, i32 8)
+; CHECK: call void @__ig_store_result(i64 {{.*}}, i32 3)

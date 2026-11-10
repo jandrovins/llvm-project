@@ -101,11 +101,11 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   return getObject(Factory, Slice, 0);
 }
 
-void __ig_store_result(uint64_t Bits, uint32_t Size) {
+void __ig_store_result(uint64_t Bits, uint32_t Kind) {
   // Keep each user-function return value in its owning GPU thread's slice.
   InputGenGPUFactorySliceHeader *Slice = currentSlice(currentFactory());
   Slice->ResultBits = Bits;
-  Slice->ResultSize = Size;
+  Slice->ResultKind = Kind;
 }
 
 int32_t __ig_error_pending(void) {

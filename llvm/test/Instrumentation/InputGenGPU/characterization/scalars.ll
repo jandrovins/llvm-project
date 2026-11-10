@@ -11,21 +11,21 @@
 ; I8: call void @__ig_store_result(i64 {{.*}}, i32 1)
 ; I16-LABEL: define ptx_kernel void @__ig_entry(
 ; I16: call ptr @__ig_pre_load(ptr {{.*}}, i32 0, i64 2, i64 2, i32 1)
-; I16: call void @__ig_store_result(i64 {{.*}}, i32 2)
+; I16: call void @__ig_store_result(i64 {{.*}}, i32 1)
 ; I32-LABEL: define ptx_kernel void @__ig_entry(
 ; I32: call ptr @__ig_pre_load(ptr {{.*}}, i32 0, i64 4, i64 4, i32 1)
-; I32: call void @__ig_store_result(i64 {{.*}}, i32 4)
+; I32: call void @__ig_store_result(i64 {{.*}}, i32 1)
 ; I64-LABEL: define ptx_kernel void @__ig_entry(
 ; I64: call ptr @__ig_pre_load(ptr {{.*}}, i32 0, i64 8, i64 8, i32 1)
-; I64: call void @__ig_store_result(i64 {{.*}}, i32 8)
+; I64: call void @__ig_store_result(i64 {{.*}}, i32 1)
 ; FLOAT-LABEL: define ptx_kernel void @__ig_entry(
 ; FLOAT: call ptr @__ig_pre_load(ptr {{.*}}, i32 0, i64 4, i64 4, i32 2)
 ; FLOAT: bitcast float {{.*}} to i32
-; FLOAT: call void @__ig_store_result(i64 {{.*}}, i32 4)
+; FLOAT: call void @__ig_store_result(i64 {{.*}}, i32 2)
 ; DOUBLE-LABEL: define ptx_kernel void @__ig_entry(
 ; DOUBLE: call ptr @__ig_pre_load(ptr {{.*}}, i32 0, i64 8, i64 8, i32 3)
 ; DOUBLE: bitcast double {{.*}} to i64
-; DOUBLE: call void @__ig_store_result(i64 {{.*}}, i32 8)
+; DOUBLE: call void @__ig_store_result(i64 {{.*}}, i32 3)
 ; VOID-LABEL: define ptx_kernel void @__ig_entry(
 ; VOID: call void @entry()
 ; VOID-NOT: @__ig_store_result

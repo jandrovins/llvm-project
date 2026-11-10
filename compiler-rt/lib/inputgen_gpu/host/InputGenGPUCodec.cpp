@@ -17,6 +17,12 @@
 #include <utility>
 
 namespace inputgen_gpu {
+
+static_assert(uint32_t(ResultKind::Integer) == INPUTGEN_GPU_VALUE_INTEGER &&
+                  uint32_t(ResultKind::Float) == INPUTGEN_GPU_VALUE_FLOAT &&
+                  uint32_t(ResultKind::Double) == INPUTGEN_GPU_VALUE_DOUBLE,
+              "result kinds are the device's value kinds");
+
 namespace {
 
 uint32_t numGPUThreads(const FactoryConfig &Config) {
@@ -123,7 +129,7 @@ bool hasValidRelations(const FactoryConfig &Config,
 // has run in it yet, and its live masks mark only input the object can hold.
 bool isValidRecordedSlice(const FactoryConfig &Config,
                           const InputGenGPUFactorySliceHeader &Slice) {
-  if (Slice.Prepared || Slice.Error || Slice.ResultSize || Slice.ResultBits ||
+  if (Slice.Prepared || Slice.Error || Slice.ResultKind || Slice.ResultBits ||
       !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
     return false;
   for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
@@ -266,9 +272,11 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
     auto &Slice = sliceAt(Value, ThreadIndex);
-    if (!Slice.Prepared)
+    // User code shares this memory, so the kind may be anything.
+    if (!Slice.Prepared || Slice.ResultKind > INPUTGEN_GPU_VALUE_DOUBLE)
       return invalidSlice(ThreadIndex);
-    Results.push_back({Slice.Error, Slice.ResultSize, Slice.ResultBits});
+    Results.push_back(
+        {Slice.Error, ResultKind(Slice.ResultKind), Slice.ResultBits});
   }
   return Results;
 }

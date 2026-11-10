@@ -1,4 +1,4 @@
-// Scalar ABI alignment, all supported returns, and raw floating-point output.
+// Scalar ABI alignment, all supported returns, and decimal floating-point output.
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%inputgen-gpu-nvptx-arch -nogpulib -nogpuinc -nostdlibinc -O0 -emit-llvm -c %s -o %t.u8.bc
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=u8 %t.u8.bc -o %t.u8.linked.bc
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.u8.linked.bc -o %t.u8.ptx
@@ -37,16 +37,16 @@
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.f32.ptx -o %t.f32.image
 // RUN: %inputgen-gpu generate %t.f32.image --inputgen-data %t.f32.inputgen | FileCheck %s --check-prefix=F32-GEN
 // RUN: %inputgen-gpu replay %t.f32.image --inputgen-data %t.f32.inputgen --num-teams=2 --num-threads=3 | FileCheck %s --check-prefix=F32-REP
-// F32-GEN: {{^}}result[0] = 1091567616{{$}}
-// F32-REP: {{^}}replay result[0] = 1091567616{{$}}
+// F32-GEN: {{^}}result[0] = 9{{$}}
+// F32-REP: {{^}}replay result[0] = 9{{$}}
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%inputgen-gpu-nvptx-arch -nogpulib -nogpuinc -nostdlibinc -O0 -emit-llvm -c %s -o %t.f64.bc
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=f64 %t.f64.bc -o %t.f64.linked.bc
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.f64.linked.bc -o %t.f64.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.f64.ptx -o %t.f64.image
 // RUN: %inputgen-gpu generate %t.f64.image --inputgen-data %t.f64.inputgen | FileCheck %s --check-prefix=F64-GEN
 // RUN: %inputgen-gpu replay %t.f64.image --inputgen-data %t.f64.inputgen --num-teams=2 --num-threads=3 | FileCheck %s --check-prefix=F64-REP
-// F64-GEN: {{^}}result[0] = 4621256167635550208{{$}}
-// F64-REP: {{^}}replay result[0] = 4621256167635550208{{$}}
+// F64-GEN: {{^}}result[0] = 9{{$}}
+// F64-REP: {{^}}replay result[0] = 9{{$}}
 // RUN: %clang --target=nvptx64-nvidia-cuda -march=%inputgen-gpu-nvptx-arch -nogpulib -nogpuinc -nostdlibinc -O0 -emit-llvm -c %s -o %t.nothing.bc
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=nothing %t.nothing.bc -o %t.nothing.linked.bc
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.nothing.linked.bc -o %t.nothing.ptx

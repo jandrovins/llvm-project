@@ -38,11 +38,11 @@ int main(int, char **Argv) {
       // arguments are the only object. No mask or saved bytes count as data.
       char *Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
       assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) == 9);
-      __ig_store_result(0xfedcba9876543210ULL, 8);
+      __ig_store_result(0xfedcba9876543210ULL, INPUTGEN_GPU_VALUE_INTEGER);
       auto Results = inspectThreadResults(F);
       assert(Results && Results.value().size() == 1);
       assert(Results.value()[0].ErrorCode == 0);
-      assert(Results.value()[0].ResultSize == 8);
+      assert(Results.value()[0].Kind == ResultKind::Integer);
       assert(Results.value()[0].ResultBits == 0xfedcba9876543210ULL);
       assert(!writeGenerationRecord(Argv[1], F));
       auto R = createReplayFactory(Argv[1]);

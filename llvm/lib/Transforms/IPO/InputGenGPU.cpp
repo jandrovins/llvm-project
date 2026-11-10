@@ -55,20 +55,21 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
   return Size == 1 || Size == 2 || Size == 4 || Size == 8;
 }
 
-// The value kind argument of a callback, rather than llvm::Type::TypeID, which
-// is an LLVM implementation detail. These literals must equal
+// The kind of an accessed value or a result, rather than llvm::Type::TypeID,
+// which is an LLVM implementation detail. These literals must equal
 // INPUTGEN_GPU_VALUE_* in compiler-rt's
 // lib/inputgen_gpu/inputgen_gpu_runtime_internal.h. LLVM cannot include it, so
 // nothing enforces that; a divergence shows up as a device
-// INPUTGEN_GPU_FACTORY_ERROR_TYPE in the end-to-end tests.
+// INPUTGEN_GPU_FACTORY_ERROR_TYPE or a wrongly printed result in the end-to-end
+// tests.
+uint32_t valueKind(Type *Ty) {
+  return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : Ty->isDoubleTy() ? 3 : 4;
+}
+
 Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                     InstrumentorIRBuilderTy &) {
-  Type *ValueTy = getLoadStoreType(&V);
-  uint32_t Kind = ValueTy->isIntegerTy()  ? 1
-                  : ValueTy->isFloatTy()  ? 2
-                  : ValueTy->isDoubleTy() ? 3
-                                          : 4;
-  return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
+  return ConstantInt::get(cast<IntegerType>(&Ty),
+                          valueKind(getLoadStoreType(&V)));
 }
 
 // Whether a load or store gets a callback. The callbacks then decide whether
@@ -259,14 +260,23 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   CallInst *Call =
       IRB.CreateCall(EntryFn->getFunctionType(), EntryFn, CallArguments);
   if (!RetTy->isVoidTy()) {
-    uint64_t RetBytes = DL.getTypeStoreSize(RetTy).getFixedValue();
-    Value *Bits = Call;
+    // Store 64 bits the launcher prints from the kind alone. IR integers have
+    // no sign: extend as the return attribute says, and a bool to 0 or 1, else
+    // as signed. A floating-point value keeps its bits.
+    Value *Bits;
     if (RetTy->isFloatingPointTy())
-      Bits = IRB.CreateBitCast(Call, IRB.getIntNTy(RetBytes * 8));
+      Bits = IRB.CreateZExt(
+          IRB.CreateBitCast(Call,
+                            IRB.getIntNTy(RetTy->getPrimitiveSizeInBits())),
+          IIRB.Int64Ty);
+    else if (RetTy->isIntegerTy(1) || EntryFn->hasRetAttribute(Attribute::ZExt))
+      Bits = IRB.CreateZExtOrTrunc(Call, IIRB.Int64Ty);
+    else
+      Bits = IRB.CreateSExtOrTrunc(Call, IIRB.Int64Ty);
     FunctionCallee StoreResult = M.getOrInsertFunction(
         "__ig_store_result", IIRB.VoidTy, IIRB.Int64Ty, IIRB.Int32Ty);
-    IRB.CreateCall(StoreResult, {IRB.CreateZExtOrTrunc(Bits, IIRB.Int64Ty),
-                                 ConstantInt::get(IIRB.Int32Ty, RetBytes)});
+    IRB.CreateCall(StoreResult,
+                   {Bits, ConstantInt::get(IIRB.Int32Ty, valueKind(RetTy))});
   }
   IRB.CreateRetVoid();
 

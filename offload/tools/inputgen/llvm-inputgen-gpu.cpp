@@ -17,7 +17,9 @@
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/WithColor.h"
@@ -177,9 +179,18 @@ int runInputGenGPU() {
       return fail("device GPU thread " + Twine(Thread) +
                   " reported InputGen factory error " +
                   Twine(Result.ErrorCode));
-    if (Result.ResultSize)
-      outs() << (IsGenerate ? "result" : "replay result") << "[" << Thread
-             << "] = " << Result.ResultBits << "\n";
+    if (Result.Kind == inputgen_gpu::ResultKind::None)
+      continue;
+    outs() << (IsGenerate ? "result" : "replay result") << "[" << Thread
+           << "] = ";
+    // Each floating-point format is the shortest that reads back exactly.
+    if (Result.Kind == inputgen_gpu::ResultKind::Float)
+      outs() << format("%.9g", bit_cast<float>(uint32_t(Result.ResultBits)));
+    else if (Result.Kind == inputgen_gpu::ResultKind::Double)
+      outs() << format("%.17g", bit_cast<double>(Result.ResultBits));
+    else
+      outs() << int64_t(Result.ResultBits);
+    outs() << "\n";
   }
   return 0;
 }

@@ -65,9 +65,12 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config);
 Result<Factory> createReplayFactory(const std::string &Filename);
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
 
+// What a thread's ResultBits hold. An integer is already extended to 64 bits.
+enum class ResultKind : uint32_t { None, Integer, Float, Double };
+
 struct ThreadResult {
   uint32_t ErrorCode = 0;
-  uint32_t ResultSize = 0;
+  ResultKind Kind = ResultKind::None;
   uint64_t ResultBits = 0;
 };
 
