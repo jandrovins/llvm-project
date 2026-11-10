@@ -121,14 +121,14 @@ static uint64_t generatedBits(int32_t ValueKind) {
                                                : 0x4022000000000000ULL;
 }
 
-// Only generic addresses in this thread's slice belong to the factory. Any
-// other access is left alone.
-static int inSlice(const InputGenGPUFactoryHeader *Factory,
-                   const InputGenGPUFactorySliceHeader *Slice, void *Pointer,
-                   int32_t PointerAS) {
-  return PointerAS == 0 && (uintptr_t)Pointer - (uintptr_t)Slice <
-                               inputgenGPUSliceBytes(Factory->ObjectsPerThread,
-                                                     Factory->ObjectBytes);
+// Only generic addresses in the factory are checked, from its header to the end
+// of its last slice. Any other access is left alone.
+static int inFactory(const InputGenGPUFactoryHeader *Factory, void *Pointer,
+                     int32_t PointerAS) {
+  return PointerAS == 0 && (uintptr_t)Pointer - (uintptr_t)Factory <
+                               inputgenGPUSliceOffset(Factory->ObjectsPerThread,
+                                                      Factory->ObjectBytes,
+                                                      Factory->NumGPUThreads);
 }
 
 // A checked access to a live object's data: the object and offset, and where
@@ -142,9 +142,10 @@ typedef struct ObjectAccess {
 } ObjectAccess;
 
 // Check an access and describe it. Object slots are fixed, so the address gives
-// the object and the offset within it. Fails for anything else in the slice:
-// the header, the relation table, an unallocated object slot, an object's mask
-// or input region, or a misaligned or overlong access.
+// the object and the offset within it. Fails for anything else in the factory:
+// the slice header, the relation table, an unallocated object slot, an object's
+// mask or input region, a misaligned or overlong access, and every address
+// outside this thread's slice, where the computed index is past ObjectCount.
 static int findObject(const InputGenGPUFactoryHeader *Factory,
                       InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                       int64_t Size, int64_t Alignment, ObjectAccess *Access) {
@@ -207,7 +208,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
-  if (!inSlice(Factory, Slice, Pointer, PointerAS))
+  if (!inFactory(Factory, Pointer, PointerAS))
     return Pointer;
   ObjectAccess Access;
   if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
@@ -247,7 +248,7 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
-  if (!inSlice(Factory, Slice, Pointer, PointerAS))
+  if (!inFactory(Factory, Pointer, PointerAS))
     return Pointer;
   ObjectAccess Access;
   if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))

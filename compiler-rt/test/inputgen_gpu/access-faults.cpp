@@ -1,5 +1,6 @@
-// Every address inside a slice that is not live object data is error 3, and
-// addresses outside the slice pass through untouched.
+// Every address inside the factory that is not live object data of this
+// thread's slice is error 3, including the factory header and other slices, and
+// addresses outside the factory pass through untouched.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c \
 // RUN:   %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.runtime.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include \
@@ -79,6 +80,41 @@ static void passesThrough(Slice &S, char *Address, int32_t AddressSpace = 0) {
   }
 }
 
+// In a two-thread factory, the factory header and the other thread's slice are
+// error 3 for both callbacks in both modes. On the host the runtime is thread 0.
+static void otherSliceAndHeaderFault() {
+  auto G = createGenerationFactory({1, 2, ObjectBytes, 3});
+  assert(G);
+  Factory F = std::move(G).value();
+  auto *Layout = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
+  auto *Own = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+      F.data() +
+      inputgenGPUSliceOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0));
+  char *Other =
+      reinterpret_cast<char *>(F.data()) +
+      inputgenGPUSliceOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 1);
+  char *OtherData = Other + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
+                                                    Layout->ObjectBytes, 0);
+  for (uint32_t Mode : {INPUTGEN_MODE_GENERATE, INPUTGEN_MODE_REPLAY}) {
+    for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+      for (char *Address :
+           {reinterpret_cast<char *>(F.data()),
+            reinterpret_cast<char *>(F.data()) + 8, Other, OtherData}) {
+        // A clean prepared slice: generation clears it, and a replay
+        // preparation then keeps it.
+        Layout->Mode = INPUTGEN_MODE_GENERATE;
+        assert(__ig_prepare_thread(F.data(), ArgumentBytes));
+        Layout->Mode = Mode;
+        assert(__ig_prepare_thread(F.data(), ArgumentBytes));
+        assert(Own->Error == 0 && !__ig_error_pending());
+        void *Result = Fn(Address, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
+        assert(Result == Address);
+        assert(Own->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+      }
+    }
+  }
+}
+
 int main() {
   Slice S{makeFactory()};
   S.Layout = reinterpret_cast<const InputGenGPUFactoryHeader *>(S.F.data());
@@ -127,8 +163,7 @@ int main() {
   // A misaligned address inside live data.
   faults(S, S.Arguments + 9, 4, 4);
 
-  // Outside this slice, and another address space, even with a slice address.
-  passesThrough(S, Base - 8);
+  // Past the factory, and another address space, even with a slice address.
   passesThrough(S, Base + inputgenGPUSliceBytes(S.Layout->ObjectsPerThread,
                                                 S.Layout->ObjectBytes));
   passesThrough(S, S.Arguments, /*AddressSpace=*/1);
@@ -146,5 +181,7 @@ int main() {
   __ig_pre_load(S.Arguments + 16, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
   assert(S.Header->ObjectCount == 3);
+
+  otherSliceAndHeaderFault();
   return 0;
 }
