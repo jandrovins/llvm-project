@@ -5,6 +5,12 @@
 // Keep the launch-wide context word in AS1, a device-global address space on
 // the supported targets, and derive each GPU thread's slice from its hardware
 // IDs. User-visible pointers are generic AS0 addresses into the fixed slice.
+//
+// Every thread stores the factory here before its first callback, and every
+// callback loads it, so all accesses are atomic to be free of data races.
+// Relaxed ordering is enough: a thread's own store comes first, and every store
+// of a launch writes the same value, so a load always sees this launch's
+// factory. Nothing else is published through this word.
 static __attribute__((address_space(1))) uint64_t FactoryContextBits;
 
 // Map this GPU thread's hardware IDs to its slice, giving NumGPUThreads or more
@@ -37,7 +43,8 @@ static InputGenGPUFactorySliceHeader *sliceAt(InputGenGPUFactoryHeader *Factory,
 // A callback only runs after __ig_prepare_thread succeeded for this thread, so
 // the factory is set and the hardware IDs match it.
 static InputGenGPUFactoryHeader *currentFactory(void) {
-  return (InputGenGPUFactoryHeader *)(uintptr_t)FactoryContextBits;
+  return (InputGenGPUFactoryHeader *)(uintptr_t)__atomic_load_n(
+      &FactoryContextBits, __ATOMIC_RELAXED);
 }
 
 static InputGenGPUFactorySliceHeader *
@@ -72,7 +79,8 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   uint64_t ThreadIndex = threadIndex(Factory);
   if (ThreadIndex >= Factory->NumGPUThreads)
     return 0;
-  FactoryContextBits = (uint64_t)(uintptr_t)Factory;
+  __atomic_store_n(&FactoryContextBits, (uint64_t)(uintptr_t)Factory,
+                   __ATOMIC_RELAXED);
   InputGenGPUFactorySliceHeader *Slice = sliceAt(Factory, ThreadIndex);
 
   if (Factory->Mode == INPUTGEN_MODE_GENERATE) {
