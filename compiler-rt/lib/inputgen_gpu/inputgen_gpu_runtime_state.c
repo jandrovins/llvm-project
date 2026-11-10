@@ -1,4 +1,15 @@
-//===-- InputGen GPU Runtime State ---------------------------------------===//
+//===-- inputgen_gpu_runtime_state.c - InputGen GPU device runtime --------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The callbacks the instrumented program calls on the GPU. They give each GPU
+// thread its slice of the factory and check every access to it.
+//
+//===----------------------------------------------------------------------===//
 
 #include "inputgen_gpu_runtime_internal.h"
 
