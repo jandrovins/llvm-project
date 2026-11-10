@@ -304,7 +304,7 @@ static void checkInputKept() {
   assert(Target == A + 3 * 64);
   assert(!__ig_error_pending());
 
-  // An overwrite the callbacks do not see, as an atomic store is.
+  // An overwrite the callbacks do not see, as a store through AS1 is.
   G = createGenerationFactory({1, 1, 64, 1});
   assert(G);
   F = std::move(G).value();

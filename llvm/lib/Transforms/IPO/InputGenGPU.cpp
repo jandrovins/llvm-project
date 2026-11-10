@@ -72,14 +72,44 @@ Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                           valueKind(getLoadStoreType(&V)));
 }
 
+// Whether the callbacks handle a load or store of this type: a pointer load, or
+// a scalar whose value the runtime can fabricate. Atomic and volatile accesses
+// are handled like the others: an object belongs to one GPU thread, so there is
+// nothing to synchronize with, and the access itself keeps its ordering.
+bool hasCallbackType(Instruction &I) {
+  Type *ValueTy = getLoadStoreType(&I);
+  return (isa<LoadInst>(I) && ValueTy->isPointerTy()) ||
+         isSupportedScalarType(ValueTy, I.getDataLayout());
+}
+
 // Whether a load or store gets a callback. The callbacks then decide whether
 // its pointer belongs to an InputGen object.
 bool isInstrumentedAccess(Instruction &I, const FunctionSet &Instrumented) {
-  Type *ValueTy = getLoadStoreType(&I);
-  bool IsPointerLoad = isa<LoadInst>(I) && ValueTy->isPointerTy();
-  return (IsPointerLoad || isSupportedScalarType(ValueTy, I.getDataLayout())) &&
-         getLoadStoreAddressSpace(&I) == 0 && !I.isAtomic() &&
-         !I.isVolatile() && Instrumented.contains(I.getFunction());
+  return hasCallbackType(I) && getLoadStoreAddressSpace(&I) == 0 &&
+         Instrumented.contains(I.getFunction());
+}
+
+// Whether a pointer may point into the factory: anything but a local or a
+// global may be input.
+bool mayBeFactoryMemory(Value *Pointer) {
+  return !isa<AllocaInst, GlobalVariable>(getUnderlyingObject(Pointer));
+}
+
+// The AS0 pointer of an access no callback covers, so the pass must reject it
+// if it may reach the factory: atomicrmw and cmpxchg, which the Instrumentor
+// does not instrument, and loads and stores of other types. Null for anything
+// else.
+Value *uncoveredAccessPointer(Instruction &I) {
+  Value *Pointer = nullptr;
+  if (auto *RMW = dyn_cast<AtomicRMWInst>(&I))
+    Pointer = RMW->getPointerOperand();
+  else if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(&I))
+    Pointer = CmpXchg->getPointerOperand();
+  else if (isa<LoadInst, StoreInst>(I) && !hasCallbackType(I))
+    Pointer = getLoadStorePointerOperand(&I);
+  if (!Pointer || Pointer->getType()->getPointerAddressSpace() != 0)
+    return nullptr;
+  return Pointer;
 }
 
 // Instrument the selected function and every direct, defined callee it can
@@ -91,17 +121,28 @@ bool collectInstrumentedFunctions(Function *EntryFn,
   // The set grows during this walk, so index it rather than iterate.
   for (size_t Index = 0; Index < Instrumented.size(); ++Index) {
     Function *Fn = Instrumented[Index];
+    // The Instrumentor leaves these functions alone, so none of their accesses
+    // would get a callback.
+    if (Fn->hasFnAttribute(Attribute::DisableSanitizerInstrumentation) ||
+        Fn->getName().starts_with("__ig_"))
+      return warn(IIRB.Ctx, "InputGen GPU cannot instrument '" + Fn->getName() +
+                                "', reached from '" + EntryFn->getName() + "'");
     for (Instruction &I : instructions(Fn)) {
       if (auto *Store = dyn_cast<StoreInst>(&I)) {
-        Value *Destination = getUnderlyingObject(Store->getPointerOperand());
         if (Store->getValueOperand()->getType()->isPointerTy() &&
-            !isa<AllocaInst>(Destination) && !isa<GlobalVariable>(Destination))
+            mayBeFactoryMemory(Store->getPointerOperand()))
           return warn(IIRB.Ctx,
                       "InputGen GPU does not yet support pointer stores in '" +
                           EntryFn->getName() +
                           "'; logical relation updates must be implemented "
                           "first");
       }
+      if (Value *Pointer = uncoveredAccessPointer(I);
+          Pointer && mayBeFactoryMemory(Pointer))
+        return warn(IIRB.Ctx, Twine("InputGen GPU does not support this ") +
+                                  I.getOpcodeName() +
+                                  " of memory that may be input in '" +
+                                  EntryFn->getName() + "'");
       auto *Call = dyn_cast<CallBase>(&I);
       if (!Call)
         continue;
