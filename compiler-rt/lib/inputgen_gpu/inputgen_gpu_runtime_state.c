@@ -124,14 +124,6 @@ int32_t __ig_error_pending(void) {
          INPUTGEN_GPU_FACTORY_ERROR_NONE;
 }
 
-static uint64_t generatedBits(int32_t ValueKind) {
-  // Fabricate the deterministic scalar value used for unseen generated input.
-  if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER)
-    return 9;
-  return ValueKind == INPUTGEN_GPU_VALUE_FLOAT ? 0x41100000ULL
-                                               : 0x4022000000000000ULL;
-}
-
 // Only generic addresses in the factory are checked, from its header to the end
 // of its last slice. Any other access is left alone.
 static int inFactory(const InputGenGPUFactoryHeader *Factory, void *Pointer,
@@ -215,6 +207,40 @@ static void markNotInput(const ObjectAccess *Access, int64_t Size) {
       Access->Mask[I] = INPUTGEN_GPU_BYTE_NOT_INPUT;
 }
 
+// Scramble the bits of X, as the finalizer of splitmix64 does.
+static uint64_t mix(uint64_t X) {
+  X ^= X >> 30;
+  X *= 0xbf58476d1ce4e5b9ULL;
+  X ^= X >> 27;
+  X *= 0x94d049bb133111ebULL;
+  return X ^ (X >> 31);
+}
+
+// Fabricate the value of an unseen input. It depends only on the thread's seed
+// and the accessed field, not on the order of loads. Values are small, so that
+// they work as sizes and indices: integers are 0 to 15, and floating-point
+// values are multiples of 1/16 from 0 to 15.9375, exact in both formats.
+static uint64_t generatedBits(const InputGenGPUFactoryHeader *Factory,
+                              const ObjectAccess *Access, int32_t ValueKind) {
+  uint64_t Seed = Factory->Seed + threadIndex(Factory);
+  uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
+  uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
+  if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER)
+    return Random % 16;
+  union {
+    float Float;
+    double Double;
+    uint32_t FloatBits;
+    uint64_t DoubleBits;
+  } Value;
+  if (ValueKind == INPUTGEN_GPU_VALUE_FLOAT) {
+    Value.Float = (float)(Random % 256) / 16.0f;
+    return Value.FloatBits;
+  }
+  Value.Double = (double)(Random % 256) / 16.0;
+  return Value.DoubleBits;
+}
+
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
@@ -243,7 +269,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
-  uint64_t Bits = generatedBits(ValueKind);
+  uint64_t Bits = generatedBits(Factory, &Access, ValueKind);
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
       continue;

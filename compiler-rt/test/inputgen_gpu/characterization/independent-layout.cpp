@@ -37,7 +37,9 @@ int main(int, char **Argv) {
       // The last byte of the last object's data is usable, including when the
       // arguments are the only object. No mask or saved bytes count as data.
       char *Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
-      assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) == 9);
+      unsigned char Value =
+          *static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1));
+      assert(Value < 16);
       __ig_store_result(0xfedcba9876543210ULL, INPUTGEN_GPU_VALUE_INTEGER);
       auto Results = inspectThreadResults(F);
       assert(Results && Results.value().size() == 1);
@@ -52,7 +54,8 @@ int main(int, char **Argv) {
       for (uint32_t I = 1; I < Slots; ++I)
         Object = *static_cast<char **>(__ig_pre_load(Object, 0, 8, 8, 4));
       Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
-      assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) == 9);
+      assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) ==
+             Value);
       assert(!__ig_error_pending());
     }
   }

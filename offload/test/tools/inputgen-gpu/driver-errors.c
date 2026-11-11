@@ -4,22 +4,22 @@
 // RUN: %inputgen-gpu-build two_arguments -O0 %s %t.two
 //
 // RUN: %not %inputgen-gpu record %t.image 2>&1 | FileCheck --check-prefix=MODE %s
-// RUN: %not %inputgen-gpu generate %t.no-such-image 2>&1 | FileCheck --check-prefix=IMAGE %s
-// RUN: %not %inputgen-gpu generate %t.image --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
-// RUN: %not %inputgen-gpu generate %t.image --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.no-such-image 2>&1 | FileCheck --check-prefix=IMAGE %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
 //
 // Zero teams and threads mean one of each.
-// RUN: %inputgen-gpu generate %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
+// RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
 //
 // Arguments larger than an object.
-// RUN: %not %inputgen-gpu generate %t.two.image --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.two.image --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
 // RUN: not test -e %t.small
 //
 // Running out of objects: no record, and an existing one is kept.
-// RUN: %not %inputgen-gpu generate %t.image --inputgen-data %t.none --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.none --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: not test -e %t.none
 // RUN: echo keep > %t.kept
-// RUN: %not %inputgen-gpu generate %t.image --inputgen-data %t.kept --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.kept --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: FileCheck --check-prefix=KEPT %s < %t.kept
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
@@ -27,7 +27,7 @@
 // MODE: invalid mode 'record'; expected 'generate' or 'replay'
 // IMAGE: failed to read image file
 // LAYOUT: invalid InputGen factory layout
-// ONE: result[0] = 9
+// ONE: result[0] = 5
 // ONE-NOT: result[1]
 // SMALL: device GPU thread 0 reported InputGen factory error 1
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2

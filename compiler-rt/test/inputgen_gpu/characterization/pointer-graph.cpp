@@ -33,7 +33,7 @@ static std::string bytes(const std::string &Path) {
 }
 
 static Factory generate(char *Nodes[4]) {
-  auto G = createGenerationFactory({1, 1, 64, 5});
+  auto G = createGenerationFactory({1, 1, 64, 5, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
@@ -41,9 +41,10 @@ static Factory generate(char *Nodes[4]) {
   char *R = pointer(P + 8), *S = pointer(Q + 8);
   assert(P != Q && P != R && P != S && Q != R && Q != S && R != S);
   assert(pointer(P + 8) == R && pointer(Q + 8) == S);
-  assert(read(R + 4) == 9 && read(S + 4) == 9);
+  // Seed 0 gives R + 4 the value 4 and S + 4 the value 5.
+  assert(read(R + 4) == 4 && read(S + 4) == 5);
   write(R + 4, 31);
-  assert(read(R + 4) == 31 && read(S + 4) == 9);
+  assert(read(R + 4) == 31 && read(S + 4) == 5);
   write(S + 4, 47);
   assert(read(R + 4) == 31 && read(S + 4) == 47);
   assert(!__ig_error_pending());
@@ -70,9 +71,9 @@ int main(int, char **Argv) {
   assert(NewP != Old[0] && NewQ != Old[1] && NewR != Old[2] && NewS != Old[3]);
   assert(NewP != NewQ && NewR != NewS);
   assert(pointer(NewP + 8) == NewR && pointer(NewQ + 8) == NewS);
-  assert(read(NewS + 4) == 9 && read(NewR + 4) == 9);
+  assert(read(NewS + 4) == 5 && read(NewR + 4) == 4);
   write(NewR + 4, 61);
-  assert(read(NewR + 4) == 61 && read(NewS + 4) == 9);
+  assert(read(NewR + 4) == 61 && read(NewS + 4) == 5);
   write(NewS + 4, 73);
   assert(read(NewR + 4) == 61 && read(NewS + 4) == 73);
   assert(!__ig_error_pending());

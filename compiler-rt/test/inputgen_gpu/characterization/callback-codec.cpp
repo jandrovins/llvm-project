@@ -19,7 +19,8 @@ static void *load(void *P, int Size, int Kind = INPUTGEN_GPU_VALUE_INTEGER) {
   return __ig_pre_load(P, 0, Size, Size, Kind);
 }
 int main(int, char **V) {
-  auto G = createGenerationFactory({1, 1, 128, 4});
+  // Values below are what seed 0 gives thread 0 for each field.
+  auto G = createGenerationFactory({1, 1, 128, 4, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   char *A = (char *)__ig_prepare_thread(F.data(), 64);
@@ -27,13 +28,13 @@ int main(int, char **V) {
   assert(P == *(void **)load(A, 8, INPUTGEN_GPU_VALUE_POINTER));
   void *Q = *(void **)load(A + 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(P != Q);
-  assert(*(uint32_t *)load((char *)Q+8, 4) == 9);
-  assert(*(uint8_t *)load(A+16, 1) == 9);
+  assert(*(uint32_t *)load((char *)Q + 8, 4) == 7);
+  assert(*(uint8_t *)load(A + 16, 1) == 8);
   assert(*(uint16_t *)load(A+18, 2) == 9);
-  assert(*(uint32_t *)load(A+20, 4) == 9);
-  assert(*(uint64_t *)load(A+24, 8) == 9);
-  assert(*(float *)load(A+32, 4, INPUTGEN_GPU_VALUE_FLOAT) == 9.0f);
-  assert(*(double *)load(A+40, 8, INPUTGEN_GPU_VALUE_DOUBLE) == 9.0);
+  assert(*(uint32_t *)load(A + 20, 4) == 2);
+  assert(*(uint64_t *)load(A + 24, 8) == 11);
+  assert(*(float *)load(A + 32, 4, INPUTGEN_GPU_VALUE_FLOAT) == 13.8125f);
+  assert(*(double *)load(A + 40, 8, INPUTGEN_GPU_VALUE_DOUBLE) == 12.0625);
   // Repeated overwrites must preserve the first input, including partial writes.
   *(uint16_t *)__ig_pre_store(A+20, 0, 2, 2, 1) = 17;
   *(uint32_t *)__ig_pre_store(A+20, 0, 4, 4, 1) = 23;
@@ -47,7 +48,7 @@ int main(int, char **V) {
   auto R = createReplayFactory(V[1]); assert(R);
   Factory Replay = std::move(R).value();
   A = (char *)__ig_prepare_thread(Replay.data(), 64);
-  assert(*(uint32_t *)load(A+20, 4) == 9);
+  assert(*(uint32_t *)load(A + 20, 4) == 2);
   // Write-before-read bytes were never input and must be missing on replay.
   void *Scratch = load(A+48, 4);
   assert((uintptr_t)Scratch % 8 == 0 && *(uint32_t *)Scratch == 0);
@@ -95,7 +96,7 @@ int main(int, char **V) {
   Factory S = std::move(Shifted).value();
   A = (char *)__ig_prepare_thread(S.data(), 64);
   Q = *(void **)load(A+8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  assert(*(uint32_t *)load(Q, 4) == 9 && !error(S));
+  assert(*(uint32_t *)load(Q, 4) == 7 && !error(S));
   // Out-of-range relation targets and field offsets are rejected at the API.
   Bad = Bytes; Offset = 129;
   std::memcpy(&Bad[LastRelation+12], &Offset, 4); reject(Bad);

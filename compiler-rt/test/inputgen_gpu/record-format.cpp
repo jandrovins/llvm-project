@@ -70,11 +70,13 @@ static Bytes expectedRecord() {
   for (uint32_t V : {0, 0, 1, 0, 0, 0, 0, 0})
     put(B, V, 4);
   // Object 0: the pointer field at 0 is excluded, and 8..14 is input.
-  putObject(B, {{8, Bytes("\x09\0\0\0\x09\0", 6)}});
+  // Seed 5 gives thread 0 the values 11 and 9 here, 8 at object 1's offset 0,
+  // and 11.0 at its offset 16.
+  putObject(B, {{8, Bytes("\x0b\0\0\0\x09\0", 6)}});
   // Object 1: the input at 0 was later overwritten, and 16..24 is a double. The
   // write-before-read bytes at 8 are not input.
   putObject(
-      B, {{0, Bytes("\x09\0\0\0", 4)}, {16, Bytes("\0\0\0\0\0\0\x22\x40", 8)}});
+      B, {{0, Bytes("\x08\0\0\0", 4)}, {16, Bytes("\0\0\0\0\0\0\x26\x40", 8)}});
   putObject(B, {}); // Never allocated.
   // Thread 1: one object, so no relations, and one input byte.
   putSliceHeader(B, 1);
@@ -207,11 +209,11 @@ static void checkReplayFactory() {
     bool IsInput = I >= 8 && I < 14;
     assert(Mask0[I] == (IsInput ? INPUTGEN_GPU_BYTE_INPUT : 0));
   }
-  assert(Object0[8] == 9 && Object0[12] == 9);
+  assert(Object0[8] == 11 && Object0[12] == 9);
   // The overwritten input keeps the value it had when it was read.
   const char *Object1 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
                                                        Layout->ObjectBytes, 1);
-  assert(Object1[0] == 9 &&
+  assert(Object1[0] == 8 &&
          Object1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
   assert(Object1[Layout->ObjectBytes + 8] == 0);
 
@@ -288,11 +290,12 @@ static void checkReplayMismatches() {
 // A byte's first read decides that it is input, whatever happens to it later.
 static void checkInputKept() {
   // A pointer load of bytes already read as an integer.
-  auto G = createGenerationFactory({1, 1, 64, 2});
+  // Seed 0 gives the field at 0 the value 15.
+  auto G = createGenerationFactory({1, 1, 64, 2, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 9);
+  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 15);
   __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   std::string Name = Path + ".kept-input";
   assert(!writeGenerationRecord(Name, F));
@@ -300,14 +303,14 @@ static void checkInputKept() {
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 9);
+  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 15);
   char *Target = *static_cast<char **>(
       __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
   assert(Target == A + 3 * 64);
   assert(!__ig_error_pending());
 
   // An overwrite the callbacks do not see, as a store through AS1 is.
-  G = createGenerationFactory({1, 1, 64, 1});
+  G = createGenerationFactory({1, 1, 64, 1, /*Seed=*/0});
   assert(G);
   F = std::move(G).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
@@ -317,7 +320,7 @@ static void checkInputKept() {
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) == 9);
+  assert(*static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) == 15);
   assert(!__ig_error_pending());
 }
 

@@ -24,17 +24,18 @@ static void trace(Factory &F) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   assert(A);
   unsigned char Seen[8];
+  // Seed 0 gives the field at 2 the value 9 and the one at 0 the value 15.
   read(A + 2, 2, Seen);
   assert(Seen[0] == 9 && Seen[1] == 0);
   // First two bytes are new; previously read bytes keep their original value.
   read(A, 4, Seen);
-  const unsigned char Before[] = {9, 0, 9, 0};
+  const unsigned char Before[] = {15, 0, 9, 0};
   assert(std::memcmp(Seen, Before, 4) == 0);
   const unsigned char Written[] = {21, 22, 23, 24};
   // Two input bytes are overwritten and two unseen bytes are written first.
   write(A + 2, Written, 4);
   read(A, 8, Seen);
-  const unsigned char After[] = {9, 0, 21, 22, 23, 24, 0, 0};
+  const unsigned char After[] = {15, 0, 21, 22, 23, 24, 0, 0};
   assert(std::memcmp(Seen, After, 8) == 0);
   const unsigned char Again[] = {31, 32, 33, 34};
   write(A, Again, 4);
@@ -42,7 +43,7 @@ static void trace(Factory &F) {
 }
 
 int main(int, char **Argv) {
-  auto G = createGenerationFactory({1, 1, 64, 1});
+  auto G = createGenerationFactory({1, 1, 64, 1, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   trace(F);

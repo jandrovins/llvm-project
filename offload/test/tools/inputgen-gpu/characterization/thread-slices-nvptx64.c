@@ -4,21 +4,22 @@
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=thread_slices %t.bc -o %t.linked.bc
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.linked.bc -o %t.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.ptx -o %t.image
-// RUN: %inputgen-gpu generate %t.image --num-teams=2 --num-threads=3 --objects-per-thread=4 --object-bytes=64 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=2 --num-threads=3 --objects-per-thread=4 --object-bytes=64 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.image --num-teams=1 --num-threads=1 --objects-per-thread=1 --object-bytes=8 --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 //
+// Odd IDs read an input: seed 0 gives threads 1, 3 and 5 the values 6, 12 and 9.
 // GEN:      {{^}}result[0] = 100{{$}}
-// GEN-NEXT: {{^}}result[1] = 110{{$}}
+// GEN-NEXT: {{^}}result[1] = 107{{$}}
 // GEN-NEXT: {{^}}result[2] = 102{{$}}
-// GEN-NEXT: {{^}}result[3] = 112{{$}}
+// GEN-NEXT: {{^}}result[3] = 115{{$}}
 // GEN-NEXT: {{^}}result[4] = 104{{$}}
 // GEN-NEXT: {{^}}result[5] = 114{{$}}
 // GEN-NOT: result[
 // REP:      {{^}}replay result[0] = 100{{$}}
-// REP-NEXT: {{^}}replay result[1] = 110{{$}}
+// REP-NEXT: {{^}}replay result[1] = 107{{$}}
 // REP-NEXT: {{^}}replay result[2] = 102{{$}}
-// REP-NEXT: {{^}}replay result[3] = 112{{$}}
+// REP-NEXT: {{^}}replay result[3] = 115{{$}}
 // REP-NEXT: {{^}}replay result[4] = 104{{$}}
 // REP-NEXT: {{^}}replay result[5] = 114{{$}}
 // REP-NOT: result[

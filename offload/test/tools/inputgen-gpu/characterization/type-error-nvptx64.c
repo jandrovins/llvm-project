@@ -7,11 +7,11 @@
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=wrong_width %t.bc -o %t.wrong.bc
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.wrong.bc -o %t.wrong.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.wrong.ptx -o %t.wrong.image
-// RUN: %inputgen-gpu generate %t.recorded.image --inputgen-data %t.record | FileCheck %s --check-prefix=GEN
-// RUN: %not %inputgen-gpu generate %t.wrong.image --inputgen-data %t.unused 2>&1 | FileCheck %s --check-prefix=TYPE
+// RUN: %inputgen-gpu generate --seed=0 %t.recorded.image --inputgen-data %t.record | FileCheck %s --check-prefix=GEN
+// RUN: %not %inputgen-gpu generate --seed=0 %t.wrong.image --inputgen-data %t.unused 2>&1 | FileCheck %s --check-prefix=TYPE
 // RUN: %not %inputgen-gpu replay %t.wrong.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=TYPE
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
-// GEN: {{^}}result[0] = 9{{$}}
+// GEN: {{^}}result[0] = 5{{$}}
 // TYPE: device GPU thread 0 reported InputGen factory error 5
 
 int recorded(int *P) { return *P; }

@@ -33,8 +33,11 @@ static unsigned read(char *P) {
   return *static_cast<unsigned *>(__ig_pre_load(P, 0, 4, 4, 1));
 }
 
+// What seed 0 gives each thread for the same field: thread I uses seed I.
+static const unsigned Generated[6] = {5, 9, 9, 1, 14, 8};
+
 int main(int, char **Argv) {
-  auto G = createGenerationFactory({2, 3, 64, 2});
+  auto G = createGenerationFactory({2, 3, 64, 2, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   char *Arguments[6];
@@ -43,7 +46,7 @@ int main(int, char **Argv) {
     Arguments[I] = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
     assert(Arguments[I]);
     char *P = pointer(Arguments[I]);
-    assert(read(P) == 9);
+    assert(read(P) == Generated[I]);
     *static_cast<unsigned *>(__ig_pre_store(P, 0, 4, 4, 1)) = 100 + I;
     __ig_store_result(100 + I, INPUTGEN_GPU_VALUE_INTEGER);
   }
@@ -81,7 +84,7 @@ int main(int, char **Argv) {
   for (unsigned N = 6; N; --N) {
     select(N - 1);
     char *A = static_cast<char *>(__ig_prepare_thread(Replay.data(), 8));
-    assert(A && read(pointer(A)) == 9 && !__ig_error_pending());
+    assert(A && read(pointer(A)) == Generated[N - 1] && !__ig_error_pending());
     if (N > 1) {
       Results = inspectThreadResults(Replay);
       assert(!Results && Results.error().message() ==
