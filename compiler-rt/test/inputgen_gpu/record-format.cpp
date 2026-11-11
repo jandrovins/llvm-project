@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 7 record, strict parsing of malformed
+// Pin the exact bytes of a version 9 record, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -61,8 +61,9 @@ static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  for (uint32_t V : {8, 1, 2, 3})   // Version, teams, threads, slots.
+  for (uint32_t V : {9, 1, 2, 3})   // Version, teams, threads, slots.
     put(B, V, 4);
+  put(B, 5, 8); // Seed.
   // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
   // offset 0}. The table's other entry is unused.
   putSliceHeader(B, 2);
@@ -89,7 +90,7 @@ enum : size_t {
   ObjectBytesAt = 8,
   VersionAt = 16,
   NumTeamsAt = 20,
-  Slice0At = 32,
+  Slice0At = 40,
   ErrorAt = Slice0At + 4,
   ObjectCountAt = Slice0At + 8,
   ResultKindAt = Slice0At + 12,
@@ -130,7 +131,7 @@ static InputGenGPUFactorySliceHeader *sliceHeader(Factory &F, uint32_t Thread) {
 }
 
 static Factory generate() {
-  auto G = createGenerationFactory({1, 2, 64, 3});
+  auto G = createGenerationFactory({1, 2, 64, 3, /*Seed=*/5});
   assert(G);
   Factory F = std::move(G).value();
   // The host only runs as thread 0.
@@ -183,11 +184,12 @@ static void checkReplayFactory() {
   assert(R);
   Factory F = std::move(R).value();
   assert(F.Config.NumThreads == 2 && F.Config.ObjectBytes == 64 &&
-         F.Config.ObjectsPerThread == 3);
+         F.Config.ObjectsPerThread == 3 && F.Config.Seed == 5);
   const InputGenGPUFactoryHeader *Layout = headerOf(F);
   auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
   assert(Header->Mode == INPUTGEN_MODE_REPLAY);
-  assert(Header->ThreadsPerTeam == 2 && Header->NumGPUThreads == 2);
+  assert(Header->ThreadsPerTeam == 2 && Header->NumGPUThreads == 2 &&
+         Header->Seed == 5);
 
   InputGenGPUFactorySliceHeader *S0 = sliceHeader(F, 0);
   assert(S0->ObjectCount == 2);
@@ -343,6 +345,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 4), Invalid);
   rejects(with32(Good, VersionAt, 6), Invalid);
   rejects(with32(Good, VersionAt, 7), Invalid);
+  rejects(with32(Good, VersionAt, 8), Invalid);
   rejects(Good + "x", Invalid);
 
   // Geometry and argument size.

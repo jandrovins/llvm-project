@@ -56,6 +56,10 @@ cl::opt<uint32_t> ObjectsPerThreadOpt(
     "objects-per-thread",
     cl::desc("Objects per GPU thread, including the argument object"),
     cl::init(4));
+cl::opt<uint64_t>
+    SeedOpt("seed",
+            cl::desc("Seed of generated values; GPU thread I uses seed + I"),
+            cl::init(0));
 
 // Report a failure, and give the tool's exit code.
 int fail(const Twine &Message) {
@@ -85,7 +89,7 @@ int runInputGenGPU() {
       IsGenerate ? inputgen_gpu::createGenerationFactory(
                        {std::max(NumTeamsOpt.getValue(), 1u),
                         std::max(NumThreadsOpt.getValue(), 1u), ObjectBytesOpt,
-                        ObjectsPerThreadOpt})
+                        ObjectsPerThreadOpt, SeedOpt})
                  : inputgen_gpu::createReplayFactory(DataFilename.str().str());
   if (!FactoryOrErr)
     return fail(FactoryOrErr.error().message());

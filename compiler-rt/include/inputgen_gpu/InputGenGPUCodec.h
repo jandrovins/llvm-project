@@ -23,6 +23,8 @@ struct FactoryConfig {
   uint32_t NumThreads = 1;
   uint64_t ObjectBytes = 0;
   uint32_t ObjectsPerThread = 4;
+  // Generation gives GPU thread I the seed Seed + I.
+  uint64_t Seed = 0;
 };
 
 class Error {

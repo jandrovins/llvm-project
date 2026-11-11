@@ -70,7 +70,8 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
                                      Config.NumThreads,
                                      numGPUThreads(Config),
                                      Config.ObjectsPerThread,
-                                     Config.ObjectBytes};
+                                     Config.ObjectBytes,
+                                     Config.Seed};
   Factory Value{
       Config, std::vector<uint8_t>(sliceOffset(Config, numGPUThreads(Config)))};
   std::memcpy(Value.data(), &Header, sizeof(Header));
@@ -174,7 +175,7 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
       Header.Version != INPUTGEN_GPU_FACTORY_VERSION)
     return Invalid;
   FactoryConfig Config{Header.NumTeams, Header.NumThreads, Header.ObjectBytes,
-                       Header.ObjectsPerThread};
+                       Header.ObjectsPerThread, Header.Seed};
   if (!isValidGeometry(Config))
     return Invalid;
 
@@ -256,7 +257,8 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
                                        INPUTGEN_GPU_FACTORY_VERSION,
                                        Config.NumTeams,
                                        Config.NumThreads,
-                                       Config.ObjectsPerThread};
+                                       Config.ObjectsPerThread,
+                                       Config.Seed};
   File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
   File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
   File.close();
