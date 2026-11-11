@@ -77,8 +77,8 @@ int main(int, char **Argv) {
     for (unsigned Threads : {1, 3})
       for (uint64_t ObjectBytes : {8, 24, 128})
         for (unsigned Slots : {1, 2, 5}) {
-          auto G =
-              createGenerationFactory({Teams, Threads, ObjectBytes, Slots});
+          auto G = createGenerationFactory(
+              {Teams, Threads, ObjectBytes, Slots, /*Seed=*/0});
           assert(G);
           Factory F = std::move(G).value();
           checkSlices(F);

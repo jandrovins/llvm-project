@@ -18,10 +18,11 @@ int main(int, char **Argv) {
   for (uint64_t ObjectBytes : {8, 24, 128}) {
     for (uint32_t Slots : {1, 2, 5}) {
       uint64_t SliceBytes = 32 + 16 * (Slots - 1) + 3 * ObjectBytes * Slots;
-      auto Multi = createGenerationFactory({3, 2, ObjectBytes, Slots});
+      auto Multi =
+          createGenerationFactory({3, 2, ObjectBytes, Slots, /*Seed=*/0});
       assert(Multi && Multi.value().size() == 40 + 6 * SliceBytes);
 
-      auto G = createGenerationFactory({1, 1, ObjectBytes, Slots});
+      auto G = createGenerationFactory({1, 1, ObjectBytes, Slots, /*Seed=*/0});
       assert(G);
       Factory F = std::move(G).value();
       assert(F.size() == 40 + SliceBytes);

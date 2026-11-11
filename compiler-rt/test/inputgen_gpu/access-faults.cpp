@@ -30,7 +30,7 @@ struct Slice {
 };
 
 static Factory makeFactory() {
-  auto G = createGenerationFactory({1, 1, ObjectBytes, 3});
+  auto G = createGenerationFactory({1, 1, ObjectBytes, 3, /*Seed=*/0});
   assert(G);
   return std::move(G).value();
 }
@@ -83,7 +83,7 @@ static void passesThrough(Slice &S, char *Address, int32_t AddressSpace = 0) {
 // In a two-thread factory, the factory header and the other thread's slice are
 // error 3 for both callbacks in both modes. On the host the runtime is thread 0.
 static void otherSliceAndHeaderFault() {
-  auto G = createGenerationFactory({1, 2, ObjectBytes, 3});
+  auto G = createGenerationFactory({1, 2, ObjectBytes, 3, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   auto *Layout = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());

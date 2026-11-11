@@ -15,7 +15,7 @@ using namespace inputgen_gpu;
 static int Global = 37;
 
 int main(int, char **Argv) {
-  auto G = createGenerationFactory({1, 1, 64, 2});
+  auto G = createGenerationFactory({1, 1, 64, 2, /*Seed=*/0});
   assert(G);
   Factory Generated = std::move(G).value();
   assert(__ig_prepare_thread(Generated.data(), 8));

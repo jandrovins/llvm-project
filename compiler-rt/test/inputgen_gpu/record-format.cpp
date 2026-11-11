@@ -254,7 +254,7 @@ static void checkReplayMismatches() {
 
   // One thread, so that the error is what inspection sees. Arguments that do not
   // fit the recorded object size and ones that do are both error 1.
-  auto G = createGenerationFactory({1, 1, 16, 2});
+  auto G = createGenerationFactory({1, 1, 16, 2, /*Seed=*/0});
   assert(G);
   Factory One = std::move(G).value();
   assert(__ig_prepare_thread(One.data(), 8));
