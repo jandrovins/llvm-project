@@ -15,7 +15,7 @@
 // RUN: %not %inputgen-gpu replay %t.unseen.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=UNSEEN
 // RUN: %not %inputgen-gpu replay %t.different.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=LAYOUT
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
-// GEN: result[0] = 5
+// GEN: result[0] = 12
 // UNSEEN: device GPU thread 0 reported InputGen factory error 4
 // LAYOUT: device GPU thread 0 reported InputGen factory error 1
 int original(int *p) { return p[0]; }

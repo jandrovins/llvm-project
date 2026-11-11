@@ -217,16 +217,25 @@ static uint64_t mix(uint64_t X) {
 }
 
 // Fabricate the value of an unseen input. It depends only on the thread's seed
-// and the accessed field, not on the order of loads. Values are small, so that
-// they work as sizes and indices: integers are 0 to 15, and floating-point
-// values are multiples of 1/16 from 0 to 15.9375, exact in both formats.
+// and the accessed field, not on the order of loads. Integers are from IntMin
+// to IntMax, so the user can keep sizes and indices small and positive, and are
+// truncated to the access. Floating-point values are one of 513 evenly spaced
+// points from FloatMin to FloatMax: multiples of 1/16 with the default -16 to
+// 16, exact in both formats.
 static uint64_t generatedBits(const InputGenGPUFactoryHeader *Factory,
                               const ObjectAccess *Access, int32_t ValueKind) {
   uint64_t Seed = Factory->Seed + threadIndex(Factory);
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
   uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
-  if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER)
-    return Random % 16;
+  if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
+    // The span of a full int64_t range does not fit, so use the bits as they
+    // are.
+    uint64_t Span = (uint64_t)Factory->IntMax - (uint64_t)Factory->IntMin;
+    return (uint64_t)Factory->IntMin +
+           (Span == UINT64_MAX ? Random : Random % (Span + 1));
+  }
+  double Point = Factory->FloatMin + (Factory->FloatMax - Factory->FloatMin) *
+                                         (double)(Random % 513) / 512.0;
   union {
     float Float;
     double Double;
@@ -234,10 +243,10 @@ static uint64_t generatedBits(const InputGenGPUFactoryHeader *Factory,
     uint64_t DoubleBits;
   } Value;
   if (ValueKind == INPUTGEN_GPU_VALUE_FLOAT) {
-    Value.Float = (float)(Random % 256) / 16.0f;
+    Value.Float = (float)Point;
     return Value.FloatBits;
   }
-  Value.Double = (double)(Random % 256) / 16.0;
+  Value.Double = Point;
   return Value.DoubleBits;
 }
 

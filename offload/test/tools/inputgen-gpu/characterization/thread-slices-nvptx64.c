@@ -8,20 +8,20 @@
 // RUN: %inputgen-gpu replay %t.image --num-teams=1 --num-threads=1 --objects-per-thread=1 --object-bytes=8 --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 //
-// Odd IDs read an input: seed 0 gives threads 1, 3 and 5 the values 6, 12 and 9.
+// Odd IDs read an input: seed 0 gives threads 1, 3 and 5 the values 15, 11 and 15.
 // GEN:      {{^}}result[0] = 100{{$}}
-// GEN-NEXT: {{^}}result[1] = 107{{$}}
+// GEN-NEXT: {{^}}result[1] = 116{{$}}
 // GEN-NEXT: {{^}}result[2] = 102{{$}}
-// GEN-NEXT: {{^}}result[3] = 115{{$}}
+// GEN-NEXT: {{^}}result[3] = 114{{$}}
 // GEN-NEXT: {{^}}result[4] = 104{{$}}
-// GEN-NEXT: {{^}}result[5] = 114{{$}}
+// GEN-NEXT: {{^}}result[5] = 120{{$}}
 // GEN-NOT: result[
 // REP:      {{^}}replay result[0] = 100{{$}}
-// REP-NEXT: {{^}}replay result[1] = 107{{$}}
+// REP-NEXT: {{^}}replay result[1] = 116{{$}}
 // REP-NEXT: {{^}}replay result[2] = 102{{$}}
-// REP-NEXT: {{^}}replay result[3] = 115{{$}}
+// REP-NEXT: {{^}}replay result[3] = 114{{$}}
 // REP-NEXT: {{^}}replay result[4] = 104{{$}}
-// REP-NEXT: {{^}}replay result[5] = 114{{$}}
+// REP-NEXT: {{^}}replay result[5] = 120{{$}}
 // REP-NOT: result[
 
 struct Node {

@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 9u
+#define INPUTGEN_GPU_FACTORY_VERSION 10u
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -47,8 +47,14 @@ typedef struct InputGenGPUFactoryHeader {
   // Total per-GPU-thread object capacity, including argument object zero.
   uint32_t ObjectsPerThread;
   uint64_t ObjectBytes;
-  // Generation gives GPU thread I the seed Seed + I.
+  // Generation gives GPU thread I the seed Seed + I, and makes integers from
+  // IntMin to IntMax and floating-point values from FloatMin to FloatMax, all
+  // inclusive.
   uint64_t Seed;
+  int64_t IntMin;
+  int64_t IntMax;
+  double FloatMin;
+  double FloatMax;
 } InputGenGPUFactoryHeader;
 
 // Connects one pointer field, the pointer-sized bytes at FieldOffset in the
@@ -145,8 +151,12 @@ typedef struct InputGenGPUInputFileHeader {
   uint32_t NumTeams;
   uint32_t NumThreads;
   uint32_t ObjectsPerThread;
-  // The seed the input was generated with, to generate it again.
+  // The seed and ranges the input was generated with, to generate it again.
   uint64_t Seed;
+  int64_t IntMin;
+  int64_t IntMax;
+  double FloatMin;
+  double FloatMax;
 } InputGenGPUInputFileHeader;
 
 // Stable InputGen GPU value kinds, of accessed values and of results.  Do not

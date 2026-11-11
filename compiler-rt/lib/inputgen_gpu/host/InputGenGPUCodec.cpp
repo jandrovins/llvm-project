@@ -10,6 +10,7 @@
 
 #include "../inputgen_gpu_runtime_internal.h"
 
+#include <cfloat>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -48,6 +49,12 @@ bool isValidGeometry(const FactoryConfig &Config) {
              inputgenGPUSliceBytes(Config.ObjectsPerThread, Config.ObjectBytes);
 }
 
+// Every value of a floating-point range must be finite as a float too.
+bool isValidFloatRange(const FactoryConfig &Config) {
+  return Config.FloatMin >= -FLT_MAX && Config.FloatMax <= FLT_MAX &&
+         Config.FloatMin <= Config.FloatMax;
+}
+
 uint64_t sliceOffset(const FactoryConfig &Config, uint32_t ThreadIndex) {
   return inputgenGPUSliceOffset(Config.ObjectsPerThread, Config.ObjectBytes,
                                 ThreadIndex);
@@ -71,7 +78,11 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
                                      numGPUThreads(Config),
                                      Config.ObjectsPerThread,
                                      Config.ObjectBytes,
-                                     Config.Seed};
+                                     Config.Seed,
+                                     Config.IntMin,
+                                     Config.IntMax,
+                                     Config.FloatMin,
+                                     Config.FloatMax};
   Factory Value{
       Config, std::vector<uint8_t>(sliceOffset(Config, numGPUThreads(Config)))};
   std::memcpy(Value.data(), &Header, sizeof(Header));
@@ -83,6 +94,13 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
 Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
   if (!isValidGeometry(Config))
     return Error("invalid InputGen factory layout");
+  if (Config.IntMin > Config.IntMax)
+    return Error("invalid integer range: minimum " +
+                 std::to_string(Config.IntMin) + " is above maximum " +
+                 std::to_string(Config.IntMax));
+  if (!isValidFloatRange(Config))
+    return Error("invalid floating-point range: it must be finite in float "
+                 "and its minimum must not be above its maximum");
   return makeFactory(Config, INPUTGEN_MODE_GENERATE);
 }
 
@@ -174,9 +192,12 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   if (Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
       Header.Version != INPUTGEN_GPU_FACTORY_VERSION)
     return Invalid;
-  FactoryConfig Config{Header.NumTeams, Header.NumThreads, Header.ObjectBytes,
-                       Header.ObjectsPerThread, Header.Seed};
-  if (!isValidGeometry(Config))
+  FactoryConfig Config{
+      Header.NumTeams,         Header.NumThreads, Header.ObjectBytes,
+      Header.ObjectsPerThread, Header.Seed,       Header.IntMin,
+      Header.IntMax,           Header.FloatMin,   Header.FloatMax};
+  if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
+      !isValidFloatRange(Config))
     return Invalid;
 
   // Check the size before allocating, so that a corrupt record cannot claim
@@ -258,7 +279,11 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
                                        Config.NumTeams,
                                        Config.NumThreads,
                                        Config.ObjectsPerThread,
-                                       Config.Seed};
+                                       Config.Seed,
+                                       Config.IntMin,
+                                       Config.IntMax,
+                                       Config.FloatMin,
+                                       Config.FloatMax};
   File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
   File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
   File.close();

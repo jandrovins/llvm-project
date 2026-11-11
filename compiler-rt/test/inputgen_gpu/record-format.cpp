@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 9 record, strict parsing of malformed
+// Pin the exact bytes of a version 10 record, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -61,22 +61,26 @@ static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  for (uint32_t V : {9, 1, 2, 3})   // Version, teams, threads, slots.
+  for (uint32_t V : {10, 1, 2, 3})  // Version, teams, threads, slots.
     put(B, V, 4);
-  put(B, 5, 8); // Seed.
+  put(B, 5, 8);                  // Seed.
+  put(B, uint64_t(-3), 8);       // IntMin.
+  put(B, 20, 8);                 // IntMax.
+  put(B, 0xc030000000000000, 8); // FloatMin, -16.0.
+  put(B, 0x4030000000000000, 8); // FloatMax, 16.0.
   // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
   // offset 0}. The table's other entry is unused.
   putSliceHeader(B, 2);
   for (uint32_t V : {0, 0, 1, 0, 0, 0, 0, 0})
     put(B, V, 4);
   // Object 0: the pointer field at 0 is excluded, and 8..14 is input.
-  // Seed 5 gives thread 0 the values 11 and 9 here, 8 at object 1's offset 0,
-  // and 11.0 at its offset 16.
-  putObject(B, {{8, Bytes("\x0b\0\0\0\x09\0", 6)}});
+  // Seed 5 and integers -3 to 20 give thread 0 the values 0 and 14 here, 13 at
+  // object 1's offset 0, and 4.875 at its offset 16.
+  putObject(B, {{8, Bytes("\0\0\0\0\x0e\0", 6)}});
   // Object 1: the input at 0 was later overwritten, and 16..24 is a double. The
   // write-before-read bytes at 8 are not input.
-  putObject(
-      B, {{0, Bytes("\x08\0\0\0", 4)}, {16, Bytes("\0\0\0\0\0\0\x26\x40", 8)}});
+  putObject(B, {{0, Bytes("\x0d\0\0\0", 4)},
+                {16, Bytes("\0\0\0\0\0\x80\x13\x40", 8)}});
   putObject(B, {}); // Never allocated.
   // Thread 1: one object, so no relations, and one input byte.
   putSliceHeader(B, 1);
@@ -92,7 +96,11 @@ enum : size_t {
   ObjectBytesAt = 8,
   VersionAt = 16,
   NumTeamsAt = 20,
-  Slice0At = 40,
+  IntMinAt = 40,
+  IntMaxAt = 48,
+  FloatMinAt = 56,
+  FloatMaxAt = 64,
+  Slice0At = 72,
   ErrorAt = Slice0At + 4,
   ObjectCountAt = Slice0At + 8,
   ResultKindAt = Slice0At + 12,
@@ -133,7 +141,8 @@ static InputGenGPUFactorySliceHeader *sliceHeader(Factory &F, uint32_t Thread) {
 }
 
 static Factory generate() {
-  auto G = createGenerationFactory({1, 2, 64, 3, /*Seed=*/5});
+  auto G = createGenerationFactory(
+      {1, 2, 64, 3, /*Seed=*/5, /*IntMin=*/-3, /*IntMax=*/20});
   assert(G);
   Factory F = std::move(G).value();
   // The host only runs as thread 0.
@@ -186,12 +195,14 @@ static void checkReplayFactory() {
   assert(R);
   Factory F = std::move(R).value();
   assert(F.Config.NumThreads == 2 && F.Config.ObjectBytes == 64 &&
-         F.Config.ObjectsPerThread == 3 && F.Config.Seed == 5);
+         F.Config.ObjectsPerThread == 3 && F.Config.Seed == 5 &&
+         F.Config.IntMin == -3 && F.Config.IntMax == 20);
   const InputGenGPUFactoryHeader *Layout = headerOf(F);
   auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
   assert(Header->Mode == INPUTGEN_MODE_REPLAY);
   assert(Header->ThreadsPerTeam == 2 && Header->NumGPUThreads == 2 &&
-         Header->Seed == 5);
+         Header->Seed == 5 && Header->IntMin == -3 && Header->IntMax == 20 &&
+         Header->FloatMin == -16 && Header->FloatMax == 16);
 
   InputGenGPUFactorySliceHeader *S0 = sliceHeader(F, 0);
   assert(S0->ObjectCount == 2);
@@ -209,11 +220,11 @@ static void checkReplayFactory() {
     bool IsInput = I >= 8 && I < 14;
     assert(Mask0[I] == (IsInput ? INPUTGEN_GPU_BYTE_INPUT : 0));
   }
-  assert(Object0[8] == 11 && Object0[12] == 9);
+  assert(Object0[8] == 0 && Object0[12] == 14);
   // The overwritten input keeps the value it had when it was read.
   const char *Object1 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
                                                        Layout->ObjectBytes, 1);
-  assert(Object1[0] == 8 &&
+  assert(Object1[0] == 13 &&
          Object1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
   assert(Object1[Layout->ObjectBytes + 8] == 0);
 
@@ -290,12 +301,12 @@ static void checkReplayMismatches() {
 // A byte's first read decides that it is input, whatever happens to it later.
 static void checkInputKept() {
   // A pointer load of bytes already read as an integer.
-  // Seed 0 gives the field at 0 the value 15.
+  // Seed 0 gives the field at 0 the value 5.
   auto G = createGenerationFactory({1, 1, 64, 2, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 15);
+  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 5);
   __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   std::string Name = Path + ".kept-input";
   assert(!writeGenerationRecord(Name, F));
@@ -303,7 +314,7 @@ static void checkInputKept() {
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 15);
+  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 5);
   char *Target = *static_cast<char **>(
       __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
   assert(Target == A + 3 * 64);
@@ -320,12 +331,17 @@ static void checkInputKept() {
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) == 15);
+  assert(*static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) == 5);
   assert(!__ig_error_pending());
 }
 
 static Bytes with32(Bytes B, size_t At, uint32_t Value) {
   std::memcpy(&B[At], &Value, 4);
+  return B;
+}
+
+static Bytes with64(Bytes B, size_t At, int64_t Value) {
+  std::memcpy(&B[At], &Value, 8);
   return B;
 }
 
@@ -349,6 +365,14 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 6), Invalid);
   rejects(with32(Good, VersionAt, 7), Invalid);
   rejects(with32(Good, VersionAt, 8), Invalid);
+  rejects(with32(Good, VersionAt, 9), Invalid);
+  // An integer range whose minimum is above its maximum.
+  rejects(with64(Good, IntMinAt, 21), Invalid);
+  rejects(with64(Good, IntMaxAt, -4), Invalid);
+  // A floating-point range whose minimum is above its maximum, or that is not
+  // finite as a float: 17.0, and 1e39.
+  rejects(with64(Good, FloatMinAt, 0x4031000000000000), Invalid);
+  rejects(with64(Good, FloatMaxAt, 0x48078287f49c4a1d), Invalid);
   rejects(Good + "x", Invalid);
 
   // Geometry and argument size.

@@ -15,37 +15,38 @@
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
 // Each thread generates its own strides, zone count and node index from its
-// seed, so each sums different nodes. With seed 0, threads 7 to 10 get a zone
-// count no larger than their zone, so they have no zone and report 0.
+// seed, so each sums different nodes. With seed 0, threads 1, 2 and 7 to 10 get
+// a zone count no larger than their zone, so they have no zone and report 0.
+// Generated values can be negative, and so can a sum.
 //
 // The input is overwritten before the launch ends, and a replay that did not
 // restore the recorded input would not report the same values.
 //
-// GENERATE:      {{^}}result[0] = 580{{$}}
-// GENERATE-NEXT: {{^}}result[1] = 535{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 499{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 642{{$}}
-// GENERATE-NEXT: {{^}}result[4] = 742{{$}}
-// GENERATE-NEXT: {{^}}result[5] = 848{{$}}
-// GENERATE-NEXT: {{^}}result[6] = 515{{$}}
+// GENERATE:      {{^}}result[0] = 479{{$}}
+// GENERATE-NEXT: {{^}}result[1] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[2] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[3] = -354{{$}}
+// GENERATE-NEXT: {{^}}result[4] = 137{{$}}
+// GENERATE-NEXT: {{^}}result[5] = 342{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 56{{$}}
 // GENERATE-NEXT: {{^}}result[7] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[8] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[9] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[10] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[11] = 502{{$}}
+// GENERATE-NEXT: {{^}}result[11] = 56{{$}}
 //
-// REPLAY:      {{^}}replay result[0] = 580{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = 535{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 499{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 642{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = 742{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = 848{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = 515{{$}}
+// REPLAY:      {{^}}replay result[0] = 479{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = -354{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = 137{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = 342{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 56{{$}}
 // REPLAY-NEXT: {{^}}replay result[7] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[8] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[9] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[10] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[11] = 502{{$}}
+// REPLAY-NEXT: {{^}}replay result[11] = 56{{$}}
 //
 // The 4 objects are the arguments, ZoneValues, Nodes, and ZoneToNode.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2

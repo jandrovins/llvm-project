@@ -8,6 +8,11 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.image --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.image --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
 //
+// Invalid value ranges are rejected before the image is even read.
+// RUN: %not %inputgen-gpu generate %t.no-such-image --int-min=5 --int-max=4 2>&1 | FileCheck --check-prefix=INT-RANGE %s
+// RUN: %not %inputgen-gpu generate %t.no-such-image --float-min=1 --float-max=0 2>&1 | FileCheck --check-prefix=FLOAT-RANGE %s
+// RUN: %not %inputgen-gpu generate %t.no-such-image --float-max=1e39 2>&1 | FileCheck --check-prefix=FLOAT-RANGE %s
+//
 // Zero teams and threads mean one of each.
 // RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
 //
@@ -27,7 +32,9 @@
 // MODE: invalid mode 'record'; expected 'generate' or 'replay'
 // IMAGE: failed to read image file
 // LAYOUT: invalid InputGen factory layout
-// ONE: result[0] = 5
+// INT-RANGE: invalid integer range: minimum 5 is above maximum 4
+// FLOAT-RANGE: invalid floating-point range
+// ONE: result[0] = 12
 // ONE-NOT: result[1]
 // SMALL: device GPU thread 0 reported InputGen factory error 1
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2

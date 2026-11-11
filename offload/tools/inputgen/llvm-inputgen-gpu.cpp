@@ -60,6 +60,20 @@ cl::opt<uint64_t>
     SeedOpt("seed",
             cl::desc("Seed of generated values; GPU thread I uses seed + I"),
             cl::init(0));
+cl::opt<int64_t> IntMinOpt("int-min",
+                           cl::desc("Smallest generated integer, inclusive"),
+                           cl::init(inputgen_gpu::FactoryConfig().IntMin));
+cl::opt<int64_t> IntMaxOpt("int-max",
+                           cl::desc("Largest generated integer, inclusive"),
+                           cl::init(inputgen_gpu::FactoryConfig().IntMax));
+cl::opt<double>
+    FloatMinOpt("float-min",
+                cl::desc("Smallest generated float or double, inclusive"),
+                cl::init(inputgen_gpu::FactoryConfig().FloatMin));
+cl::opt<double>
+    FloatMaxOpt("float-max",
+                cl::desc("Largest generated float or double, inclusive"),
+                cl::init(inputgen_gpu::FactoryConfig().FloatMax));
 
 // Report a failure, and give the tool's exit code.
 int fail(const Twine &Message) {
@@ -89,7 +103,8 @@ int runInputGenGPU() {
       IsGenerate ? inputgen_gpu::createGenerationFactory(
                        {std::max(NumTeamsOpt.getValue(), 1u),
                         std::max(NumThreadsOpt.getValue(), 1u), ObjectBytesOpt,
-                        ObjectsPerThreadOpt, SeedOpt})
+                        ObjectsPerThreadOpt, SeedOpt, IntMinOpt, IntMaxOpt,
+                        FloatMinOpt, FloatMaxOpt})
                  : inputgen_gpu::createReplayFactory(DataFilename.str().str());
   if (!FactoryOrErr)
     return fail(FactoryOrErr.error().message());

@@ -34,7 +34,7 @@ static unsigned read(char *P) {
 }
 
 // What seed 0 gives each thread for the same field: thread I uses seed I.
-static const unsigned Generated[6] = {5, 9, 9, 1, 14, 8};
+static const unsigned Generated[6] = {12, 8, 14, 8, 0, 15};
 
 int main(int, char **Argv) {
   auto G = createGenerationFactory({2, 3, 64, 2, /*Seed=*/0});

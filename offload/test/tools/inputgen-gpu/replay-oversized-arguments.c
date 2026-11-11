@@ -14,7 +14,7 @@
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
-// GENERATE: result[0] = 5
+// GENERATE: result[0] = 12
 // FITS: device GPU thread 0 reported InputGen factory error 1
 
 int recorded(int *P) { return *P; }

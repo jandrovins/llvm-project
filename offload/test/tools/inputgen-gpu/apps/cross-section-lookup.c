@@ -4,29 +4,31 @@
 // scratch for this test.
 //
 // RUN: %inputgen-gpu-build lookup -O0 %s %t
-// RUN: %inputgen-gpu generate --seed=18 %t.image --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.image --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
 // RUN: %inputgen-gpu replay %t.image --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
 //
 // The result is a weak oracle, so also check the record is reproducible.
-// RUN: %inputgen-gpu generate --seed=18 %t.image --inputgen-data %t.again --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.image --inputgen-data %t.again --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192
 // RUN: cmp %t.inputgen %t.again
 //
-// RUN: %inputgen-gpu generate --seed=18 %t.image --inputgen-data %t.threads --num-teams=2 --num-threads=2 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE-THREADS %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.image --inputgen-data %t.threads --num-teams=2 --num-threads=2 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE-THREADS %s
 // RUN: %inputgen-gpu replay %t.image --inputgen-data %t.threads --num-threads=1 | FileCheck --check-prefix=REPLAY-THREADS %s
 //
-// RUN: %not %inputgen-gpu generate --seed=18 %t.image --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=6 --object-bytes=8192 2>&1 | FileCheck --check-prefix=CAPACITY %s
-// RUN: %not %inputgen-gpu generate --seed=18 %t.image --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --objects-per-thread=7 2>&1 | FileCheck --check-prefix=BOUNDS %s
+// RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.image --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=6 --object-bytes=8192 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.image --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=256 2>&1 | FileCheck --check-prefix=BOUNDS %s
 //
 // At -O1 the local arrays get lifetime markers, which the pass accepts.
 // RUN: %inputgen-gpu-build lookup -O1 %s %t.o1
-// RUN: %inputgen-gpu generate --seed=18 %t.o1.image --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.o1.image --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
 // RUN: %inputgen-gpu replay %t.o1.image --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
-// Generated sizes and indices are 0 to 15, and with many seeds one of them
-// sends some thread outside its 8192-byte objects, which is error 3. With seed
-// 18 all four threads of the launch below stay inside, and no channel is NaN.
+// The kernel needs GridKind in {0, 1, 2}, a non-negative Energy, and sizes
+// whose products fit an object; with the default ranges most seeds break one of
+// these and get error 3. Integers 1 to 3 and floating-point values from 0 keep
+// all four threads of the launches below inside their objects with seed 0, and
+// no channel is NaN.
 //
 // GENERATE: {{^}}result[0] = 0{{$}}
 // REPLAY: {{^}}replay result[0] = 0{{$}}
@@ -45,7 +47,7 @@
 // UnifiedEnergies, which this path never dereferences.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
-// With seed 18 the lookup reaches past the end of a 1024-byte object.
+// With these values the lookup reaches past the end of a 256-byte object.
 // BOUNDS: device GPU thread 0 reported InputGen factory error 3
 
 #define NUM_CHANNELS 5

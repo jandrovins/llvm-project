@@ -51,7 +51,7 @@ static void checkSlices(Factory &F) {
       assert(Object + 3 * C.ObjectBytes == F.data() + F.size());
     uint8_t *Last = Object + (C.ObjectsPerThread == 1 ? 8 : C.ObjectBytes) - 1;
     assert(*static_cast<uint8_t *>(
-               __ig_pre_load(Last, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) < 16);
+               __ig_pre_load(Last, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) <= 16);
     *static_cast<uint8_t *>(
         __ig_pre_store(Last, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) = 40 + I;
     LastBytes.push_back(Last);

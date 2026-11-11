@@ -2,7 +2,7 @@
 // return attribute says (unsigned char and bool are zero-extended), float with
 // %.9g and double with %.17g, the shortest formats that read back exactly. An
 // unsigned int has no attribute, so a value above INT_MAX prints as negative.
-// Seed 0 gives every argument the integer 15 or the floating-point 11.9375.
+// Seed 0 gives every argument the integer 5 or the floating-point 7.6875.
 // RUN: %inputgen-gpu-build negative -O0 %s %t.negative
 // RUN: %inputgen-gpu generate --seed=0 %t.negative.image --inputgen-data=%t.negative.record | FileCheck %s --check-prefix=NEGATIVE-GEN
 // RUN: %inputgen-gpu replay %t.negative.image --inputgen-data=%t.negative.record | FileCheck %s --check-prefix=NEGATIVE-REP
@@ -22,18 +22,18 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.precise.image --inputgen-data=%t.precise.record | FileCheck %s --check-prefix=PRECISE-GEN
 // RUN: %inputgen-gpu replay %t.precise.image --inputgen-data=%t.precise.record | FileCheck %s --check-prefix=PRECISE-REP
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
-// NEGATIVE-GEN: {{^}}result[0] = -15{{$}}
-// NEGATIVE-REP: {{^}}replay result[0] = -15{{$}}
-// WRAPPED-GEN: {{^}}result[0] = -15{{$}}
-// WRAPPED-REP: {{^}}replay result[0] = -15{{$}}
-// NARROW-GEN: {{^}}result[0] = 215{{$}}
-// NARROW-REP: {{^}}replay result[0] = 215{{$}}
-// SMALL-GEN: {{^}}result[0] = -15{{$}}
-// SMALL-REP: {{^}}replay result[0] = -15{{$}}
-// TENTH-GEN: {{^}}result[0] = 1.19375002{{$}}
-// TENTH-REP: {{^}}replay result[0] = 1.19375002{{$}}
-// PRECISE-GEN: {{^}}result[0] = 1.1937500000000001{{$}}
-// PRECISE-REP: {{^}}replay result[0] = 1.1937500000000001{{$}}
+// NEGATIVE-GEN: {{^}}result[0] = -5{{$}}
+// NEGATIVE-REP: {{^}}replay result[0] = -5{{$}}
+// WRAPPED-GEN: {{^}}result[0] = -5{{$}}
+// WRAPPED-REP: {{^}}replay result[0] = -5{{$}}
+// NARROW-GEN: {{^}}result[0] = 205{{$}}
+// NARROW-REP: {{^}}replay result[0] = 205{{$}}
+// SMALL-GEN: {{^}}result[0] = -5{{$}}
+// SMALL-REP: {{^}}replay result[0] = -5{{$}}
+// TENTH-GEN: {{^}}result[0] = 0.768750012{{$}}
+// TENTH-REP: {{^}}replay result[0] = 0.768750012{{$}}
+// PRECISE-GEN: {{^}}result[0] = 0.76875000000000004{{$}}
+// PRECISE-REP: {{^}}replay result[0] = 0.76875000000000004{{$}}
 
 int negative(int A) { return -A; }
 unsigned wrapped(unsigned A) { return 0u - A; }

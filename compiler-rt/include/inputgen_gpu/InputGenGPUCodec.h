@@ -23,8 +23,15 @@ struct FactoryConfig {
   uint32_t NumThreads = 1;
   uint64_t ObjectBytes = 0;
   uint32_t ObjectsPerThread = 4;
-  // Generation gives GPU thread I the seed Seed + I.
+  // Generation gives GPU thread I the seed Seed + I, and makes integers from
+  // IntMin to IntMax and floating-point values from FloatMin to FloatMax, all
+  // inclusive. This is the one place the default ranges are set; no single
+  // range suits every program, so tests set their own.
   uint64_t Seed = 0;
+  int64_t IntMin = 0;
+  int64_t IntMax = 16;
+  double FloatMin = -16;
+  double FloatMax = 16;
 };
 
 class Error {

@@ -44,25 +44,25 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.far.image --object-bytes=1032 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
-// With seed 0: fits() reads 15 + 2 + 12, too_many() 5 + 2 + 12 + 14, and
-// too_far() 7.
+// With seed 0: fits() reads 0 + 15 + 0, too_many() 12 + 15 + 0 + 7, and
+// too_far() 12.
 // NOEXT: serialized input = {{.*}}.dir.with.dot/program.inputgen{{$}}
-// NOEXT-NEXT: result[0] = 29{{$}}
+// NOEXT-NEXT: result[0] = 15{{$}}
 // NOEXT-NOT: {{.}}
 // MULTI: serialized input = {{.*}}.dir.with.dot/program.part.inputgen{{$}}
-// MULTI-NEXT: result[0] = 29{{$}}
+// MULTI-NEXT: result[0] = 15{{$}}
 // MULTI-NOT: {{.}}
 // EXPLICIT: serialized input = {{.*}}.explicit{{$}}
-// EXPLICIT-NEXT: result[0] = 29{{$}}
+// EXPLICIT-NEXT: result[0] = 15{{$}}
 // EXPLICIT-NOT: {{.}}
-// REPLAY: {{^}}replay result[0] = 29{{$}}
+// REPLAY: {{^}}replay result[0] = 15{{$}}
 // REPLAY-NOT: {{.}}
 // IMAGE: {{^}}llvm-inputgen-gpu: error: failed to read image file '{{.*}}.missing.image'{{$}}
 // WRITE: {{^}}llvm-inputgen-gpu: error: failed to open generated data file '{{.*}}/missing-dir/record'{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 // BOUNDS: device GPU thread 0 reported InputGen factory error 3
-// FOUR: result[0] = 33{{$}}
-// ONE: result[0] = 7{{$}}
+// FOUR: result[0] = 34{{$}}
+// ONE: result[0] = 12{{$}}
 
 int fits(int *A, int *B, int *C) { return A[255] + B[0] + C[0]; }
 int too_many(int *A, int *B, int *C, int *D) {
