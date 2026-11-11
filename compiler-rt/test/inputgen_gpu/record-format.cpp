@@ -369,8 +369,8 @@ static void checkMalformed(const Bytes &Good) {
   // An integer range whose minimum is above its maximum.
   rejects(with64(Good, IntMinAt, 21), Invalid);
   rejects(with64(Good, IntMaxAt, -4), Invalid);
-  // A floating-point range whose minimum is above its maximum, or that is not
-  // finite as a float: 17.0, and 1e39.
+  // A floating-point range whose minimum is above its maximum, or beyond 2^20:
+  // 17.0, and 1e39.
   rejects(with64(Good, FloatMinAt, 0x4031000000000000), Invalid);
   rejects(with64(Good, FloatMaxAt, 0x48078287f49c4a1d), Invalid);
   rejects(Good + "x", Invalid);

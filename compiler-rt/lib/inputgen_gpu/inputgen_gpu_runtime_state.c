@@ -218,24 +218,37 @@ static uint64_t mix(uint64_t X) {
 
 // Fabricate the value of an unseen input. It depends only on the thread's seed
 // and the accessed field, not on the order of loads. Integers are from IntMin
-// to IntMax, so the user can keep sizes and indices small and positive, and are
-// truncated to the access. Floating-point values are one of 513 evenly spaced
-// points from FloatMin to FloatMax: multiples of 1/16 with the default -16 to
-// 16, exact in both formats.
+// to IntMax, so the user can keep sizes and indices small and positive.
+// Floating-point values are multiples of 1/16 from FloatMin to FloatMax, exact
+// in both formats. The host checked that both ranges hold such values.
 static uint64_t generatedBits(const InputGenGPUFactoryHeader *Factory,
-                              const ObjectAccess *Access, int32_t ValueKind) {
+                              const ObjectAccess *Access, int64_t Size,
+                              int32_t ValueKind) {
   uint64_t Seed = Factory->Seed + threadIndex(Factory);
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
   uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
+    // Keep to what the access holds as a signed integer, so the value reads
+    // back unchanged. Every range has a value from -128 to 127.
+    int64_t Min = Factory->IntMin, Max = Factory->IntMax;
+    if (Size < 8) {
+      int64_t Limit = (int64_t)1 << (8 * Size - 1);
+      Min = Min < -Limit ? -Limit : Min;
+      Max = Max > Limit - 1 ? Limit - 1 : Max;
+    }
     // The span of a full int64_t range does not fit, so use the bits as they
     // are.
-    uint64_t Span = (uint64_t)Factory->IntMax - (uint64_t)Factory->IntMin;
-    return (uint64_t)Factory->IntMin +
-           (Span == UINT64_MAX ? Random : Random % (Span + 1));
+    uint64_t Span = (uint64_t)Max - (uint64_t)Min;
+    return (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
   }
-  double Point = Factory->FloatMin + (Factory->FloatMax - Factory->FloatMin) *
-                                         (double)(Random % 513) / 512.0;
+  // The sixteenths from the first at or above FloatMin to the last at or below
+  // FloatMax. They are within 2^24 of zero, so exact in a float.
+  double Lowest = Factory->FloatMin * 16, Highest = Factory->FloatMax * 16;
+  int64_t First = (int64_t)Lowest, Last = (int64_t)Highest;
+  First += First < Lowest;
+  Last -= Last > Highest;
+  double Point =
+      (double)(First + (int64_t)(Random % (uint64_t)(Last - First + 1))) / 16;
   union {
     float Float;
     double Double;
@@ -278,7 +291,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
-  uint64_t Bits = generatedBits(Factory, &Access, ValueKind);
+  uint64_t Bits = generatedBits(Factory, &Access, ValueSize, ValueKind);
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
       continue;

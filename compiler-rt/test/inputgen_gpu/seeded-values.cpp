@@ -1,8 +1,8 @@
 // Generated values vary between fields and depend only on the seed, the
 // ranges, the thread and the field: GPU thread I uses seed Seed + I. Integers
-// lie in their inclusive range, 0 to 16 by default; floating-point values are
-// 513 evenly spaced points of theirs, multiples of 1/16 from -16 to 16 by
-// default.
+// lie in their inclusive range, 0 to 16 by default, and in what their access
+// holds as a signed integer; floating-point values are the multiples of 1/16 in
+// theirs, -16 to 16 by default.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t
@@ -49,6 +49,36 @@ static std::vector<double> generate(FactoryConfig Config, unsigned ThreadIndex,
       Values.push_back(*static_cast<float *>(P));
     else
       Values.push_back(*static_cast<double *>(P));
+  }
+  assert(!__ig_error_pending());
+  return Values;
+}
+
+// The integers the given thread reads from the argument object's first Fields
+// fields of Size bytes, as signed integers of that size.
+static std::vector<int64_t> generateInts(FactoryConfig Config, int Size) {
+  Config.NumTeams = 1;
+  Config.NumThreads = 1;
+  Config.ObjectBytes = Fields * 8;
+  Config.ObjectsPerThread = 1;
+  auto G = createGenerationFactory(Config);
+  assert(G);
+  Factory F = std::move(G).value();
+  Thread = 0;
+  char *A = static_cast<char *>(__ig_prepare_thread(F.data(), Fields * 8));
+  assert(A);
+  std::vector<int64_t> Values;
+  for (unsigned I = 0; I < Fields; ++I) {
+    void *P =
+        __ig_pre_load(A + I * Size, 0, Size, Size, INPUTGEN_GPU_VALUE_INTEGER);
+    if (Size == 1)
+      Values.push_back(*static_cast<int8_t *>(P));
+    else if (Size == 2)
+      Values.push_back(*static_cast<int16_t *>(P));
+    else if (Size == 4)
+      Values.push_back(*static_cast<int32_t *>(P));
+    else
+      Values.push_back(*static_cast<int64_t *>(P));
   }
   assert(!__ig_error_pending());
   return Values;
@@ -108,6 +138,23 @@ int main() {
       generate(withRange(INT64_MIN, INT64_MAX), 0, INPUTGEN_GPU_VALUE_INTEGER);
   assert(!allEqual(Full) && !allIn(Full, -1000, 1000));
 
+  // An integer keeps to what its access holds as a signed integer, so it reads
+  // back as a value of the range.
+  for (int Size : {1, 2, 4, 8}) {
+    int64_t Limit = Size == 8 ? INT64_MAX : (int64_t(1) << (8 * Size - 1)) - 1;
+    for (std::pair<int64_t, int64_t> Range :
+         {std::pair<int64_t, int64_t>{0, 100000},
+          {-100000, -5},
+          {127, INT64_MAX},
+          {INT64_MIN, -128}}) {
+      std::vector<int64_t> Values =
+          generateInts(withRange(Range.first, Range.second), Size);
+      for (int64_t Value : Values)
+        assert(Value >= Range.first && Value <= Range.second &&
+               Value >= -Limit - 1 && Value <= Limit);
+    }
+  }
+
   // Floating-point values are multiples of 1/16 from -16 to 16 by default, and
   // include negative ones.
   for (int Kind : {INPUTGEN_GPU_VALUE_FLOAT, INPUTGEN_GPU_VALUE_DOUBLE}) {
@@ -124,6 +171,11 @@ int main() {
     assert(!allEqual(Values) && allIn(Values, -2, -1));
     Values = generate(withFloats(0.5, 0.5), 0, Kind);
     assert(allEqual(Values) && Values[0] == 0.5);
+    // Bounds that are not multiples of 1/16 hold the multiples between them.
+    Values = generate(withFloats(0.1, 0.15), 0, Kind);
+    assert(allEqual(Values) && Values[0] == 0.125);
+    Values = generate(withFloats(-16, 0.1), 0, Kind);
+    assert(allIn(Values, -16, 0.0625));
   }
 
   // The same seed, ranges and thread give the same values; another seed or
@@ -144,10 +196,21 @@ int main() {
   auto G = createGenerationFactory(Inverted);
   assert(!G && G.error().message() ==
                    "invalid integer range: minimum 5 is above maximum 4");
-  // So is a floating-point range with its minimum above its maximum, or one that
-  // is not finite as a float.
-  for (FactoryConfig Bad : {withFloats(1, 0), withFloats(0, 1e39),
-                            withFloats(-INFINITY, 0), withFloats(NAN, 0)}) {
+  // So is an integer range a one-byte access cannot hold.
+  for (FactoryConfig Bad :
+       {withRange(256, 256), withRange(4294967296, 4294967296),
+        withRange(128, 1000), withRange(-1000, -129)}) {
+    Bad.ObjectBytes = 8;
+    G = createGenerationFactory(Bad);
+    assert(!G && G.error().message() == "invalid integer range: it must "
+                                        "include a value from -128 to 127");
+  }
+  // So is a floating-point range with its minimum above its maximum, one beyond
+  // 2^20 or not finite, or one with no multiple of 1/16.
+  for (FactoryConfig Bad :
+       {withFloats(1, 0), withFloats(0, 1e39), withFloats(-INFINITY, 0),
+        withFloats(NAN, 0), withFloats(0.1, 0.1), withFloats(1e-50, 1e-50),
+        withFloats(0, 1 << 21)}) {
     Bad.ObjectBytes = 8;
     G = createGenerationFactory(Bad);
     assert(!G && G.error().message().find("invalid floating-point range") == 0);

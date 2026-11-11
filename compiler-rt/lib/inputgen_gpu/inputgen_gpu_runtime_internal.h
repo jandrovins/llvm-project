@@ -48,8 +48,8 @@ typedef struct InputGenGPUFactoryHeader {
   uint32_t ObjectsPerThread;
   uint64_t ObjectBytes;
   // Generation gives GPU thread I the seed Seed + I, and makes integers from
-  // IntMin to IntMax and floating-point values from FloatMin to FloatMax, all
-  // inclusive.
+  // IntMin to IntMax and floating-point multiples of 1/16 from FloatMin to
+  // FloatMax, all inclusive.
   uint64_t Seed;
   int64_t IntMin;
   int64_t IntMax;

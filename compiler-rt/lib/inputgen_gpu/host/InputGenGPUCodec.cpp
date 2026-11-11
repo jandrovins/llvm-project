@@ -10,7 +10,7 @@
 
 #include "../inputgen_gpu_runtime_internal.h"
 
-#include <cfloat>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -49,10 +49,18 @@ bool isValidGeometry(const FactoryConfig &Config) {
              inputgenGPUSliceBytes(Config.ObjectsPerThread, Config.ObjectBytes);
 }
 
-// Every value of a floating-point range must be finite as a float too.
+// The device fits integers to the access, so a one-byte access needs a value.
+bool isValidIntRange(const FactoryConfig &Config) {
+  return Config.IntMin <= Config.IntMax && Config.IntMin <= INT8_MAX &&
+         Config.IntMax >= INT8_MIN;
+}
+
+// The device generates multiples of 1/16, exact in a float within 2^20 of zero,
+// so the range must lie there and hold one.
 bool isValidFloatRange(const FactoryConfig &Config) {
-  return Config.FloatMin >= -FLT_MAX && Config.FloatMax <= FLT_MAX &&
-         Config.FloatMin <= Config.FloatMax;
+  const double Limit = 1 << 20;
+  return Config.FloatMin >= -Limit && Config.FloatMax <= Limit &&
+         std::ceil(Config.FloatMin * 16) <= std::floor(Config.FloatMax * 16);
 }
 
 uint64_t sliceOffset(const FactoryConfig &Config, uint32_t ThreadIndex) {
@@ -98,9 +106,12 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
     return Error("invalid integer range: minimum " +
                  std::to_string(Config.IntMin) + " is above maximum " +
                  std::to_string(Config.IntMax));
+  if (!isValidIntRange(Config))
+    return Error("invalid integer range: it must include a value from -128 to "
+                 "127");
   if (!isValidFloatRange(Config))
-    return Error("invalid floating-point range: it must be finite in float "
-                 "and its minimum must not be above its maximum");
+    return Error("invalid floating-point range: it must lie within -1048576 "
+                 "and 1048576 and include a multiple of 1/16");
   return makeFactory(Config, INPUTGEN_MODE_GENERATE);
 }
 
@@ -196,7 +207,7 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
       Header.NumTeams,         Header.NumThreads, Header.ObjectBytes,
       Header.ObjectsPerThread, Header.Seed,       Header.IntMin,
       Header.IntMax,           Header.FloatMin,   Header.FloatMax};
-  if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
+  if (!isValidGeometry(Config) || !isValidIntRange(Config) ||
       !isValidFloatRange(Config))
     return Invalid;
 
