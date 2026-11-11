@@ -26,9 +26,9 @@ struct FactoryConfig {
   // Generation gives GPU thread I the seed Seed + I, and makes integers from
   // IntMin to IntMax and floating-point multiples of 1/16 from FloatMin to
   // FloatMax, all inclusive. An integer keeps to what its access holds as a
-  // signed integer, so the integer range must include a value from -128 to 127;
-  // the floating-point range must lie within 2^20 of zero and include a
-  // multiple of 1/16. This is the one place the default ranges are set; no
+  // signed integer, and a load where no value of the range fits is error 5; the
+  // floating-point range must lie within 2^20 of zero and include a multiple of
+  // 1/16. This is the one place the default ranges are set; no
   // single range suits every program, so tests set their own.
   uint64_t Seed = 0;
   int64_t IntMin = 0;

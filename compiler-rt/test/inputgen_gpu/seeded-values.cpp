@@ -139,6 +139,27 @@ int main() {
   assert(!allEqual(Full) && !allIn(Full, -1000, 1000));
 
   // An integer keeps to what its access holds as a signed integer, so it reads
+  // back as a value of the range. Any range is accepted; a load that no value of
+  // it fits is error 5, and wider loads still get values.
+  for (std::pair<int64_t, int64_t> Range :
+       {std::pair<int64_t, int64_t>{256, 256}, {200, 1000}, {-1000, -129}}) {
+    auto G =
+        createGenerationFactory({1, 1, 64, 1, 7, Range.first, Range.second});
+    assert(G);
+    Factory F = std::move(G).value();
+    Thread = 0;
+    char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+    int32_t Wide = *static_cast<int32_t *>(
+        __ig_pre_load(A, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER));
+    assert(Wide >= Range.first && Wide <= Range.second);
+    assert(!__ig_error_pending());
+    __ig_pre_load(A + 8, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER);
+    auto Results = inspectThreadResults(F);
+    assert(Results &&
+           Results.value()[0].ErrorCode == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+  }
+
+  // An integer keeps to what its access holds as a signed integer, so it reads
   // back as a value of the range.
   for (int Size : {1, 2, 4, 8}) {
     int64_t Limit = Size == 8 ? INT64_MAX : (int64_t(1) << (8 * Size - 1)) - 1;
@@ -196,15 +217,6 @@ int main() {
   auto G = createGenerationFactory(Inverted);
   assert(!G && G.error().message() ==
                    "invalid integer range: minimum 5 is above maximum 4");
-  // So is an integer range a one-byte access cannot hold.
-  for (FactoryConfig Bad :
-       {withRange(256, 256), withRange(4294967296, 4294967296),
-        withRange(128, 1000), withRange(-1000, -129)}) {
-    Bad.ObjectBytes = 8;
-    G = createGenerationFactory(Bad);
-    assert(!G && G.error().message() == "invalid integer range: it must "
-                                        "include a value from -128 to 127");
-  }
   // So is a floating-point range with its minimum above its maximum, one beyond
   // 2^20 or not finite, or one with no multiple of 1/16.
   for (FactoryConfig Bad :

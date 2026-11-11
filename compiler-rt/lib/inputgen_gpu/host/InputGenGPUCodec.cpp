@@ -49,12 +49,6 @@ bool isValidGeometry(const FactoryConfig &Config) {
              inputgenGPUSliceBytes(Config.ObjectsPerThread, Config.ObjectBytes);
 }
 
-// The device fits integers to the access, so a one-byte access needs a value.
-bool isValidIntRange(const FactoryConfig &Config) {
-  return Config.IntMin <= Config.IntMax && Config.IntMin <= INT8_MAX &&
-         Config.IntMax >= INT8_MIN;
-}
-
 // The device generates multiples of 1/16, exact in a float within 2^20 of zero,
 // so the range must lie there and hold one.
 bool isValidFloatRange(const FactoryConfig &Config) {
@@ -106,9 +100,6 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
     return Error("invalid integer range: minimum " +
                  std::to_string(Config.IntMin) + " is above maximum " +
                  std::to_string(Config.IntMax));
-  if (!isValidIntRange(Config))
-    return Error("invalid integer range: it must include a value from -128 to "
-                 "127");
   if (!isValidFloatRange(Config))
     return Error("invalid floating-point range: it must lie within -1048576 "
                  "and 1048576 and include a multiple of 1/16");
@@ -207,7 +198,7 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
       Header.NumTeams,         Header.NumThreads, Header.ObjectBytes,
       Header.ObjectsPerThread, Header.Seed,       Header.IntMin,
       Header.IntMax,           Header.FloatMin,   Header.FloatMax};
-  if (!isValidGeometry(Config) || !isValidIntRange(Config) ||
+  if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
       !isValidFloatRange(Config))
     return Invalid;
 

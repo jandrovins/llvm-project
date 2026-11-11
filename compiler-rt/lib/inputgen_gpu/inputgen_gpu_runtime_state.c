@@ -216,30 +216,34 @@ static uint64_t mix(uint64_t X) {
   return X ^ (X >> 31);
 }
 
-// Fabricate the value of an unseen input. It depends only on the thread's seed
-// and the accessed field, not on the order of loads. Integers are from IntMin
-// to IntMax, so the user can keep sizes and indices small and positive.
-// Floating-point values are multiples of 1/16 from FloatMin to FloatMax, exact
-// in both formats. The host checked that both ranges hold such values.
-static uint64_t generatedBits(const InputGenGPUFactoryHeader *Factory,
-                              const ObjectAccess *Access, int64_t Size,
-                              int32_t ValueKind) {
+// Fabricate the value of an unseen input in Bits, and return whether there is
+// one. It depends only on the thread's seed and the accessed field, not on the
+// order of loads. Integers are from IntMin to IntMax, so the user can keep
+// sizes and indices small and positive, and keep to what the access holds as a
+// signed integer, so they read back unchanged; there is none when no value of
+// the range fits the access. Floating-point values are multiples of 1/16 from
+// FloatMin to FloatMax, exact in both formats; the host checked that the range
+// has one.
+static int generatedBits(const InputGenGPUFactoryHeader *Factory,
+                         const ObjectAccess *Access, int64_t Size,
+                         int32_t ValueKind, uint64_t *Bits) {
   uint64_t Seed = Factory->Seed + threadIndex(Factory);
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
   uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
-    // Keep to what the access holds as a signed integer, so the value reads
-    // back unchanged. Every range has a value from -128 to 127.
     int64_t Min = Factory->IntMin, Max = Factory->IntMax;
     if (Size < 8) {
       int64_t Limit = (int64_t)1 << (8 * Size - 1);
       Min = Min < -Limit ? -Limit : Min;
       Max = Max > Limit - 1 ? Limit - 1 : Max;
     }
+    if (Min > Max)
+      return 0;
     // The span of a full int64_t range does not fit, so use the bits as they
     // are.
     uint64_t Span = (uint64_t)Max - (uint64_t)Min;
-    return (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
+    *Bits = (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
+    return 1;
   }
   // The sixteenths from the first at or above FloatMin to the last at or below
   // FloatMax. They are within 2^24 of zero, so exact in a float.
@@ -257,10 +261,12 @@ static uint64_t generatedBits(const InputGenGPUFactoryHeader *Factory,
   } Value;
   if (ValueKind == INPUTGEN_GPU_VALUE_FLOAT) {
     Value.Float = (float)Point;
-    return Value.FloatBits;
+    *Bits = Value.FloatBits;
+  } else {
+    Value.Double = Point;
+    *Bits = Value.DoubleBits;
   }
-  Value.Double = Point;
-  return Value.DoubleBits;
+  return 1;
 }
 
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
@@ -291,12 +297,16 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
-  uint64_t Bits = generatedBits(Factory, &Access, ValueSize, ValueKind);
+  uint64_t Bits = 0;
+  int HasValue = generatedBits(Factory, &Access, ValueSize, ValueKind, &Bits);
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
     if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
       continue;
     if (Factory->Mode == INPUTGEN_MODE_REPLAY)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
+    // No value of the integer range fits this access.
+    if (!HasValue)
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
     Access.Data[I] = Access.Input[I] = (char)(Bits >> (I * 8));
     Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
