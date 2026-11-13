@@ -14,23 +14,23 @@
 // Each thread's result for seed 0, as generated and replayed. The values are
 // what seed 0 gives, not derived by hand.
 //
-// GENERATE: {{^}}result[0] = 3{{$}}
-// GENERATE-NEXT: {{^}}result[1] = 4{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 4{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 4{{$}}
-// GENERATE-NEXT: {{^}}result[4] = 7{{$}}
+// GENERATE: {{^}}result[0] = 4{{$}}
+// GENERATE-NEXT: {{^}}result[1] = 3{{$}}
+// GENERATE-NEXT: {{^}}result[2] = 3{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 5{{$}}
+// GENERATE-NEXT: {{^}}result[4] = 4{{$}}
 // GENERATE-NEXT: {{^}}result[5] = 6{{$}}
-// GENERATE-NEXT: {{^}}result[6] = 3{{$}}
-// GENERATE-NEXT: {{^}}result[7] = 1{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 4{{$}}
+// GENERATE-NEXT: {{^}}result[7] = 3{{$}}
 //
-// REPLAY: {{^}}replay result[0] = 3{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = 4{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 4{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 4{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = 7{{$}}
+// REPLAY: {{^}}replay result[0] = 4{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = 3{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = 3{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 5{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = 4{{$}}
 // REPLAY-NEXT: {{^}}replay result[5] = 6{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = 3{{$}}
-// REPLAY-NEXT: {{^}}replay result[7] = 1{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 4{{$}}
+// REPLAY-NEXT: {{^}}replay result[7] = 3{{$}}
 
 #include "gpu-thread-id.h"
 

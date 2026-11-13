@@ -767,7 +767,12 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
     Offsets Current = Reached.lookup(V);
     for (User *U : V->users()) {
       if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
-        if (GEP->getPointerOperand() != V) {
+        // Only an index into memory that may be input wants a small value:
+        // the factory never checks a local, a global or another address
+        // space, and K says nothing about their sizes.
+        Value *Base = GEP->getPointerOperand();
+        if (Base != V && Base->getType()->getPointerAddressSpace() == 0 &&
+            mayBeFactoryMemory(Base)) {
           Found.Index = true;
           Indices.push_back(V);
         }

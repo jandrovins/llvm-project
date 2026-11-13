@@ -8,6 +8,8 @@
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=objects -S %s | FileCheck %s --check-prefix=OBJECTS
 
 @table = internal global [64 x i32] zeroinitializer
+@shared = internal addrspace(3) global [64 x i32] poison
+@tableptr = internal global ptr null
 
 ; CHECK-LABEL: define {{.*}} @__ig_entry(
 ; One equality: the constant and the next value, so the branch can go either way.
@@ -122,6 +124,14 @@
 ; CHECK: %diamondlong = load i32, ptr [[P_diamondlong]]
 ; CHECK: [[P_diamondlongswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
 ; CHECK: %diamondlongswapped = load i32, ptr [[P_diamondlongswapped]]
+; Indices into memory that is never input give no hint: a local array, a global
+; array and a shared (address space 3) array.
+; CHECK: [[P_localindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %localindex = load i32, ptr [[P_localindex]]
+; CHECK: [[P_globalindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %globalindex = load i32, ptr [[P_globalindex]]
+; CHECK: [[P_sharedindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %sharedindex = load i32, ptr [[P_sharedindex]]
 ; The bound of a loop exit: at least one iteration.
 ; CHECK: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
 ; CHECK: %count = load i32, ptr [[P_count]]
@@ -191,7 +201,7 @@
 ; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
 ; OBJECTS: %l = load i32, ptr [[P_L]]
 
-define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %lastindex, i32 %lastphi, i32 %plusoffset, i32 %farbelow, i32 %decrement, i32 %twice, i32 %diamond, i32 %diamondswapped, i32 %diamondlong, i32 %diamondlongswapped, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {
+define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %lastindex, i32 %lastphi, i32 %plusoffset, i32 %farbelow, i32 %decrement, i32 %twice, i32 %diamond, i32 %diamondswapped, i32 %diamondlong, i32 %diamondlongswapped, i32 %localindex, i32 %globalindex, i32 %sharedindex, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {
 entry:
   call void @eq1(i32 %eq1)
   call void @eq3(i32 %eq3)
@@ -232,6 +242,9 @@ entry:
   %r.diamondswapped = call i32 @diamondswapped(i32 %diamondswapped, i1 %flag)
   %r.diamondlong = call i32 @diamondlong(i32 %diamondlong, i1 %flag)
   %r.diamondlongswapped = call i32 @diamondlongswapped(i32 %diamondlongswapped, i1 %flag)
+  %r.localindex = call i32 @localindex(i32 %localindex)
+  %r.globalindex = call i32 @globalindex(i32 %globalindex)
+  %r.sharedindex = call i32 @sharedindex(i32 %sharedindex)
   call void @count(i32 %count)
   %r.float = call i32 @float(float %float)
   %r.first = call i32 @first(i32 %first)
@@ -542,23 +555,25 @@ no:
 
 define internal i32 @index(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %m = mul nsw i32 %x, 30
   %a = add nsw i32 %m, 1
   %s = sext i32 %a to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @slot(i32 %x) #0 {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %bin.slot = alloca i64, align 8, addrspace(5)
   %bin = addrspacecast ptr addrspace(5) %bin.slot to ptr
   store i64 -1, ptr %bin, align 8
   %s = sext i32 %x to i64
   store i64 %s, ptr %bin, align 8
   %b = load i64, ptr %bin, align 8
-  %g = getelementptr inbounds i32, ptr @table, i64 %b
+  %g = getelementptr inbounds i32, ptr %tp, i64 %b
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
@@ -572,14 +587,16 @@ entry:
 
 define internal i32 @helper(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %o = call i64 @helper.offset(i32 %x)
-  %g = getelementptr inbounds i32, ptr @table, i64 %o
+  %g = getelementptr inbounds i32, ptr %tp, i64 %o
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @lastindex(i32 %x) #0 {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %last.slot = alloca i32, align 4, addrspace(5)
   %last.addr = addrspacecast ptr addrspace(5) %last.slot to ptr
   %last = sub nsw i32 %x, 1
@@ -587,13 +604,14 @@ entry:
   %l = load i32, ptr %last.addr, align 4
   %before = add nsw i32 %l, -1
   %s = sext i32 %before to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @lastphi(i32 %x, i1 %which) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %last = sub i32 %x, 1
   br i1 %which, label %a, label %b
 a:
@@ -603,31 +621,34 @@ b:
 join:
   %i = phi i32 [ %last, %a ], [ 3, %b ]
   %s = sext i32 %i to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @plusoffset(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %a = add i32 %x, 3
   %s = sext i32 %a to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @farbelow(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %a = sub i32 %x, 20
   %s = sext i32 %a to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @decrement(i32 %x) #0 {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %i.slot = alloca i32, align 4, addrspace(5)
   %i = addrspacecast ptr addrspace(5) %i.slot to ptr
   %first = sub nsw i32 %x, 1
@@ -639,7 +660,7 @@ cond:
   br i1 %c, label %body, label %end
 body:
   %s = sext i32 %v to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %e = load i32, ptr %g, align 4
   %d = sub nsw i32 %v, 1
   store i32 %d, ptr %i, align 4
@@ -656,16 +677,18 @@ entry:
 
 define internal i32 @twice(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %a = call i32 @previous(i32 %x)
   %b = call i32 @previous(i32 %a)
   %s = sext i32 %b to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @diamond(i32 %x, i1 %which) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %last = sub i32 %x, 1
   br i1 %which, label %left, label %right
 left:
@@ -695,13 +718,14 @@ join:
   %a18 = add i32 %a17, 0
   %a19 = add i32 %a18, 0
   %s = sext i32 %a19 to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @diamondswapped(i32 %x, i1 %which) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %last = sub i32 %x, 1
   br i1 %which, label %left, label %right
 join:
@@ -727,7 +751,7 @@ join:
   %a18 = add i32 %a17, 0
   %a19 = add i32 %a18, 0
   %s = sext i32 %a19 to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 left:
@@ -738,6 +762,7 @@ right:
 
 define internal i32 @diamondlong(i32 %x, i1 %which) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %last = sub i32 %x, 1
   br i1 %which, label %left, label %right
 left:
@@ -877,13 +902,14 @@ join:
   %a128 = add i32 %a127, 0
   %a129 = add i32 %a128, 0
   %s = sext i32 %a129 to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @diamondlongswapped(i32 %x, i1 %which) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %last = sub i32 %x, 1
   br i1 %which, label %left, label %right
 join:
@@ -1019,13 +1045,38 @@ join:
   %a128 = add i32 %a127, 0
   %a129 = add i32 %a128, 0
   %s = sext i32 %a129 to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 left:
   br label %join
 right:
   br label %join
+}
+
+define internal i32 @localindex(i32 %x) {
+entry:
+  %bins = alloca [64 x i32], align 4, addrspace(5)
+  %s = sext i32 %x to i64
+  %g = getelementptr inbounds [64 x i32], ptr addrspace(5) %bins, i64 0, i64 %s
+  %v = load i32, ptr addrspace(5) %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @globalindex(i32 %x) {
+entry:
+  %s = sext i32 %x to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @sharedindex(i32 %x) {
+entry:
+  %s = sext i32 %x to i64
+  %g = getelementptr inbounds i32, ptr addrspace(3) @shared, i64 %s
+  %v = load i32, ptr addrspace(3) %g, align 4
+  ret i32 %v
 }
 
 define internal void @count(i32 %n) {
@@ -1044,24 +1095,27 @@ end:
 
 define internal i32 @float(float %f) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %m = fmul float %f, 2.0
   %i = fptosi float %m to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %i
+  %g = getelementptr inbounds i32, ptr %tp, i64 %i
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @first(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %c = icmp eq i32 %x, 3
   %s = sext i32 %x to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
 
 define internal i32 @budget(i32 %x) {
 entry:
+  %tp = load ptr, ptr @tableptr, align 8
   %a0 = add i32 %x, 1
   %a1 = add i32 %a0, 1
   %a2 = add i32 %a1, 1
@@ -1363,7 +1417,7 @@ entry:
   %a298 = add i32 %a297, 1
   %a299 = add i32 %a298, 1
   %s = sext i32 %a299 to i64
-  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %g = getelementptr inbounds i32, ptr %tp, i64 %s
   %v = load i32, ptr %g, align 4
   ret i32 %v
 }
