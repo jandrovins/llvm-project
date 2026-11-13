@@ -103,13 +103,13 @@ Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                           valueKind(getLoadStoreType(&V)));
 }
 
-// Whether the callbacks handle a load or store of this type: a pointer load, or
-// a scalar whose value the runtime can fabricate. Atomic and volatile accesses
+// Whether the callbacks handle a load or store of this type: a pointer, or a
+// scalar whose value the runtime can fabricate. Atomic and volatile accesses
 // are handled like the others: an object belongs to one GPU thread, so there is
 // nothing to synchronize with, and the access itself keeps its ordering.
 bool hasCallbackType(Instruction &I) {
   Type *ValueTy = getLoadStoreType(&I);
-  return (isa<LoadInst>(I) && ValueTy->isPointerTy()) ||
+  return ValueTy->isPointerTy() ||
          isSupportedScalarType(ValueTy, I.getDataLayout());
 }
 
@@ -159,15 +159,6 @@ bool collectInstrumentedFunctions(Function *EntryFn,
       return warn(IIRB.Ctx, "InputGen GPU cannot instrument '" + Fn->getName() +
                                 "', reached from '" + EntryFn->getName() + "'");
     for (Instruction &I : instructions(Fn)) {
-      if (auto *Store = dyn_cast<StoreInst>(&I)) {
-        if (Store->getValueOperand()->getType()->isPointerTy() &&
-            mayBeFactoryMemory(Store->getPointerOperand()))
-          return warn(IIRB.Ctx,
-                      "InputGen GPU does not yet support pointer stores in '" +
-                          EntryFn->getName() +
-                          "'; logical relation updates must be implemented "
-                          "first");
-      }
       if (Value *Pointer = uncoveredAccessPointer(I);
           Pointer && mayBeFactoryMemory(Pointer))
         return warn(IIRB.Ctx, Twine("InputGen GPU does not support this ") +
