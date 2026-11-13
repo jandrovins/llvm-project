@@ -10,6 +10,7 @@
 #include "llvm/Transforms/IPO/Instrumentor.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
@@ -384,6 +385,9 @@ private:
   struct Extension {
     unsigned FromWidth;
     bool Signed;
+    bool operator==(const Extension &Other) const {
+      return FromWidth == Other.FromWidth && Signed == Other.Signed;
+    }
   };
   struct ExactValue {
     Value *V;
@@ -493,10 +497,18 @@ bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
     }
   };
 
-  SmallPtrSet<Value *, 16> Seen;
+  // A value reached through different extensions converts constants back
+  // differently, so each pair of value and path is visited once.
+  SmallVector<SmallVector<Extension, 2>> Paths;
+  DenseSet<std::pair<Value *, unsigned>> Seen;
   SmallVector<ExactValue> Worklist;
   auto Push = [&](Value *V, ArrayRef<Extension> Path) {
-    if (!Seen.insert(V).second)
+    auto Known = find_if(
+        Paths, [&](ArrayRef<Extension> Other) { return Other == Path; });
+    unsigned PathId = Known - Paths.begin();
+    if (Known == Paths.end())
+      Paths.emplace_back(Path);
+    if (!Seen.insert({V, PathId}).second)
       return true;
     Worklist.push_back({V, SmallVector<Extension, 2>(Path)});
     return spend();

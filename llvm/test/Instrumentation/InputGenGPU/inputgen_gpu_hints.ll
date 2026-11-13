@@ -65,6 +65,13 @@
 ; 200 as an i8 is -56.
 ; CHECK: [[P_zext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
 ; CHECK: %zext = load i8, ptr [[P_zext]]
+; One argument reaching a callee through two extensions: each path converts the
+; callee's constants back on its own, so 200 counts through the zext alone,
+; whichever cast comes first.
+; CHECK: [[P_twopaths:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
+; CHECK: %twopaths = load i8, ptr [[P_twopaths]]
+; CHECK: [[P_twopathsrev:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
+; CHECK: %twopathsrev = load i8, ptr [[P_twopathsrev]]
 ; The constant belongs to x + 1, not x.
 ; CHECK: [[P_plusone:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
 ; CHECK: %plusone = load i32, ptr [[P_plusone]]
@@ -129,7 +136,7 @@
 ; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
 ; OBJECTS: %l = load i32, ptr [[P_L]]
 
-define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %count, float %float, i32 %first, i32 %budget, i32 %recursive, i1 %flag) {
+define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %count, float %float, i32 %first, i32 %budget, i32 %recursive, i1 %flag) {
 entry:
   call void @eq1(i32 %eq1)
   call void @eq3(i32 %eq3)
@@ -152,6 +159,8 @@ entry:
   call void @spill(i32 %spill)
   call void @sext(i8 %sext)
   call void @zext(i8 %zext)
+  %r.twopaths = call i32 @twopaths(i8 %twopaths)
+  %r.twopathsrev = call i32 @twopathsrev(i8 %twopathsrev)
   call void @plusone(i32 %plusone)
   call void @trunc(i32 %trunc)
   call void @phi(i32 %phi)
@@ -401,6 +410,33 @@ yes:
   ret void
 no:
   ret void
+}
+
+define internal i32 @twopaths.compare(i32 %v) {
+entry:
+  %c = icmp eq i32 %v, 200
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+define internal i32 @twopaths(i8 %x) {
+entry:
+  %s = sext i8 %x to i32
+  %z = zext i8 %x to i32
+  %a = call i32 @twopaths.compare(i32 %s)
+  %b = call i32 @twopaths.compare(i32 %z)
+  %r = add i32 %a, %b
+  ret i32 %r
+}
+
+define internal i32 @twopathsrev(i8 %x) {
+entry:
+  %z = zext i8 %x to i32
+  %s = sext i8 %x to i32
+  %a = call i32 @twopaths.compare(i32 %s)
+  %b = call i32 @twopaths.compare(i32 %z)
+  %r = add i32 %a, %b
+  ret i32 %r
 }
 
 define internal void @plusone(i32 %x) {
