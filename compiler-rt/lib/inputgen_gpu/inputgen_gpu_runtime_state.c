@@ -403,3 +403,25 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   markNotInput(&Access, ValueSize);
   return Pointer;
 }
+
+void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size) {
+  InputGenGPUFactoryHeader *Factory = currentFactory();
+  InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
+  if (Size == 0 || PointerAS != 0)
+    return;
+  // A range starting outside the factory is left alone unless it reaches the
+  // factory: its distance to the factory, wrapping around the address space,
+  // is the most it may write.
+  if (!inFactory(Factory, Pointer, PointerAS)) {
+    if (Size > (uintptr_t)Factory - (uintptr_t)Pointer)
+      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return;
+  }
+  ObjectAccess Access;
+  if (Size > Factory->ObjectBytes ||
+      !findObject(Factory, Slice, Pointer, (int64_t)Size, 1, &Access)) {
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return;
+  }
+  markNotInput(&Access, (int64_t)Size);
+}

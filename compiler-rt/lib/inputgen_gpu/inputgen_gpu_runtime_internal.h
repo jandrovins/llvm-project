@@ -194,6 +194,9 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 // Replaces a factory-backed store address with checked object data memory.
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind);
+// Checks the Size bytes a memset is about to write and marks them written.
+// The range must lie wholly outside the factory or wholly in one object's data.
+void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size);
 
 #ifdef __cplusplus
 }
