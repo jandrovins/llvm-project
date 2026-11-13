@@ -409,11 +409,12 @@ void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size) {
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   if (Size == 0 || PointerAS != 0)
     return;
-  // A range starting outside the factory is left alone unless it reaches the
-  // factory: its distance to the factory, wrapping around the address space,
-  // is the most it may write.
+  // A range starting outside the factory is left alone unless it wraps around
+  // the address space or reaches the factory: its distance to the factory is
+  // the most it may write.
   if (!inFactory(Factory, Pointer, PointerAS)) {
-    if (Size > (uintptr_t)Factory - (uintptr_t)Pointer)
+    if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
+        Size > (uintptr_t)Factory - (uintptr_t)Pointer)
       fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return;
   }

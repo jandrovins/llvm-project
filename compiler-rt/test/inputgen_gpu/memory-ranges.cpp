@@ -1,6 +1,7 @@
 // __ig_pre_memset accepts a range wholly outside the factory or wholly inside
 // one live object's data, and marks the object's unseen bytes written; any
-// other range touching the factory is error 3, however large its size. The
+// other range touching the factory, or wrapping around the address space, is
+// error 3, however large its size. The
 // bytes a memset wrote are not input, so replay of the record runs the same
 // memset without needing them.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
@@ -88,6 +89,17 @@ int main(int, char **Argv) {
   // Into the factory from below, by one byte or by wrapping around.
   rejects(0, 101, /*Before=*/100);
   rejects(0, UINT64_MAX, /*Before=*/100);
+  // A range that wraps around the address space, though it ends below the
+  // factory.
+  F = generation();
+  __ig_prepare_thread(F.data(), 16);
+  __ig_pre_memset(reinterpret_cast<void *>(UINTPTR_MAX - 3), 0, 8);
+  assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+  // The last bytes of the address space, without wrapping.
+  F = generation();
+  __ig_prepare_thread(F.data(), 16);
+  __ig_pre_memset(reinterpret_cast<void *>(UINTPTR_MAX - 3), 0, 4);
+  assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_NONE);
   // Past the end of object 0's 16 argument bytes, or of an object.
   rejects(8, 9);
   rejects(0, 65);
