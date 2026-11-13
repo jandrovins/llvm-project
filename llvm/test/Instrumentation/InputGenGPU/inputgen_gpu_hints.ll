@@ -90,6 +90,23 @@
 ; An index a helper computes and returns.
 ; CHECK: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
 ; CHECK: %helper = load i32, ptr [[P_helper]]
+; An index that is the value minus a constant: the value is at least that
+; constant, through spills and extensions (x - 1, spilled, then - 1).
+; CHECK: [[P_lastindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 8)
+; CHECK: %lastindex = load i32, ptr [[P_lastindex]]
+; Through a PHI that may also take another value.
+; CHECK: [[P_lastphi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: %lastphi = load i32, ptr [[P_lastphi]]
+; Adding a constant needs nothing more.
+; CHECK: [[P_plusoffset:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: %plusoffset = load i32, ptr [[P_plusoffset]]
+; A constant above K: the interval is that constant alone.
+; CHECK: [[P_farbelow:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 20, i64 20)
+; CHECK: %farbelow = load i32, ptr [[P_farbelow]]
+; A counter decremented in a loop has too many offsets, so none count:
+; for (i = x - 1; i >= 0; --i) table[i].
+; CHECK: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: %decrement = load i32, ptr [[P_decrement]]
 ; The bound of a loop exit: at least one iteration.
 ; CHECK: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
 ; CHECK: %count = load i32, ptr [[P_count]]
@@ -121,6 +138,20 @@
 ; MAX4-LABEL: define {{.*}} @__ig_entry(
 ; MAX4: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
 ; MAX4: %index = load i32, ptr [[P_index]]
+; MAX4: [[P_slot:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: %slot = load i32, ptr [[P_slot]]
+; MAX4: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: %helper = load i32, ptr [[P_helper]]
+; MAX4: [[P_lastindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 4)
+; MAX4: %lastindex = load i32, ptr [[P_lastindex]]
+; MAX4: [[P_lastphi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: %lastphi = load i32, ptr [[P_lastphi]]
+; MAX4: [[P_plusoffset:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: %plusoffset = load i32, ptr [[P_plusoffset]]
+; MAX4: [[P_farbelow:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 20, i64 20)
+; MAX4: %farbelow = load i32, ptr [[P_farbelow]]
+; MAX4: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: %decrement = load i32, ptr [[P_decrement]]
 ; MAX4: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
 ; MAX4: %count = load i32, ptr [[P_count]]
 
@@ -139,7 +170,7 @@
 ; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
 ; OBJECTS: %l = load i32, ptr [[P_L]]
 
-define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {
+define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %lastindex, i32 %lastphi, i32 %plusoffset, i32 %farbelow, i32 %decrement, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {
 entry:
   call void @eq1(i32 %eq1)
   call void @eq3(i32 %eq3)
@@ -170,6 +201,11 @@ entry:
   %r.index = call i32 @index(i32 %index)
   %r.slot = call i32 @slot(i32 %slot)
   %r.helper = call i32 @helper(i32 %helper)
+  %r.lastindex = call i32 @lastindex(i32 %lastindex)
+  %r.lastphi = call i32 @lastphi(i32 %lastphi, i1 %flag)
+  %r.plusoffset = call i32 @plusoffset(i32 %plusoffset)
+  %r.farbelow = call i32 @farbelow(i32 %farbelow)
+  %r.decrement = call i32 @decrement(i32 %decrement)
   call void @count(i32 %count)
   %r.float = call i32 @float(float %float)
   %r.first = call i32 @first(i32 %first)
@@ -514,6 +550,76 @@ entry:
   %g = getelementptr inbounds i32, ptr @table, i64 %o
   %v = load i32, ptr %g, align 4
   ret i32 %v
+}
+
+define internal i32 @lastindex(i32 %x) #0 {
+entry:
+  %last.slot = alloca i32, align 4, addrspace(5)
+  %last.addr = addrspacecast ptr addrspace(5) %last.slot to ptr
+  %last = sub nsw i32 %x, 1
+  store i32 %last, ptr %last.addr, align 4
+  %l = load i32, ptr %last.addr, align 4
+  %before = add nsw i32 %l, -1
+  %s = sext i32 %before to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @lastphi(i32 %x, i1 %which) {
+entry:
+  %last = sub i32 %x, 1
+  br i1 %which, label %a, label %b
+a:
+  br label %join
+b:
+  br label %join
+join:
+  %i = phi i32 [ %last, %a ], [ 3, %b ]
+  %s = sext i32 %i to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @plusoffset(i32 %x) {
+entry:
+  %a = add i32 %x, 3
+  %s = sext i32 %a to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @farbelow(i32 %x) {
+entry:
+  %a = sub i32 %x, 20
+  %s = sext i32 %a to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @decrement(i32 %x) #0 {
+entry:
+  %i.slot = alloca i32, align 4, addrspace(5)
+  %i = addrspacecast ptr addrspace(5) %i.slot to ptr
+  %first = sub nsw i32 %x, 1
+  store i32 %first, ptr %i, align 4
+  br label %cond
+cond:
+  %v = load i32, ptr %i, align 4
+  %c = icmp sge i32 %v, 0
+  br i1 %c, label %body, label %end
+body:
+  %s = sext i32 %v to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %e = load i32, ptr %g, align 4
+  %d = sub nsw i32 %v, 1
+  store i32 %d, ptr %i, align 4
+  br label %cond
+end:
+  ret i32 0
 }
 
 define internal void @count(i32 %n) {

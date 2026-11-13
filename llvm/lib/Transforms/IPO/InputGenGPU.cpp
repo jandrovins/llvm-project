@@ -27,6 +27,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
 
 #include <limits>
@@ -398,6 +399,19 @@ private:
     SmallVector<APInt> Constants;
     bool Index = false;
     bool Count = false;
+    // The least value the load needs so that every index it reaches as
+    // itself minus a constant is not negative.
+    int64_t MinIndexed = 0;
+  };
+
+  // The constant offsets, from the load, of a value on the approximate walk:
+  // the value is the load plus one of them on some path. Arithmetic other than
+  // adding a constant gives none. A loop that keeps adding to a value, such as
+  // a counter, gives more than MaxOffsets, and then none count.
+  static constexpr unsigned MaxOffsets = 4;
+  struct Offsets {
+    SmallVector<int64_t, MaxOffsets> Known;
+    bool TooMany = false;
   };
 
   bool walkExact(LoadInst &Load, Uses &Found);
@@ -574,30 +588,88 @@ bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
 }
 
 bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
-  SmallPtrSet<Value *, 16> Seen;
+  DenseMap<Value *, Offsets> Reached;
   SmallVector<Value *> Worklist;
-  auto Push = [&](Value *V) {
-    if (!(V->getType()->isIntegerTy() || V->getType()->isFloatingPointTy()) ||
-        !Seen.insert(V).second)
+  // Reach V with the given offsets, or with none when Preserves is false;
+  // visit it again whenever what it is known to carry grows.
+  auto Push = [&](Value *V, const Offsets &From, bool Preserves,
+                  int64_t Add = 0) {
+    if (!(V->getType()->isIntegerTy() || V->getType()->isFloatingPointTy()))
+      return true;
+    auto [It, New] = Reached.try_emplace(V);
+    Offsets &To = It->second;
+    bool Grew = New;
+    if (Preserves && !To.TooMany) {
+      if (From.TooMany) {
+        To.TooMany = true;
+        To.Known.clear();
+        Grew = true;
+      }
+      for (int64_t Offset : From.Known) {
+        int64_t Sum;
+        if (To.TooMany || AddOverflow(Offset, Add, Sum) ||
+            is_contained(To.Known, Sum))
+          continue;
+        Grew = true;
+        if (To.Known.size() == MaxOffsets) {
+          To.TooMany = true;
+          To.Known.clear();
+        } else {
+          To.Known.push_back(Sum);
+        }
+      }
+    }
+    if (!Grew)
       return true;
     Worklist.push_back(V);
     return spend();
   };
-  if (!Push(&Load))
+  // The indices reached, to read their offsets once the walk is complete.
+  SmallVector<Value *> Indices;
+  Offsets AtLoad;
+  AtLoad.Known.push_back(0);
+  if (!Push(&Load, AtLoad, true))
     return false;
   while (!Worklist.empty()) {
     Value *V = Worklist.pop_back_val();
+    // A copy: pushing may grow the map.
+    Offsets Current = Reached.lookup(V);
     for (User *U : V->users()) {
       if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
-        Found.Index |= GEP->getPointerOperand() != V;
+        if (GEP->getPointerOperand() != V) {
+          Found.Index = true;
+          Indices.push_back(V);
+        }
       } else if (auto *Cmp = dyn_cast<ICmpInst>(U)) {
         Value *Other = Cmp->getOperand(Cmp->getOperand(0) == V ? 1 : 0);
         Found.Count |= !isa<Constant>(Other) && exitsLoop(*Cmp);
-      } else if (isa<BinaryOperator, UnaryOperator, CastInst, PHINode>(U)) {
-        if (!Push(U))
+      } else if (auto *Binary = dyn_cast<BinaryOperator>(U)) {
+        // V plus or minus a constant keeps an offset.
+        auto *C = dyn_cast<ConstantInt>(
+            Binary->getOperand(Binary->getOperand(0) == V ? 1 : 0));
+        bool Adds = Binary->getOpcode() == Instruction::Add;
+        bool Subtracts = Binary->getOpcode() == Instruction::Sub &&
+                         Binary->getOperand(0) == V;
+        if (C && C->getValue().getSignificantBits() <= 64 &&
+            (Adds || Subtracts)) {
+          int64_t Value = C->getSExtValue();
+          if (Subtracts && Value == std::numeric_limits<int64_t>::min()) {
+            if (!Push(U, Current, false))
+              return false;
+          } else if (!Push(U, Current, true, Adds ? Value : -Value)) {
+            return false;
+          }
+        } else if (!Push(U, Current, false)) {
+          return false;
+        }
+      } else if (isa<SExtInst, ZExtInst, TruncInst, PHINode>(U)) {
+        if (!Push(U, Current, true))
+          return false;
+      } else if (isa<UnaryOperator, CastInst>(U)) {
+        if (!Push(U, Current, false))
           return false;
       } else if (auto *Select = dyn_cast<SelectInst>(U)) {
-        if (Select->getCondition() != V && !Push(U))
+        if (Select->getCondition() != V && !Push(U, Current, true))
           return false;
       } else if (auto *Store = dyn_cast<StoreInst>(U)) {
         SmallVector<LoadInst *> Loads;
@@ -608,7 +680,7 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
         if (Local == Slot::NotLocal)
           continue;
         for (LoadInst *SlotLoad : Loads)
-          if (!Push(SlotLoad))
+          if (!Push(SlotLoad, Current, true))
             return false;
       } else if (auto *Ret = dyn_cast<ReturnInst>(U)) {
         // A helper's result, such as an index computed by a function.
@@ -616,16 +688,26 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
         for (User *FnUser : Fn->users())
           if (auto *Call = dyn_cast<CallBase>(FnUser);
               Call && Call->getCalledFunction() == Fn &&
-              Instrumented.contains(Call->getFunction()) && !Push(Call))
+              Instrumented.contains(Call->getFunction()) &&
+              !Push(Call, Current, true))
             return false;
       } else if (Function *Callee = instrumentedCallee(U)) {
         auto *Call = cast<CallBase>(U);
         for (unsigned I = 0; I < Call->arg_size(); ++I)
           if (Call->getArgOperand(I) == V && I < Callee->arg_size() &&
-              !Push(Callee->getArg(I)))
+              !Push(Callee->getArg(I), Current, true))
             return false;
       }
     }
+  }
+  // An index that is the load minus C needs the load to be at least C.
+  for (Value *Index : Indices) {
+    const Offsets &Final = Reached.lookup(Index);
+    if (Final.TooMany)
+      continue;
+    for (int64_t Offset : Final.Known)
+      if (Offset < 0 && Offset != std::numeric_limits<int64_t>::min())
+        Found.MinIndexed = std::max(Found.MinIndexed, -Offset);
   }
   return true;
 }
@@ -671,10 +753,15 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
     if (Span.ule(MaxConstantSpan))
       return ValueHint{Min.getSExtValue(), Max.getSExtValue()};
   }
+  // A size or an index from its least needed value; at least to K.
+  auto From = [&](int64_t Least) {
+    Least = std::max(Least, Found.MinIndexed);
+    return ValueHint{Least, std::max(Least, int64_t(Preferred))};
+  };
   if (Found.Count)
-    return ValueHint{1, int64_t(Preferred)};
+    return From(1);
   if (Found.Index)
-    return ValueHint{0, int64_t(Preferred)};
+    return From(0);
   return std::nullopt;
 }
 
