@@ -233,8 +233,9 @@ Type *copyFieldType(const MDNode *TBAAType, uint64_t Size, LLVMContext &Ctx,
 // !tbaa.struct clang puts on aggregate copies; by LangRef, bytes no field
 // covers are padding. Empty for a copy of length 0, and nothing for a copy
 // that is volatile, has a length that is not a constant of at most 64 bits, has
-// no !tbaa.struct, or has a field that is unsupported, not wholly inside the
-// copy, or overlapping the one before. The verifier checks none of the latter.
+// no !tbaa.struct or one with no field, or has a field that is unsupported, not
+// wholly inside the copy, or overlapping the one before. The verifier checks
+// none of the latter.
 std::optional<SmallVector<CopyField>> describeTypedCopy(MemCpyInst &Copy) {
   auto *LengthValue = dyn_cast<ConstantInt>(Copy.getLength());
   if (Copy.isVolatile() || !LengthValue || LengthValue->getBitWidth() > 64)
@@ -270,6 +271,9 @@ std::optional<SmallVector<CopyField>> describeTypedCopy(MemCpyInst &Copy) {
     Fields.push_back({FieldOffset, Ty, Tag});
     End = FieldOffset + FieldSize;
   }
+  // A nonzero copy with no field would be left in place unchecked.
+  if (Fields.empty())
+    return std::nullopt;
   return Fields;
 }
 
