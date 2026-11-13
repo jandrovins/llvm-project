@@ -3,7 +3,8 @@
 ; rejects the program: a copy without one, volatile, of variable length, a union
 ; or array region (omnipotent char wider than a byte), _Float16, a type of an
 ; unexpected size, a field outside the copy or overlapping the one before, a
-; null tag, a tag in the struct-path format, and every memmove. A copy between
+; null tag, a tag in the struct-path format, an unknown type even of size 0,
+; and every memmove. A copy between
 ; locals, or in another address space, is used directly.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/untyped.ll 2>&1 | FileCheck %s --check-prefix=COPY
@@ -17,6 +18,7 @@
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/null.ll 2>&1 | FileCheck %s --check-prefix=COPY
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/path.ll 2>&1 | FileCheck %s --check-prefix=COPY
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/move.ll 2>&1 | FileCheck %s --check-prefix=MOVE
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/unknown.ll 2>&1 | FileCheck %s --check-prefix=COPY
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/direct.ll 2>&1 | FileCheck %s --check-prefix=DIRECT
 ; COPY: warning: InputGen GPU cannot copy memory that may be input without the type of each field (a memcpy with !tbaa.struct of scalar fields, from -O1 and above) in 'entry'
 ; COPY-NOT: @__ig_entry
@@ -215,3 +217,15 @@ define void @entry(ptr %p) {
   call void @llvm.memmove.p3.p3.i64(ptr addrspace(3) @shared, ptr addrspace(3) %t, i64 4, i1 false)
   ret void
 }
+
+;--- unknown.ll
+target triple = "nvptx64-nvidia-cuda"
+define void @entry(ptr %d, ptr %s) {
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 8, i1 false), !tbaa.struct !0
+  ret void
+}
+!0 = !{i64 0, i64 0, !1}
+!1 = !{!2, !2, i64 0}
+!2 = !{!"unrecognized", !3, i64 0}
+!3 = !{!"omnipotent char", !4, i64 0}
+!4 = !{!"Simple C/C++ TBAA"}

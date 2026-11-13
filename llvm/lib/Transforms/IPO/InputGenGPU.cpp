@@ -220,7 +220,7 @@ Type *copyFieldType(const MDNode *TBAAType, uint64_t Size, LLVMContext &Ctx,
                           .Cases({"int", "float"}, 4)
                           .Cases({"long", "long long", "double"}, 8)
                           .Default(0);
-  if (Size != Expected)
+  if (!Expected || Size != Expected)
     return nullptr;
   if (Name == "float")
     return Type::getFloatTy(Ctx);
