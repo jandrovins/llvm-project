@@ -992,8 +992,9 @@ Value *slotValue(LoadInst &Load, DominatorTree &DT) {
 // constants added on the way: V is the result plus that constant.
 std::pair<Value *, int64_t> canonical(Value *V, DominatorTree &DT) {
   int64_t Added = 0;
-  // Each step strips one instruction, so a bound only guards against cycles
-  // through PHI-free self-referencing IR, which cannot occur in valid code.
+  // Each step strips one instruction or follows one spill to its stored value.
+  // A chain of spills can lead back to an earlier one (a local storing a value
+  // loaded from itself), so the steps are bounded.
   for (unsigned Step = 0; Step < 64; ++Step) {
     V = V->stripPointerCasts();
     if (isa<SExtInst, ZExtInst>(V)) {
