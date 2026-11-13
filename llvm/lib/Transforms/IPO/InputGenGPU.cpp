@@ -91,6 +91,63 @@ uint32_t valueKind(Type *Ty) {
   return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : Ty->isDoubleTy() ? 3 : 4;
 }
 
+constexpr uint32_t PointerKind = 4;
+
+// The access type of a TBAA access tag {base, access, offset} in clang's scalar
+// format, whose type nodes are {name, parent, ...}; null for anything else,
+// such as the struct-path format whose type nodes start with their parent.
+const MDNode *tbaaAccessType(const MDNode *Tag) {
+  if (!Tag || Tag->getNumOperands() < 3)
+    return nullptr;
+  auto *Type = dyn_cast<MDNode>(Tag->getOperand(1));
+  if (!Type || Type->getNumOperands() < 2 ||
+      !isa<MDString>(Type->getOperand(0)))
+    return nullptr;
+  return Type;
+}
+
+StringRef tbaaName(const MDNode *Type) {
+  return cast<MDString>(Type->getOperand(0))->getString();
+}
+
+// Whether a TBAA type is a pointer: clang makes every pointer type descend from
+// "any pointer". This is clang's convention, not LLVM's; another front end's
+// pointers are not recognized.
+bool isTBAAPointer(const MDNode *Type) {
+  // Type graphs are acyclic and shallow; the bound only guards malformed ones.
+  for (unsigned Depth = 0; Type && Depth < 16; ++Depth) {
+    if (Type->getNumOperands() < 2 || !isa<MDString>(Type->getOperand(0)))
+      return false;
+    if (tbaaName(Type) == "any pointer")
+      return true;
+    Type = dyn_cast<MDNode>(Type->getOperand(1));
+  }
+  return false;
+}
+
+bool hasTBAAPointer(const Instruction &I) {
+  return isTBAAPointer(tbaaAccessType(I.getMetadata(LLVMContext::MD_tbaa)));
+}
+
+// A load's kind. A 64-bit integer load copies a pointer, as InstCombine makes
+// of a small struct copy, when it is tagged as a pointer or its value is used
+// as one: converted by inttoptr, or stored under a pointer tag. Optimizations
+// that merge loads drop the load's own tag, so its users count too. Such a load
+// reads the field as a pointer: an unseen field then gets its object, never
+// generated bits.
+uint32_t loadKind(LoadInst &Load) {
+  Type *Ty = Load.getType();
+  if (Ty->isIntegerTy(64) &&
+      (hasTBAAPointer(Load) || any_of(Load.users(), [&](User *U) {
+         auto *Store = dyn_cast<StoreInst>(U);
+         return isa<IntToPtrInst>(U) ||
+                (Store && Store->getValueOperand() == &Load &&
+                 hasTBAAPointer(*Store));
+       })))
+    return PointerKind;
+  return valueKind(Ty);
+}
+
 // Added to an integer load's kind when the load reads one of a pair of
 // consecutive array elements bounding sizes, such as A[i] and A[i + 1]: the
 // runtime generates such an array ascending. It must equal
@@ -1144,8 +1201,8 @@ private:
       Callback->IRTArgs.back().GetterCB =
           [this](Value &V, Type &Ty, InstrumentationConfig &IConf,
                  InstrumentorIRBuilderTy &IIRB) -> Value * {
-        uint32_t Kind = valueKind(getLoadStoreType(&V));
-        if (hintFor(V).Ascending)
+        uint32_t Kind = loadKind(cast<LoadInst>(V));
+        if (Kind != PointerKind && hintFor(V).Ascending)
           Kind |= AscendingKind;
         return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
       };
