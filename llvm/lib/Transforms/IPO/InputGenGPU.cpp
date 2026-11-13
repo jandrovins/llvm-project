@@ -14,6 +14,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -27,6 +28,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -36,6 +38,11 @@
 
 using namespace llvm;
 using namespace llvm::instrumentor;
+
+#define DEBUG_TYPE "inputgen-gpu"
+
+STATISTIC(NumHintBudgetExhausted,
+          "Loads whose hint analysis ran out of budget and got no hint");
 
 static cl::opt<std::string> InputGenGPUEntryFunction(
     "inputgen-gpu-entry-function",
@@ -353,9 +360,14 @@ struct ValueHint {
 
 using HintMap = DenseMap<const LoadInst *, ValueHint>;
 
-// The most values the analysis of one load visits, across functions; past it
-// the load gets no hint, so a hint never depends on the order of the walk.
-constexpr unsigned HintBudget = 256;
+// The most work the analysis of one load does, across functions: each value
+// reached, each offset it carries, each user scanned and each switch case,
+// call argument and caller inspected costs one unit. Past it the load gets no
+// hint. The budget bounds the walks, not LLVM's own LoopInfo and dominator
+// tree.
+static cl::opt<unsigned> InputGenGPUHintBudget(
+    "inputgen-gpu-hint-budget", cl::Hidden, cl::init(1024),
+    cl::desc("Most work the hint analysis of one load may do"));
 
 // The widest set of comparison constants one hint covers.
 constexpr uint64_t MaxConstantSpan = 64;
@@ -418,8 +430,13 @@ private:
   bool walkApproximate(LoadInst &Load, Uses &Found);
   bool spend(unsigned Cost = 1) {
     Visited += Cost;
-    return Visited <= HintBudget;
+    return Visited <= InputGenGPUHintBudget;
   }
+  // Charges the scan of V's users: one unit per user, plus the switch cases,
+  // call arguments, comparison users and function callers the walks inspect
+  // for it. Each walk charges a value's scan once, the first time it scans
+  // it, so the total depends on what is reached, not on the order.
+  bool spendScan(Value &V);
   // Adds From's offsets to To. Each offset To gains costs one unit of the
   // budget, and a value with too many costs as much as MaxOffsets + 1, so the
   // total spent depends only on the walk's result, not its order.
@@ -530,6 +547,34 @@ bool HintAnalysis::merge(Offsets &To, const Offsets &From, bool &Grew) {
   return true;
 }
 
+bool HintAnalysis::spendScan(Value &V) {
+  // Uses of W, counted only as far as the budget left, so that counting
+  // costs no more than the budget allows.
+  auto UsesUpToBudget = [&](Value &W) {
+    unsigned Left = InputGenGPUHintBudget >= Visited
+                        ? InputGenGPUHintBudget - Visited + 1
+                        : 1;
+    unsigned Count = 0;
+    for (auto It = W.use_begin(); It != W.use_end() && Count < Left; ++It)
+      ++Count;
+    return Count;
+  };
+  for (User *U : V.users()) {
+    unsigned Cost = 1;
+    if (auto *Switch = dyn_cast<SwitchInst>(U))
+      Cost += Switch->getNumCases();
+    else if (auto *Call = dyn_cast<CallBase>(U))
+      Cost += Call->arg_size();
+    else if (isa<ICmpInst>(U))
+      Cost += UsesUpToBudget(*U);
+    else if (auto *Ret = dyn_cast<ReturnInst>(U))
+      Cost += UsesUpToBudget(*Ret->getFunction());
+    if (!spend(Cost))
+      return false;
+  }
+  return true;
+}
+
 bool HintAnalysis::exitsLoop(ICmpInst &Cmp) {
   LoopInfo &LI = FAM.getResult<LoopAnalysis>(*Cmp.getFunction());
   for (User *U : Cmp.users()) {
@@ -586,6 +631,8 @@ bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
   while (!Worklist.empty()) {
     ExactValue Current = Worklist.pop_back_val();
     Value *V = Current.V;
+    if (!spendScan(*V))
+      return false;
     for (User *U : V->users()) {
       if (auto *Cmp = dyn_cast<ICmpInst>(U)) {
         auto *C = dyn_cast<ConstantInt>(
@@ -711,8 +758,11 @@ bool HintAnalysis::summary(Function &Fn, unsigned ArgNo, Offsets &Result) {
   };
   if (!Push(Fn.getArg(ArgNo), single(0)))
     return false;
+  DenseSet<Value *> Scanned;
   while (!Worklist.empty()) {
     Value *V = Worklist.pop_back_val();
+    if (Scanned.insert(V).second && !spendScan(*V))
+      return false;
     Offsets Current = Reached.lookup(V);
     for (User *U : V->users()) {
       if (isa<ReturnInst>(U)) {
@@ -761,8 +811,11 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
   SmallVector<Value *> Indices;
   if (!Push(&Load, single(0)))
     return false;
+  DenseSet<Value *> Scanned;
   while (!Worklist.empty()) {
     Value *V = Worklist.pop_back_val();
+    if (Scanned.insert(V).second && !spendScan(*V))
+      return false;
     // A copy: pushing may grow the map.
     Offsets Current = Reached.lookup(V);
     for (User *U : V->users()) {
@@ -842,8 +895,12 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
   SlotScans.clear();
   Summaries.clear();
   Uses Found;
-  if ((IsInteger && !walkExact(Load, Found)) || !walkApproximate(Load, Found))
+  if ((IsInteger && !walkExact(Load, Found)) || !walkApproximate(Load, Found)) {
+    ++NumHintBudgetExhausted;
+    LLVM_DEBUG(dbgs() << "InputGenGPU: the hint budget ran out for " << Load
+                      << " in '" << Load.getFunction()->getName() << "'\n");
     return std::nullopt;
+  }
 
   uint64_t Preferred =
       std::min<uint64_t>(MaxPreferred, std::numeric_limits<int64_t>::max());
