@@ -414,14 +414,13 @@ private:
     return Callee;
   }
 
-  // The loads and stores of a local that nothing else uses, through address
-  // space casts; false if anything else uses it.
-  static bool slotAccesses(Value *Pointer, SmallVectorImpl<LoadInst *> &Loads,
-                           SmallVectorImpl<StoreInst *> &Stores);
-  // The local a store writes and the loads of it, if nothing else uses it.
-  static AllocaInst *storedSlot(StoreInst &Store, Value *V,
-                                SmallVectorImpl<LoadInst *> &Loads,
-                                SmallVectorImpl<StoreInst *> &Stores);
+  enum class Slot { Local, NotLocal, OverBudget };
+  // Whether a store of V writes a local that only loads and stores use,
+  // through address space casts, and if so those loads and stores. Each
+  // pointer visited counts against the budget.
+  Slot storedSlot(StoreInst &Store, Value *V,
+                  SmallVectorImpl<LoadInst *> &Loads,
+                  SmallVectorImpl<StoreInst *> &Stores);
   bool exitsLoop(ICmpInst &Cmp);
 
   FunctionAnalysisManager &FAM;
@@ -430,36 +429,36 @@ private:
   unsigned Visited = 0;
 };
 
-bool HintAnalysis::slotAccesses(Value *Pointer,
-                                SmallVectorImpl<LoadInst *> &Loads,
-                                SmallVectorImpl<StoreInst *> &Stores) {
-  for (User *U : Pointer->users()) {
-    if (auto *Load = dyn_cast<LoadInst>(U)) {
-      Loads.push_back(Load);
-    } else if (auto *Store = dyn_cast<StoreInst>(U);
-               Store && Store->getPointerOperand() == Pointer &&
-               Store->getValueOperand() != Pointer) {
-      Stores.push_back(Store);
-    } else if (isa<AddrSpaceCastInst>(U)) {
-      if (!slotAccesses(U, Loads, Stores))
-        return false;
-    } else if (!isa<LifetimeIntrinsic>(U)) {
-      return false;
+HintAnalysis::Slot
+HintAnalysis::storedSlot(StoreInst &Store, Value *V,
+                         SmallVectorImpl<LoadInst *> &Loads,
+                         SmallVectorImpl<StoreInst *> &Stores) {
+  if (Store.getValueOperand() != V)
+    return Slot::NotLocal;
+  auto *Local =
+      dyn_cast<AllocaInst>(Store.getPointerOperand()->stripPointerCasts());
+  if (!Local)
+    return Slot::NotLocal;
+  SmallVector<Value *> Pointers = {Local};
+  while (!Pointers.empty()) {
+    if (!spend())
+      return Slot::OverBudget;
+    Value *Pointer = Pointers.pop_back_val();
+    for (User *U : Pointer->users()) {
+      if (auto *Load = dyn_cast<LoadInst>(U)) {
+        Loads.push_back(Load);
+      } else if (auto *SlotStore = dyn_cast<StoreInst>(U);
+                 SlotStore && SlotStore->getPointerOperand() == Pointer &&
+                 SlotStore->getValueOperand() != Pointer) {
+        Stores.push_back(SlotStore);
+      } else if (isa<AddrSpaceCastInst>(U)) {
+        Pointers.push_back(U);
+      } else if (!isa<LifetimeIntrinsic>(U)) {
+        return Slot::NotLocal;
+      }
     }
   }
-  return true;
-}
-
-AllocaInst *HintAnalysis::storedSlot(StoreInst &Store, Value *V,
-                                     SmallVectorImpl<LoadInst *> &Loads,
-                                     SmallVectorImpl<StoreInst *> &Stores) {
-  if (Store.getValueOperand() != V)
-    return nullptr;
-  auto *Slot =
-      dyn_cast<AllocaInst>(Store.getPointerOperand()->stripPointerCasts());
-  if (!Slot || !slotAccesses(Slot, Loads, Stores))
-    return nullptr;
-  return Slot;
+  return Slot::Local;
 }
 
 bool HintAnalysis::exitsLoop(ICmpInst &Cmp) {
@@ -547,7 +546,10 @@ bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
         // An -O0 spill: one store, before every load of the same type.
         SmallVector<LoadInst *> Loads;
         SmallVector<StoreInst *> Stores;
-        if (!storedSlot(*Store, V, Loads, Stores) || Stores.size() != 1)
+        Slot Local = storedSlot(*Store, V, Loads, Stores);
+        if (Local == Slot::OverBudget)
+          return false;
+        if (Local == Slot::NotLocal || Stores.size() != 1)
           continue;
         DominatorTree &DT =
             FAM.getResult<DominatorTreeAnalysis>(*Store->getFunction());
@@ -600,7 +602,10 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
       } else if (auto *Store = dyn_cast<StoreInst>(U)) {
         SmallVector<LoadInst *> Loads;
         SmallVector<StoreInst *> Stores;
-        if (!storedSlot(*Store, V, Loads, Stores))
+        Slot Local = storedSlot(*Store, V, Loads, Stores);
+        if (Local == Slot::OverBudget)
+          return false;
+        if (Local == Slot::NotLocal)
           continue;
         for (LoadInst *SlotLoad : Loads)
           if (!Push(SlotLoad))
