@@ -14,10 +14,12 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/AttributeMask.h"
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -27,6 +29,7 @@
 #include "llvm/TargetParser/Triple.h"
 
 #include <limits>
+#include <optional>
 #include <type_traits>
 
 using namespace llvm;
@@ -40,6 +43,14 @@ static cl::opt<std::string> InputGenGPUEntryFunction(
 static cl::opt<std::string>
     InputGenGPURuntimeBitcode("inputgen-gpu-runtime-bitcode",
                               cl::desc("InputGen GPU runtime bitcode file"));
+
+static cl::opt<bool> InputGenGPUHints(
+    "inputgen-gpu-hints", cl::Hidden, cl::init(true),
+    cl::desc("Prefer generated values by how the program uses them"));
+
+static cl::opt<unsigned> InputGenGPUHintMax(
+    "inputgen-gpu-hint-max", cl::Hidden, cl::init(8),
+    cl::desc("Largest preferred value of a size or an index"));
 
 namespace {
 
@@ -340,6 +351,341 @@ struct ValueHint {
 
 using HintMap = DenseMap<const LoadInst *, ValueHint>;
 
+// The most values the analysis of one load visits, across functions; past it
+// the load gets no hint, so a hint never depends on the order of the walk.
+constexpr unsigned HintBudget = 256;
+
+// The widest set of comparison constants one hint covers.
+constexpr uint64_t MaxConstantSpan = 64;
+
+// Works out a load's hint from how its value is used in the instrumented
+// functions. Two forward walks follow the value:
+//
+//  * an exact one, through extensions that convert back exactly, -O0 spills
+//    to a local with one dominating store, and direct calls, collecting the
+//    constants it is compared against: the constant itself for equality and
+//    switch cases, and the constant and its neighbours for an order;
+//  * an approximate one, also through arithmetic, conversions, PHIs, selects,
+//    locals with several stores and the results of instrumented functions,
+//    noting whether the value reaches an index or the bound of a loop exit.
+//
+// Neither ever rejects a program: anything else ends that path of the walk.
+class HintAnalysis {
+public:
+  HintAnalysis(FunctionAnalysisManager &FAM, const FunctionSet &Instrumented,
+               uint64_t MaxPreferred)
+      : FAM(FAM), Instrumented(Instrumented), MaxPreferred(MaxPreferred) {}
+
+  std::optional<ValueHint> hintFor(LoadInst &Load);
+
+private:
+  // An extension on the exact walk's path from the load: the value had
+  // FromWidth bits before it.
+  struct Extension {
+    unsigned FromWidth;
+    bool Signed;
+  };
+  struct ExactValue {
+    Value *V;
+    SmallVector<Extension, 2> Path;
+  };
+
+  struct Uses {
+    SmallVector<APInt> Constants;
+    bool Index = false;
+    bool Count = false;
+  };
+
+  bool walkExact(LoadInst &Load, Uses &Found);
+  bool walkApproximate(LoadInst &Load, Uses &Found);
+  bool spend() { return ++Visited <= HintBudget; }
+
+  // The defined, instrumented function a call passes its arguments to.
+  Function *instrumentedCallee(User *U) const {
+    auto *Call = dyn_cast<CallBase>(U);
+    Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+    if (!Callee || Callee->isDeclaration() || Callee->isVarArg() ||
+        !Instrumented.contains(Callee))
+      return nullptr;
+    return Callee;
+  }
+
+  // The loads and stores of a local that nothing else uses, through address
+  // space casts; false if anything else uses it.
+  static bool slotAccesses(Value *Pointer, SmallVectorImpl<LoadInst *> &Loads,
+                           SmallVectorImpl<StoreInst *> &Stores);
+  // The local a store writes and the loads of it, if nothing else uses it.
+  static AllocaInst *storedSlot(StoreInst &Store, Value *V,
+                                SmallVectorImpl<LoadInst *> &Loads,
+                                SmallVectorImpl<StoreInst *> &Stores);
+  bool exitsLoop(ICmpInst &Cmp);
+
+  FunctionAnalysisManager &FAM;
+  const FunctionSet &Instrumented;
+  uint64_t MaxPreferred;
+  unsigned Visited = 0;
+};
+
+bool HintAnalysis::slotAccesses(Value *Pointer,
+                                SmallVectorImpl<LoadInst *> &Loads,
+                                SmallVectorImpl<StoreInst *> &Stores) {
+  for (User *U : Pointer->users()) {
+    if (auto *Load = dyn_cast<LoadInst>(U)) {
+      Loads.push_back(Load);
+    } else if (auto *Store = dyn_cast<StoreInst>(U);
+               Store && Store->getPointerOperand() == Pointer &&
+               Store->getValueOperand() != Pointer) {
+      Stores.push_back(Store);
+    } else if (isa<AddrSpaceCastInst>(U)) {
+      if (!slotAccesses(U, Loads, Stores))
+        return false;
+    } else if (!isa<LifetimeIntrinsic>(U)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+AllocaInst *HintAnalysis::storedSlot(StoreInst &Store, Value *V,
+                                     SmallVectorImpl<LoadInst *> &Loads,
+                                     SmallVectorImpl<StoreInst *> &Stores) {
+  if (Store.getValueOperand() != V)
+    return nullptr;
+  auto *Slot =
+      dyn_cast<AllocaInst>(Store.getPointerOperand()->stripPointerCasts());
+  if (!Slot || !slotAccesses(Slot, Loads, Stores))
+    return nullptr;
+  return Slot;
+}
+
+bool HintAnalysis::exitsLoop(ICmpInst &Cmp) {
+  LoopInfo &LI = FAM.getResult<LoopAnalysis>(*Cmp.getFunction());
+  for (User *U : Cmp.users()) {
+    auto *Branch = dyn_cast<CondBrInst>(U);
+    if (!Branch)
+      continue;
+    Loop *L = LI.getLoopFor(Branch->getParent());
+    if (L && any_of(successors(Branch),
+                    [&](BasicBlock *Succ) { return !L->contains(Succ); }))
+      return true;
+  }
+  return false;
+}
+
+bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
+  unsigned Width = Load.getType()->getIntegerBitWidth();
+  // A constant on the path, at the load's width, if it converts back exactly.
+  auto AtLoadWidth = [](APInt C,
+                        ArrayRef<Extension> Path) -> std::optional<APInt> {
+    for (const Extension &E : reverse(Path)) {
+      APInt Narrow = C.trunc(E.FromWidth);
+      unsigned Wide = C.getBitWidth();
+      if ((E.Signed ? Narrow.sext(Wide) : Narrow.zext(Wide)) != C)
+        return std::nullopt;
+      C = Narrow;
+    }
+    return C;
+  };
+  auto Collect = [&](const APInt &C, ArrayRef<Extension> Path) {
+    if (std::optional<APInt> AtWidth = AtLoadWidth(C, Path)) {
+      assert(AtWidth->getBitWidth() == Width);
+      Found.Constants.push_back(*AtWidth);
+    }
+  };
+
+  SmallPtrSet<Value *, 16> Seen;
+  SmallVector<ExactValue> Worklist;
+  auto Push = [&](Value *V, ArrayRef<Extension> Path) {
+    if (!Seen.insert(V).second)
+      return true;
+    Worklist.push_back({V, SmallVector<Extension, 2>(Path)});
+    return spend();
+  };
+  if (!Push(&Load, {}))
+    return false;
+  while (!Worklist.empty()) {
+    ExactValue Current = Worklist.pop_back_val();
+    Value *V = Current.V;
+    for (User *U : V->users()) {
+      if (auto *Cmp = dyn_cast<ICmpInst>(U)) {
+        auto *C = dyn_cast<ConstantInt>(
+            Cmp->getOperand(Cmp->getOperand(0) == V ? 1 : 0));
+        if (!C)
+          continue;
+        const APInt &Value = C->getValue();
+        Collect(Value, Current.Path);
+        if (!Cmp->isRelational())
+          continue;
+        // The neighbours on each side of an order, without wrapping.
+        bool Signed = Cmp->isSigned();
+        if (Signed ? !Value.isMinSignedValue() : !Value.isMinValue())
+          Collect(Value - 1, Current.Path);
+        if (Signed ? !Value.isMaxSignedValue() : !Value.isMaxValue())
+          Collect(Value + 1, Current.Path);
+      } else if (auto *Switch = dyn_cast<SwitchInst>(U)) {
+        if (Switch->getCondition() == V)
+          for (auto Case : Switch->cases())
+            Collect(Case.getCaseValue()->getValue(), Current.Path);
+      } else if (isa<SExtInst, ZExtInst>(U)) {
+        SmallVector<Extension, 2> Path(Current.Path);
+        Path.push_back({V->getType()->getIntegerBitWidth(), isa<SExtInst>(U)});
+        if (!Push(U, Path))
+          return false;
+      } else if (auto *Store = dyn_cast<StoreInst>(U)) {
+        // An -O0 spill: one store, before every load of the same type.
+        SmallVector<LoadInst *> Loads;
+        SmallVector<StoreInst *> Stores;
+        if (!storedSlot(*Store, V, Loads, Stores) || Stores.size() != 1)
+          continue;
+        DominatorTree &DT =
+            FAM.getResult<DominatorTreeAnalysis>(*Store->getFunction());
+        if (!all_of(Loads, [&](LoadInst *SlotLoad) {
+              return SlotLoad->getType() == V->getType() &&
+                     DT.dominates(Store, SlotLoad);
+            }))
+          continue;
+        for (LoadInst *SlotLoad : Loads)
+          if (!Push(SlotLoad, Current.Path))
+            return false;
+      } else if (Function *Callee = instrumentedCallee(U)) {
+        auto *Call = cast<CallBase>(U);
+        for (unsigned I = 0; I < Call->arg_size(); ++I)
+          if (Call->getArgOperand(I) == V && I < Callee->arg_size() &&
+              !Push(Callee->getArg(I), Current.Path))
+            return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
+  SmallPtrSet<Value *, 16> Seen;
+  SmallVector<Value *> Worklist;
+  auto Push = [&](Value *V) {
+    if (!(V->getType()->isIntegerTy() || V->getType()->isFloatingPointTy()) ||
+        !Seen.insert(V).second)
+      return true;
+    Worklist.push_back(V);
+    return spend();
+  };
+  if (!Push(&Load))
+    return false;
+  while (!Worklist.empty()) {
+    Value *V = Worklist.pop_back_val();
+    for (User *U : V->users()) {
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
+        Found.Index |= GEP->getPointerOperand() != V;
+      } else if (auto *Cmp = dyn_cast<ICmpInst>(U)) {
+        Value *Other = Cmp->getOperand(Cmp->getOperand(0) == V ? 1 : 0);
+        Found.Count |= !isa<Constant>(Other) && exitsLoop(*Cmp);
+      } else if (isa<BinaryOperator, UnaryOperator, CastInst, PHINode>(U)) {
+        if (!Push(U))
+          return false;
+      } else if (auto *Select = dyn_cast<SelectInst>(U)) {
+        if (Select->getCondition() != V && !Push(U))
+          return false;
+      } else if (auto *Store = dyn_cast<StoreInst>(U)) {
+        SmallVector<LoadInst *> Loads;
+        SmallVector<StoreInst *> Stores;
+        if (!storedSlot(*Store, V, Loads, Stores))
+          continue;
+        for (LoadInst *SlotLoad : Loads)
+          if (!Push(SlotLoad))
+            return false;
+      } else if (auto *Ret = dyn_cast<ReturnInst>(U)) {
+        // A helper's result, such as an index computed by a function.
+        Function *Fn = Ret->getFunction();
+        for (User *FnUser : Fn->users())
+          if (auto *Call = dyn_cast<CallBase>(FnUser);
+              Call && Call->getCalledFunction() == Fn &&
+              Instrumented.contains(Call->getFunction()) && !Push(Call))
+            return false;
+      } else if (Function *Callee = instrumentedCallee(U)) {
+        auto *Call = cast<CallBase>(U);
+        for (unsigned I = 0; I < Call->arg_size(); ++I)
+          if (Call->getArgOperand(I) == V && I < Callee->arg_size() &&
+              !Push(Callee->getArg(I)))
+            return false;
+      }
+    }
+  }
+  return true;
+}
+
+std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
+  Type *Ty = Load.getType();
+  bool IsInteger = Ty->isIntegerTy(8) || Ty->isIntegerTy(16) ||
+                   Ty->isIntegerTy(32) || Ty->isIntegerTy(64);
+  if (!IsInteger && !Ty->isFloatTy() && !Ty->isDoubleTy())
+    return std::nullopt;
+
+  Visited = 0;
+  Uses Found;
+  if ((IsInteger && !walkExact(Load, Found)) || !walkApproximate(Load, Found))
+    return std::nullopt;
+
+  uint64_t Preferred =
+      std::min<uint64_t>(MaxPreferred, std::numeric_limits<int64_t>::max());
+  if (!IsInteger) {
+    // Only the sign of a floating-point value that becomes a size or an index.
+    if (Found.Index || Found.Count)
+      return ValueHint{0, std::numeric_limits<int64_t>::max()};
+    return std::nullopt;
+  }
+
+  if (!Found.Constants.empty()) {
+    // The runtime generates signed values at the load's width, so compare
+    // there; an unsigned constant reads as the signed value of its bits.
+    APInt Min = Found.Constants.front(), Max = Min;
+    for (const APInt &C : Found.Constants) {
+      Min = APIntOps::smin(Min, C);
+      Max = APIntOps::smax(Max, C);
+    }
+    // One constant: let the comparison go either way.
+    if (Min == Max) {
+      if (Max.isMaxSignedValue())
+        Min -= 1;
+      else
+        Max += 1;
+    }
+    unsigned Width = Min.getBitWidth();
+    APInt Span = Max.sext(Width + 1) - Min.sext(Width + 1);
+    if (Span.ule(MaxConstantSpan))
+      return ValueHint{Min.getSExtValue(), Max.getSExtValue()};
+  }
+  if (Found.Count)
+    return ValueHint{1, int64_t(Preferred)};
+  if (Found.Index)
+    return ValueHint{0, int64_t(Preferred)};
+  return std::nullopt;
+}
+
+// The hints of the loads in the instrumented functions that the callbacks
+// may read input with.
+HintMap computeHints(Module &M, ModuleAnalysisManager &MAM,
+                     const FunctionSet &Instrumented) {
+  HintMap Hints;
+  if (!InputGenGPUHints)
+    return Hints;
+  FunctionAnalysisManager &FAM =
+      MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
+  HintAnalysis Analysis(FAM, Instrumented, InputGenGPUHintMax);
+  for (Function *Fn : Instrumented) {
+    if (Fn->getName() != InputGenGPUEntryPointName)
+      continue;
+    for (Instruction &I : instructions(Fn))
+      if (auto *Load = dyn_cast<LoadInst>(&I);
+          Load && isInstrumentedAccess(*Load, Instrumented))
+        if (std::optional<ValueHint> Hint = Analysis.hintFor(*Load))
+          Hints[Load] = *Hint;
+  }
+  // The instrumentation changes every function analyzed.
+  for (Function *Fn : Instrumented)
+    FAM.invalidate(*Fn, PreservedAnalyses::none());
+  return Hints;
+}
+
 class InputGenGPUConfig final : public InstrumentationConfig {
 public:
   InputGenGPUConfig(FunctionSet &Instrumented, const HintMap &Hints)
@@ -463,7 +809,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   for (Function *Fn : Instrumented)
     dropInvalidatedAttributes(*Fn);
 
-  HintMap Hints;
+  HintMap Hints = computeHints(M, MAM, Instrumented);
   InputGenGPUConfig IConf(Instrumented, Hints);
   (void)InstrumentorPass(/*FS=*/nullptr, &IConf, &IIRB).run(M, MAM);
   addInputGenGPUErrorPropagation(M, Instrumented);

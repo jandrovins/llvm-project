@@ -1,0 +1,808 @@
+; The hint each scalar argument load passes to __ig_pre_load, from how the
+; selected function uses the argument.
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -inputgen-gpu-hints=0 -S %s | FileCheck %s --check-prefix=OFF
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -inputgen-gpu-hint-max=4 -S %s | FileCheck %s --check-prefix=MAX4
+
+@table = internal global [64 x i32] zeroinitializer
+
+; CHECK-LABEL: define {{.*}} @__ig_entry(
+; One equality: the constant and the next value, so the branch can go either way.
+; CHECK: [[P_eq1:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8)
+; CHECK: %eq1 = load i32, ptr [[P_eq1]]
+; Several constants: their span.
+; CHECK: [[P_eq3:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 5)
+; CHECK: %eq3 = load i32, ptr [[P_eq3]]
+; At the largest value of the width, the value before it instead.
+; CHECK: [[P_maxi8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 126, i64 127)
+; CHECK: %maxi8 = load i8, ptr [[P_maxi8]]
+; CHECK: [[P_mini8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -128, i64 -127)
+; CHECK: %mini8 = load i8, ptr [[P_mini8]]
+; CHECK: [[P_maxi16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 32766, i64 32767)
+; CHECK: %maxi16 = load i16, ptr [[P_maxi16]]
+; CHECK: [[P_mini16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 -32768, i64 -32767)
+; CHECK: %mini16 = load i16, ptr [[P_mini16]]
+; CHECK: [[P_maxi32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2147483646, i64 2147483647)
+; CHECK: %maxi32 = load i32, ptr [[P_maxi32]]
+; CHECK: [[P_mini32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647)
+; CHECK: %mini32 = load i32, ptr [[P_mini32]]
+; CHECK: [[P_maxi64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 9223372036854775806, i64 9223372036854775807)
+; CHECK: %maxi64 = load i64, ptr [[P_maxi64]]
+; CHECK: [[P_mini64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 -9223372036854775808, i64 -9223372036854775807)
+; CHECK: %mini64 = load i64, ptr [[P_mini64]]
+; An unsigned constant above the signed maximum reads as the signed value of its bits.
+; CHECK: [[P_unsignedbig:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -7, i64 -5)
+; CHECK: %unsignedbig = load i32, ptr [[P_unsignedbig]]
+; Switch cases.
+; CHECK: [[P_switch:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 13, i64 15)
+; CHECK: %switch = load i32, ptr [[P_switch]]
+; An order: the constant and its neighbours.
+; CHECK: [[P_slt:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 4, i64 6)
+; CHECK: %slt = load i32, ptr [[P_slt]]
+; CHECK: [[P_ult:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 9, i64 11)
+; CHECK: %ult = load i32, ptr [[P_ult]]
+; No neighbour below the signed minimum or above the unsigned maximum.
+; CHECK: [[P_sgtmin:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647)
+; CHECK: %sgtmin = load i32, ptr [[P_sgtmin]]
+; CHECK: [[P_ultmax:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2, i64 -1)
+; CHECK: %ultmax = load i32, ptr [[P_ultmax]]
+; 127, 128 and 129 unsigned are 127, -128 and -127 signed: a span over 64, so no hint.
+; CHECK: [[P_signboundary:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %signboundary = load i8, ptr [[P_signboundary]]
+; Constants spanning more than 64.
+; CHECK: [[P_widespan:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %widespan = load i32, ptr [[P_widespan]]
+; -O0 parameter spills through two noinline calls, to private locals through
+; address space casts as clang emits them for AMDGPU.
+; CHECK: [[P_spill:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 42, i64 43)
+; CHECK: %spill = load i32, ptr [[P_spill]]
+; Extensions that convert back: 300 is no i8, so only 100 counts.
+; CHECK: [[P_sext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 100, i64 101)
+; CHECK: %sext = load i8, ptr [[P_sext]]
+; 200 as an i8 is -56.
+; CHECK: [[P_zext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
+; CHECK: %zext = load i8, ptr [[P_zext]]
+; The constant belongs to x + 1, not x.
+; CHECK: [[P_plusone:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %plusone = load i32, ptr [[P_plusone]]
+; A truncation stops the exact walk.
+; CHECK: [[P_trunc:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %trunc = load i32, ptr [[P_trunc]]
+; So does a PHI.
+; CHECK: [[P_phi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %phi = load i32, ptr [[P_phi]]
+; An index, through arithmetic and an extension.
+; CHECK: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: %index = load i32, ptr [[P_index]]
+; An index through a local stored twice.
+; CHECK: [[P_slot:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: %slot = load i32, ptr [[P_slot]]
+; An index a helper computes and returns.
+; CHECK: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: %helper = load i32, ptr [[P_helper]]
+; The bound of a loop exit: at least one iteration.
+; CHECK: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: %count = load i32, ptr [[P_count]]
+; A floating-point value that becomes an index: only its sign.
+; CHECK: [[P_float:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 2, i64 0, i64 9223372036854775807)
+; CHECK: %float = load float, ptr [[P_float]]
+; Comparison constants take precedence over an index.
+; CHECK: [[P_first:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 4)
+; CHECK: %first = load i32, ptr [[P_first]]
+; The index is past the budget of values one analysis visits.
+; CHECK: [[P_budget:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %budget = load i32, ptr [[P_budget]]
+; Recursion ends, and finds no use.
+; CHECK: [[P_recursive:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %recursive = load i32, ptr [[P_recursive]]
+; An i1 is accepted, with no hint.
+; CHECK: [[P_flag:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %flag = load i1, ptr [[P_flag]]
+
+; With hints off, every load passes no hint.
+; OFF-LABEL: define {{.*}} @__ig_entry(
+; OFF-NOT: @__ig_pre_load({{.*}}, i64 {{-?[0-9]+}}, i64 {{-?[0-9]+}}){{$}}
+; OFF: ret void
+
+; The largest preferred size or index follows the option.
+; MAX4-LABEL: define {{.*}} @__ig_entry(
+; MAX4: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: %index = load i32, ptr [[P_index]]
+; MAX4: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: %count = load i32, ptr [[P_count]]
+
+define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %count, float %float, i32 %first, i32 %budget, i32 %recursive, i1 %flag) {
+entry:
+  call void @eq1(i32 %eq1)
+  call void @eq3(i32 %eq3)
+  call void @maxi8(i8 %maxi8)
+  call void @mini8(i8 %mini8)
+  call void @maxi16(i16 %maxi16)
+  call void @mini16(i16 %mini16)
+  call void @maxi32(i32 %maxi32)
+  call void @mini32(i32 %mini32)
+  call void @maxi64(i64 %maxi64)
+  call void @mini64(i64 %mini64)
+  call void @unsignedbig(i32 %unsignedbig)
+  call void @switch(i32 %switch)
+  call void @slt(i32 %slt)
+  call void @ult(i32 %ult)
+  call void @sgtmin(i32 %sgtmin)
+  call void @ultmax(i32 %ultmax)
+  call void @signboundary(i8 %signboundary)
+  call void @widespan(i32 %widespan)
+  call void @spill(i32 %spill)
+  call void @sext(i8 %sext)
+  call void @zext(i8 %zext)
+  call void @plusone(i32 %plusone)
+  call void @trunc(i32 %trunc)
+  call void @phi(i32 %phi)
+  %r.index = call i32 @index(i32 %index)
+  %r.slot = call i32 @slot(i32 %slot)
+  %r.helper = call i32 @helper(i32 %helper)
+  call void @count(i32 %count)
+  %r.float = call i32 @float(float %float)
+  %r.first = call i32 @first(i32 %first)
+  %r.budget = call i32 @budget(i32 %budget)
+  call void @recursive(i32 %recursive)
+  br i1 %flag, label %yes, label %no
+yes:
+  ret i32 1
+no:
+  ret i32 0
+}
+
+define internal void @eq1(i32 %x) {
+entry:
+  %c0 = icmp eq i32 %x, 7
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @eq3(i32 %x) {
+entry:
+  %c0 = icmp eq i32 %x, 3
+  %c1 = icmp ne i32 %x, 5
+  %c2 = icmp eq i32 4, %x
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @maxi8(i8 %x) {
+entry:
+  %c0 = icmp eq i8 %x, 127
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @mini8(i8 %x) {
+entry:
+  %c0 = icmp eq i8 %x, -128
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @maxi16(i16 %x) {
+entry:
+  %c0 = icmp eq i16 %x, 32767
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @mini16(i16 %x) {
+entry:
+  %c0 = icmp eq i16 %x, -32768
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @maxi32(i32 %x) {
+entry:
+  %c0 = icmp eq i32 %x, 2147483647
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @mini32(i32 %x) {
+entry:
+  %c0 = icmp eq i32 %x, -2147483648
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @maxi64(i64 %x) {
+entry:
+  %c0 = icmp eq i64 %x, 9223372036854775807
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @mini64(i64 %x) {
+entry:
+  %c0 = icmp eq i64 %x, -9223372036854775808
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @unsignedbig(i32 %x) {
+entry:
+  %c0 = icmp ugt i32 %x, 4294967290
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @switch(i32 %x) {
+entry:
+  switch i32 %x, label %other [
+    i32 13, label %a
+    i32 14, label %a
+    i32 15, label %a
+  ]
+a:
+  ret void
+other:
+  ret void
+}
+
+define internal void @slt(i32 %x) {
+entry:
+  %c0 = icmp slt i32 %x, 5
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @ult(i32 %x) {
+entry:
+  %c0 = icmp ult i32 %x, 10
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @sgtmin(i32 %x) {
+entry:
+  %c0 = icmp sgt i32 %x, -2147483648
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @ultmax(i32 %x) {
+entry:
+  %c0 = icmp ult i32 %x, 4294967295
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @signboundary(i8 %x) {
+entry:
+  %c0 = icmp ult i8 %x, 128
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @widespan(i32 %x) {
+entry:
+  %c0 = icmp eq i32 %x, 0
+  %c1 = icmp eq i32 %x, 100
+  br i1 %c0, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @spill(i32 %x) #0 {
+entry:
+  %x.slot = alloca i32, align 4, addrspace(5)
+  %x.addr = addrspacecast ptr addrspace(5) %x.slot to ptr
+  store i32 %x, ptr %x.addr, align 4
+  %v = load i32, ptr %x.addr, align 4
+  call void @spill.inner(i32 %v)
+  ret void
+}
+
+define internal void @spill.inner(i32 %y) #0 {
+entry:
+  %y.slot = alloca i32, align 4, addrspace(5)
+  %y.addr = addrspacecast ptr addrspace(5) %y.slot to ptr
+  store i32 %y, ptr %y.addr, align 4
+  %v = load i32, ptr %y.addr, align 4
+  %c = icmp eq i32 %v, 42
+  br i1 %c, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @sext(i8 %x) {
+entry:
+  %c0 = sext i8 %x to i32
+  %c1 = icmp eq i32 %c0, 100
+  %c2 = icmp eq i32 %c0, 300
+  br i1 %c1, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @zext(i8 %x) {
+entry:
+  %c0 = zext i8 %x to i32
+  %c1 = icmp eq i32 %c0, 200
+  br i1 %c1, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @plusone(i32 %x) {
+entry:
+  %c0 = add i32 %x, 1
+  %c1 = icmp eq i32 %c0, 7
+  br i1 %c1, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @trunc(i32 %x) {
+entry:
+  %c0 = trunc i32 %x to i8
+  %c1 = icmp eq i8 %c0, 5
+  br i1 %c1, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal void @phi(i32 %x) {
+entry:
+  br label %next
+next:
+  %p = phi i32 [ %x, %entry ]
+  %c = icmp eq i32 %p, 5
+  br i1 %c, label %yes, label %no
+yes:
+  ret void
+no:
+  ret void
+}
+
+define internal i32 @index(i32 %x) {
+entry:
+  %m = mul nsw i32 %x, 30
+  %a = add nsw i32 %m, 1
+  %s = sext i32 %a to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @slot(i32 %x) #0 {
+entry:
+  %bin.slot = alloca i64, align 8, addrspace(5)
+  %bin = addrspacecast ptr addrspace(5) %bin.slot to ptr
+  store i64 -1, ptr %bin, align 8
+  %s = sext i32 %x to i64
+  store i64 %s, ptr %bin, align 8
+  %b = load i64, ptr %bin, align 8
+  %g = getelementptr inbounds i32, ptr @table, i64 %b
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i64 @helper.offset(i32 %x) {
+entry:
+  %s = sext i32 %x to i64
+  %a = add nsw i64 %s, 2
+  ret i64 %a
+}
+
+define internal i32 @helper(i32 %x) {
+entry:
+  %o = call i64 @helper.offset(i32 %x)
+  %g = getelementptr inbounds i32, ptr @table, i64 %o
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal void @count(i32 %n) {
+entry:
+  br label %cond
+cond:
+  %i = phi i32 [ 0, %entry ], [ %inc, %body ]
+  %c = icmp slt i32 %i, %n
+  br i1 %c, label %body, label %end
+body:
+  %inc = add i32 %i, 1
+  br label %cond
+end:
+  ret void
+}
+
+define internal i32 @float(float %f) {
+entry:
+  %m = fmul float %f, 2.0
+  %i = fptosi float %m to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %i
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @first(i32 %x) {
+entry:
+  %c = icmp eq i32 %x, 3
+  %s = sext i32 %x to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @budget(i32 %x) {
+entry:
+  %a0 = add i32 %x, 1
+  %a1 = add i32 %a0, 1
+  %a2 = add i32 %a1, 1
+  %a3 = add i32 %a2, 1
+  %a4 = add i32 %a3, 1
+  %a5 = add i32 %a4, 1
+  %a6 = add i32 %a5, 1
+  %a7 = add i32 %a6, 1
+  %a8 = add i32 %a7, 1
+  %a9 = add i32 %a8, 1
+  %a10 = add i32 %a9, 1
+  %a11 = add i32 %a10, 1
+  %a12 = add i32 %a11, 1
+  %a13 = add i32 %a12, 1
+  %a14 = add i32 %a13, 1
+  %a15 = add i32 %a14, 1
+  %a16 = add i32 %a15, 1
+  %a17 = add i32 %a16, 1
+  %a18 = add i32 %a17, 1
+  %a19 = add i32 %a18, 1
+  %a20 = add i32 %a19, 1
+  %a21 = add i32 %a20, 1
+  %a22 = add i32 %a21, 1
+  %a23 = add i32 %a22, 1
+  %a24 = add i32 %a23, 1
+  %a25 = add i32 %a24, 1
+  %a26 = add i32 %a25, 1
+  %a27 = add i32 %a26, 1
+  %a28 = add i32 %a27, 1
+  %a29 = add i32 %a28, 1
+  %a30 = add i32 %a29, 1
+  %a31 = add i32 %a30, 1
+  %a32 = add i32 %a31, 1
+  %a33 = add i32 %a32, 1
+  %a34 = add i32 %a33, 1
+  %a35 = add i32 %a34, 1
+  %a36 = add i32 %a35, 1
+  %a37 = add i32 %a36, 1
+  %a38 = add i32 %a37, 1
+  %a39 = add i32 %a38, 1
+  %a40 = add i32 %a39, 1
+  %a41 = add i32 %a40, 1
+  %a42 = add i32 %a41, 1
+  %a43 = add i32 %a42, 1
+  %a44 = add i32 %a43, 1
+  %a45 = add i32 %a44, 1
+  %a46 = add i32 %a45, 1
+  %a47 = add i32 %a46, 1
+  %a48 = add i32 %a47, 1
+  %a49 = add i32 %a48, 1
+  %a50 = add i32 %a49, 1
+  %a51 = add i32 %a50, 1
+  %a52 = add i32 %a51, 1
+  %a53 = add i32 %a52, 1
+  %a54 = add i32 %a53, 1
+  %a55 = add i32 %a54, 1
+  %a56 = add i32 %a55, 1
+  %a57 = add i32 %a56, 1
+  %a58 = add i32 %a57, 1
+  %a59 = add i32 %a58, 1
+  %a60 = add i32 %a59, 1
+  %a61 = add i32 %a60, 1
+  %a62 = add i32 %a61, 1
+  %a63 = add i32 %a62, 1
+  %a64 = add i32 %a63, 1
+  %a65 = add i32 %a64, 1
+  %a66 = add i32 %a65, 1
+  %a67 = add i32 %a66, 1
+  %a68 = add i32 %a67, 1
+  %a69 = add i32 %a68, 1
+  %a70 = add i32 %a69, 1
+  %a71 = add i32 %a70, 1
+  %a72 = add i32 %a71, 1
+  %a73 = add i32 %a72, 1
+  %a74 = add i32 %a73, 1
+  %a75 = add i32 %a74, 1
+  %a76 = add i32 %a75, 1
+  %a77 = add i32 %a76, 1
+  %a78 = add i32 %a77, 1
+  %a79 = add i32 %a78, 1
+  %a80 = add i32 %a79, 1
+  %a81 = add i32 %a80, 1
+  %a82 = add i32 %a81, 1
+  %a83 = add i32 %a82, 1
+  %a84 = add i32 %a83, 1
+  %a85 = add i32 %a84, 1
+  %a86 = add i32 %a85, 1
+  %a87 = add i32 %a86, 1
+  %a88 = add i32 %a87, 1
+  %a89 = add i32 %a88, 1
+  %a90 = add i32 %a89, 1
+  %a91 = add i32 %a90, 1
+  %a92 = add i32 %a91, 1
+  %a93 = add i32 %a92, 1
+  %a94 = add i32 %a93, 1
+  %a95 = add i32 %a94, 1
+  %a96 = add i32 %a95, 1
+  %a97 = add i32 %a96, 1
+  %a98 = add i32 %a97, 1
+  %a99 = add i32 %a98, 1
+  %a100 = add i32 %a99, 1
+  %a101 = add i32 %a100, 1
+  %a102 = add i32 %a101, 1
+  %a103 = add i32 %a102, 1
+  %a104 = add i32 %a103, 1
+  %a105 = add i32 %a104, 1
+  %a106 = add i32 %a105, 1
+  %a107 = add i32 %a106, 1
+  %a108 = add i32 %a107, 1
+  %a109 = add i32 %a108, 1
+  %a110 = add i32 %a109, 1
+  %a111 = add i32 %a110, 1
+  %a112 = add i32 %a111, 1
+  %a113 = add i32 %a112, 1
+  %a114 = add i32 %a113, 1
+  %a115 = add i32 %a114, 1
+  %a116 = add i32 %a115, 1
+  %a117 = add i32 %a116, 1
+  %a118 = add i32 %a117, 1
+  %a119 = add i32 %a118, 1
+  %a120 = add i32 %a119, 1
+  %a121 = add i32 %a120, 1
+  %a122 = add i32 %a121, 1
+  %a123 = add i32 %a122, 1
+  %a124 = add i32 %a123, 1
+  %a125 = add i32 %a124, 1
+  %a126 = add i32 %a125, 1
+  %a127 = add i32 %a126, 1
+  %a128 = add i32 %a127, 1
+  %a129 = add i32 %a128, 1
+  %a130 = add i32 %a129, 1
+  %a131 = add i32 %a130, 1
+  %a132 = add i32 %a131, 1
+  %a133 = add i32 %a132, 1
+  %a134 = add i32 %a133, 1
+  %a135 = add i32 %a134, 1
+  %a136 = add i32 %a135, 1
+  %a137 = add i32 %a136, 1
+  %a138 = add i32 %a137, 1
+  %a139 = add i32 %a138, 1
+  %a140 = add i32 %a139, 1
+  %a141 = add i32 %a140, 1
+  %a142 = add i32 %a141, 1
+  %a143 = add i32 %a142, 1
+  %a144 = add i32 %a143, 1
+  %a145 = add i32 %a144, 1
+  %a146 = add i32 %a145, 1
+  %a147 = add i32 %a146, 1
+  %a148 = add i32 %a147, 1
+  %a149 = add i32 %a148, 1
+  %a150 = add i32 %a149, 1
+  %a151 = add i32 %a150, 1
+  %a152 = add i32 %a151, 1
+  %a153 = add i32 %a152, 1
+  %a154 = add i32 %a153, 1
+  %a155 = add i32 %a154, 1
+  %a156 = add i32 %a155, 1
+  %a157 = add i32 %a156, 1
+  %a158 = add i32 %a157, 1
+  %a159 = add i32 %a158, 1
+  %a160 = add i32 %a159, 1
+  %a161 = add i32 %a160, 1
+  %a162 = add i32 %a161, 1
+  %a163 = add i32 %a162, 1
+  %a164 = add i32 %a163, 1
+  %a165 = add i32 %a164, 1
+  %a166 = add i32 %a165, 1
+  %a167 = add i32 %a166, 1
+  %a168 = add i32 %a167, 1
+  %a169 = add i32 %a168, 1
+  %a170 = add i32 %a169, 1
+  %a171 = add i32 %a170, 1
+  %a172 = add i32 %a171, 1
+  %a173 = add i32 %a172, 1
+  %a174 = add i32 %a173, 1
+  %a175 = add i32 %a174, 1
+  %a176 = add i32 %a175, 1
+  %a177 = add i32 %a176, 1
+  %a178 = add i32 %a177, 1
+  %a179 = add i32 %a178, 1
+  %a180 = add i32 %a179, 1
+  %a181 = add i32 %a180, 1
+  %a182 = add i32 %a181, 1
+  %a183 = add i32 %a182, 1
+  %a184 = add i32 %a183, 1
+  %a185 = add i32 %a184, 1
+  %a186 = add i32 %a185, 1
+  %a187 = add i32 %a186, 1
+  %a188 = add i32 %a187, 1
+  %a189 = add i32 %a188, 1
+  %a190 = add i32 %a189, 1
+  %a191 = add i32 %a190, 1
+  %a192 = add i32 %a191, 1
+  %a193 = add i32 %a192, 1
+  %a194 = add i32 %a193, 1
+  %a195 = add i32 %a194, 1
+  %a196 = add i32 %a195, 1
+  %a197 = add i32 %a196, 1
+  %a198 = add i32 %a197, 1
+  %a199 = add i32 %a198, 1
+  %a200 = add i32 %a199, 1
+  %a201 = add i32 %a200, 1
+  %a202 = add i32 %a201, 1
+  %a203 = add i32 %a202, 1
+  %a204 = add i32 %a203, 1
+  %a205 = add i32 %a204, 1
+  %a206 = add i32 %a205, 1
+  %a207 = add i32 %a206, 1
+  %a208 = add i32 %a207, 1
+  %a209 = add i32 %a208, 1
+  %a210 = add i32 %a209, 1
+  %a211 = add i32 %a210, 1
+  %a212 = add i32 %a211, 1
+  %a213 = add i32 %a212, 1
+  %a214 = add i32 %a213, 1
+  %a215 = add i32 %a214, 1
+  %a216 = add i32 %a215, 1
+  %a217 = add i32 %a216, 1
+  %a218 = add i32 %a217, 1
+  %a219 = add i32 %a218, 1
+  %a220 = add i32 %a219, 1
+  %a221 = add i32 %a220, 1
+  %a222 = add i32 %a221, 1
+  %a223 = add i32 %a222, 1
+  %a224 = add i32 %a223, 1
+  %a225 = add i32 %a224, 1
+  %a226 = add i32 %a225, 1
+  %a227 = add i32 %a226, 1
+  %a228 = add i32 %a227, 1
+  %a229 = add i32 %a228, 1
+  %a230 = add i32 %a229, 1
+  %a231 = add i32 %a230, 1
+  %a232 = add i32 %a231, 1
+  %a233 = add i32 %a232, 1
+  %a234 = add i32 %a233, 1
+  %a235 = add i32 %a234, 1
+  %a236 = add i32 %a235, 1
+  %a237 = add i32 %a236, 1
+  %a238 = add i32 %a237, 1
+  %a239 = add i32 %a238, 1
+  %a240 = add i32 %a239, 1
+  %a241 = add i32 %a240, 1
+  %a242 = add i32 %a241, 1
+  %a243 = add i32 %a242, 1
+  %a244 = add i32 %a243, 1
+  %a245 = add i32 %a244, 1
+  %a246 = add i32 %a245, 1
+  %a247 = add i32 %a246, 1
+  %a248 = add i32 %a247, 1
+  %a249 = add i32 %a248, 1
+  %a250 = add i32 %a249, 1
+  %a251 = add i32 %a250, 1
+  %a252 = add i32 %a251, 1
+  %a253 = add i32 %a252, 1
+  %a254 = add i32 %a253, 1
+  %a255 = add i32 %a254, 1
+  %a256 = add i32 %a255, 1
+  %a257 = add i32 %a256, 1
+  %a258 = add i32 %a257, 1
+  %a259 = add i32 %a258, 1
+  %a260 = add i32 %a259, 1
+  %a261 = add i32 %a260, 1
+  %a262 = add i32 %a261, 1
+  %a263 = add i32 %a262, 1
+  %a264 = add i32 %a263, 1
+  %a265 = add i32 %a264, 1
+  %a266 = add i32 %a265, 1
+  %a267 = add i32 %a266, 1
+  %a268 = add i32 %a267, 1
+  %a269 = add i32 %a268, 1
+  %a270 = add i32 %a269, 1
+  %a271 = add i32 %a270, 1
+  %a272 = add i32 %a271, 1
+  %a273 = add i32 %a272, 1
+  %a274 = add i32 %a273, 1
+  %a275 = add i32 %a274, 1
+  %a276 = add i32 %a275, 1
+  %a277 = add i32 %a276, 1
+  %a278 = add i32 %a277, 1
+  %a279 = add i32 %a278, 1
+  %a280 = add i32 %a279, 1
+  %a281 = add i32 %a280, 1
+  %a282 = add i32 %a281, 1
+  %a283 = add i32 %a282, 1
+  %a284 = add i32 %a283, 1
+  %a285 = add i32 %a284, 1
+  %a286 = add i32 %a285, 1
+  %a287 = add i32 %a286, 1
+  %a288 = add i32 %a287, 1
+  %a289 = add i32 %a288, 1
+  %a290 = add i32 %a289, 1
+  %a291 = add i32 %a290, 1
+  %a292 = add i32 %a291, 1
+  %a293 = add i32 %a292, 1
+  %a294 = add i32 %a293, 1
+  %a295 = add i32 %a294, 1
+  %a296 = add i32 %a295, 1
+  %a297 = add i32 %a296, 1
+  %a298 = add i32 %a297, 1
+  %a299 = add i32 %a298, 1
+  %s = sext i32 %a299 to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal void @recursive(i32 %x) {
+entry:
+  call void @recursive(i32 %x)
+  ret void
+}
+
+attributes #0 = { noinline optnone }
