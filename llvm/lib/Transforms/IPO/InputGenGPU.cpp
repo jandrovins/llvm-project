@@ -661,8 +661,8 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
   return std::nullopt;
 }
 
-// The hints of the loads in the instrumented functions that the callbacks
-// may read input with.
+// The hints of the instrumented loads that may read input: the scalar
+// arguments, and fields of the objects they point to.
 HintMap computeHints(Module &M, ModuleAnalysisManager &MAM,
                      const FunctionSet &Instrumented) {
   HintMap Hints;
@@ -671,15 +671,13 @@ HintMap computeHints(Module &M, ModuleAnalysisManager &MAM,
   FunctionAnalysisManager &FAM =
       MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
   HintAnalysis Analysis(FAM, Instrumented, InputGenGPUHintMax);
-  for (Function *Fn : Instrumented) {
-    if (Fn->getName() != InputGenGPUEntryPointName)
-      continue;
+  for (Function *Fn : Instrumented)
     for (Instruction &I : instructions(Fn))
       if (auto *Load = dyn_cast<LoadInst>(&I);
-          Load && isInstrumentedAccess(*Load, Instrumented))
+          Load && isInstrumentedAccess(*Load, Instrumented) &&
+          mayBeFactoryMemory(Load->getPointerOperand()))
         if (std::optional<ValueHint> Hint = Analysis.hintFor(*Load))
           Hints[Load] = *Hint;
-  }
   // The instrumentation changes every function analyzed.
   for (Function *Fn : Instrumented)
     FAM.invalidate(*Fn, PreservedAnalyses::none());

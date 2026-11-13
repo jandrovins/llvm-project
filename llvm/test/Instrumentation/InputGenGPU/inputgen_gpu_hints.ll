@@ -4,6 +4,8 @@
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -inputgen-gpu-hints=0 -S %s | FileCheck %s --check-prefix=OFF
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -inputgen-gpu-hint-max=4 -S %s | FileCheck %s --check-prefix=MAX4
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=objects -S %s | FileCheck %s --check-prefix=OBJECTS
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=objects -S %s | FileCheck %s --check-prefix=OBJECTS
 
 @table = internal global [64 x i32] zeroinitializer
 
@@ -111,6 +113,21 @@
 ; MAX4: %index = load i32, ptr [[P_index]]
 ; MAX4: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
 ; MAX4: %count = load i32, ptr [[P_count]]
+
+; Loads from the objects the arguments point to get hints the same way.
+; OBJECTS-LABEL: define {{.*}} @objects(
+; A table entry used as an index.
+; OBJECTS: [[P_E:%.*]] = call ptr @__ig_pre_load(ptr %t, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; OBJECTS: %e = load i32, ptr [[P_E]]
+; A value that is only summed and returned gets none.
+; OBJECTS: [[P_V:%.*]] = call ptr @__ig_pre_load(ptr %g, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; OBJECTS: %v = load i32, ptr [[P_V]]
+; A count read from a structure field: for (i = 0; i < s->n; ++i).
+; OBJECTS: [[P_N:%.*]] = call ptr @__ig_pre_load(ptr %s, i32 0, i64 8, i64 8, i32 1, i64 1, i64 8)
+; OBJECTS: %n = load i64, ptr [[P_N]]
+; Locals and globals are never input, so their loads get no hint.
+; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; OBJECTS: %l = load i32, ptr [[P_L]]
 
 define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %count, float %float, i32 %first, i32 %budget, i32 %recursive, i1 %flag) {
 entry:
@@ -803,6 +820,31 @@ define internal void @recursive(i32 %x) {
 entry:
   call void @recursive(i32 %x)
   ret void
+}
+
+define i32 @objects(ptr %t, ptr %s) {
+entry:
+  %e = load i32, ptr %t, align 4
+  %ei = sext i32 %e to i64
+  %g = getelementptr inbounds i32, ptr %t, i64 %ei
+  %v = load i32, ptr %g, align 4
+  br label %cond
+cond:
+  %i = phi i64 [ 0, %entry ], [ %inc, %body ]
+  %sum = phi i32 [ %v, %entry ], [ %add, %body ]
+  %n = load i64, ptr %s, align 8
+  %c = icmp slt i64 %i, %n
+  br i1 %c, label %body, label %end
+body:
+  %add = add i32 %sum, %v
+  %inc = add i64 %i, 1
+  br label %cond
+end:
+  %l = load i32, ptr @table, align 4
+  %li = sext i32 %l to i64
+  %lg = getelementptr inbounds i32, ptr %t, i64 %li
+  %r = add i32 %sum, %l
+  ret i32 %r
 }
 
 attributes #0 = { noinline optnone }

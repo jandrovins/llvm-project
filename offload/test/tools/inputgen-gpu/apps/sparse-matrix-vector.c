@@ -5,25 +5,26 @@
 // scratch for this test.
 //
 // RUN: %inputgen-gpu-build multiply -O0 %s %t
-// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=1 --num-threads=1 --objects-per-thread=33 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=1 --num-threads=1 --objects-per-thread=21 | FileCheck --check-prefix=GENERATE %s
 // RUN: %inputgen-gpu replay %t.image --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=32 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=20 2>&1 | FileCheck --check-prefix=CAPACITY %s
 //
 // RUN: %inputgen-gpu-build multiply -O2 %s %t.o2
-// RUN: %inputgen-gpu generate --seed=0 %t.o2.image --num-teams=1 --num-threads=1 --objects-per-thread=33 | FileCheck --check-prefix=GENERATE-O2 %s
+// RUN: %inputgen-gpu generate --seed=0 %t.o2.image --num-teams=1 --num-threads=1 --objects-per-thread=21 | FileCheck --check-prefix=GENERATE-O2 %s
 // RUN: %inputgen-gpu replay %t.o2.image --objects-per-thread=2 | FileCheck --check-prefix=REPLAY-O2 %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
-// With seed 0 the matrix has 12 rows. That needs 33 objects: the arguments, 3
-// structs, 5 field arrays, and 2 arrays per row. A value depends on the object
-// it is in, and -O0 and -O2 first reach the objects in different orders, so the
-// two builds read different values.
+// The row count bounds a loop and row lengths bound loops, so they are 1 to 8.
+// With seed 0 the -O0 build's matrix has 6 rows. That needs 21 objects: the
+// arguments, 3 structs, 5 field arrays, and 2 arrays per row. A value depends
+// on the object it is in, and -O0 and -O2 first reach the objects in different
+// orders, so the two builds read different values.
 //
-// GENERATE: {{^}}result[0] = 1527{{$}}
-// REPLAY: {{^}}replay result[0] = 1527{{$}}
-// GENERATE-O2: {{^}}result[0] = 547{{$}}
-// REPLAY-O2: {{^}}replay result[0] = 547{{$}}
+// GENERATE: {{^}}result[0] = -44{{$}}
+// REPLAY: {{^}}replay result[0] = -44{{$}}
+// GENERATE-O2: {{^}}result[0] = -185{{$}}
+// REPLAY-O2: {{^}}replay result[0] = -185{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 
 struct RowMatrix {

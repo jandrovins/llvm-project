@@ -1,8 +1,8 @@
 // MISSING-DATA: error: failed to open replay data file
 // GENERATE: serialized input =
-// With seed 0, Count is 6 and the 6 values sum to 52.
-// GENERATE: result[0] = 52
-// REPLAY: replay result[0] = 52
+// Count bounds a loop, so it is 1 to 8. With seed 0 the values sum to 15.
+// GENERATE: result[0] = 15
+// REPLAY: replay result[0] = 15
 // OUTPUT-ERROR: error: failed to open generated data file
 
 struct Inputs {

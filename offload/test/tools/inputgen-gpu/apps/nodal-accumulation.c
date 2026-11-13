@@ -6,7 +6,7 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
 // RUN: %inputgen-gpu replay %t.image --num-threads=1 | FileCheck --check-prefix=REPLAY %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=3 2>&1 | FileCheck --check-prefix=CAPACITY %s
-// RUN: %not %inputgen-gpu generate --seed=2 %t.image --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --object-bytes=128 2>&1 | FileCheck --check-prefix=BOUNDS %s
+// RUN: %not %inputgen-gpu generate --seed=4 %t.image --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --object-bytes=128 2>&1 | FileCheck --check-prefix=BOUNDS %s
 //
 // RUN: %inputgen-gpu-build accumulate -O2 %s %t.o2
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.image --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
@@ -17,42 +17,42 @@
 // Each thread generates its own strides, zone count and node index from its
 // seed, so each sums different nodes. With seed 0, threads 1, 2 and 7 to 10 get
 // a zone count no larger than their zone, so they have no zone and report 0.
-// The strides reach node indices, so they take values from 0 to 8.
+// The strides and node indices reach indices, so they take values from 0 to 8.
 // Generated values can be negative, and so can a sum.
 //
 // The input is overwritten before the launch ends, and a replay that did not
 // restore the recorded input would not report the same values.
 //
-// GENERATE:      {{^}}result[0] = -66{{$}}
+// GENERATE:      {{^}}result[0] = -131{{$}}
 // GENERATE-NEXT: {{^}}result[1] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[2] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[3] = -202{{$}}
-// GENERATE-NEXT: {{^}}result[4] = 117{{$}}
-// GENERATE-NEXT: {{^}}result[5] = 337{{$}}
-// GENERATE-NEXT: {{^}}result[6] = 40{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 369{{$}}
+// GENERATE-NEXT: {{^}}result[4] = -122{{$}}
+// GENERATE-NEXT: {{^}}result[5] = 423{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 80{{$}}
 // GENERATE-NEXT: {{^}}result[7] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[8] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[9] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[10] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[11] = 244{{$}}
+// GENERATE-NEXT: {{^}}result[11] = 30{{$}}
 //
-// REPLAY:      {{^}}replay result[0] = -66{{$}}
+// REPLAY:      {{^}}replay result[0] = -131{{$}}
 // REPLAY-NEXT: {{^}}replay result[1] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[2] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = -202{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = 117{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = 337{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = 40{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 369{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = -122{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = 423{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 80{{$}}
 // REPLAY-NEXT: {{^}}replay result[7] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[8] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[9] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[10] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[11] = 244{{$}}
+// REPLAY-NEXT: {{^}}replay result[11] = 30{{$}}
 //
 // The 4 objects are the arguments, ZoneValues, Nodes, and ZoneToNode.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
-// With seed 2, thread 0 reaches a node past the end of a 128-byte object.
+// With seed 4, thread 0 reaches a node past the end of a 128-byte object.
 // BOUNDS: device GPU thread 0 reported InputGen factory error 3
 
 #include "gpu-thread-id.h"
