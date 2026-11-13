@@ -237,6 +237,14 @@ static void sixteenths(double Min, double Max, int64_t *First, int64_t *Last) {
 // has one. Either is drawn from the part of its range from HintMin to HintMax
 // instead, if that part has a value; so a hint never leaves the range, and
 // INT64_MIN to INT64_MAX, or any HintMin above HintMax, changes nothing.
+//
+// An ascending integer, one of a pair of consecutive loop bounds, is element k
+// (its offset in the object over its size) of an ascending array: Lo + k * D
+// plus a seeded step from 0 to D, at most Hi, where Lo is the range's minimum
+// raised to HintMin, Hi the range's maximum and D its span over twice HintMax,
+// the number of elements the pass expects, and at least 1. Consecutive
+// elements then differ by D minus one step plus the next, never less than 0,
+// whatever the order of the loads, and every value stays in the range.
 static int generatedBits(const InputGenGPUFactoryHeader *Factory,
                          const ObjectAccess *Access, int64_t Size,
                          int32_t ValueKind, int64_t HintMin, int64_t HintMax,
@@ -244,6 +252,8 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
   uint64_t Seed = Factory->Seed + threadIndex(Factory);
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
   uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
+  int Ascending = (ValueKind & INPUTGEN_GPU_VALUE_ASCENDING) != 0;
+  ValueKind &= ~INPUTGEN_GPU_VALUE_ASCENDING;
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
     int64_t Min = Factory->IntMin, Max = Factory->IntMax;
     if (Size < 8) {
@@ -253,6 +263,20 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
     }
     if (Min > Max)
       return 0;
+    if (Ascending) {
+      int Hinted = HintMin <= HintMax;
+      int64_t Lo = Hinted && HintMin > Min && HintMin <= Max ? HintMin : Min;
+      uint64_t Elements = Hinted && HintMax > 0 ? (uint64_t)HintMax : 1;
+      uint64_t Span = (uint64_t)Max - (uint64_t)Lo;
+      uint64_t Step = Span / Elements / 2;
+      Step = Step ? Step : 1;
+      uint64_t Element = Access->Offset / (uint64_t)Size;
+      uint64_t Extra = Random % (Step + 1);
+      uint64_t Above = Element > Span / Step ? Span : Element * Step;
+      Above = Span - Above < Extra ? Span : Above + Extra;
+      *Bits = (uint64_t)Lo + Above;
+      return 1;
+    }
     if (HintMin <= HintMax && HintMin <= Max && HintMax >= Min) {
       Min = HintMin > Min ? HintMin : Min;
       Max = HintMax < Max ? HintMax : Max;
@@ -324,6 +348,8 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   }
 
   if (ValueKind != INPUTGEN_GPU_VALUE_INTEGER &&
+      ValueKind !=
+          (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) &&
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);

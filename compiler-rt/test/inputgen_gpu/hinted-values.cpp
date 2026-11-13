@@ -10,6 +10,7 @@
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -299,9 +300,128 @@ static void overlaps(const std::string &Path) {
   }
 }
 
+constexpr int Ascending =
+    INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING;
+
+// Element I of an array of Size-byte integers at the start of the argument
+// object, read with the ascending kind or a plain one.
+static int64_t element(char *A, unsigned I, int Size, int Kind, int64_t HintMin,
+                       int64_t HintMax) {
+  void *P = __ig_pre_load(A + I * Size, 0, Size, Size, Kind, HintMin, HintMax);
+  if (Size == 1)
+    return *static_cast<int8_t *>(P);
+  if (Size == 2)
+    return *static_cast<int16_t *>(P);
+  if (Size == 4)
+    return *static_cast<int32_t *>(P);
+  return *static_cast<int64_t *>(P);
+}
+
+// The first Count elements read with the ascending kind, in the given order
+// of element numbers.
+static std::vector<int64_t> ascending(FactoryConfig Config, int Size,
+                                      int64_t HintMin, int64_t HintMax,
+                                      const std::vector<unsigned> &Order) {
+  Factory F = makeFactory(Config);
+  char *A = prepare(F);
+  std::vector<int64_t> Values(Order.size());
+  for (unsigned I : Order)
+    Values[I] = element(A, I, Size, Ascending, HintMin, HintMax);
+  assert(!__ig_error_pending());
+  return Values;
+}
+
+// Ascending arrays: nondecreasing, inside the range clamped to the access,
+// independent of the order of the loads, and from each seed a different one.
+static void ascendingArrays(const std::string &Path) {
+  std::vector<unsigned> Forward, Backward, Shuffled;
+  for (unsigned I = 0; I < Fields; ++I) {
+    Forward.push_back(I);
+    Backward.push_back(Fields - 1 - I);
+    Shuffled.push_back((I * 37) % Fields);
+  }
+  FactoryConfig Default, Custom, All, Narrow;
+  Custom.IntMin = -10;
+  Custom.IntMax = 100;
+  All.IntMin = INT64_MIN;
+  All.IntMax = INT64_MAX;
+  Narrow.IntMin = Narrow.IntMax = 5;
+  for (FactoryConfig Config : {Default, Custom, All, Narrow})
+    for (int Size : {1, 2, 4, 8})
+      for (auto [HintMin, HintMax] : {std::pair<int64_t, int64_t>{1, 8},
+                                      {0, 8},
+                                      {1, 1},
+                                      {NoMin, NoMax},
+                                      {5, 4},
+                                      {200, 300}}) {
+        std::vector<int64_t> Values =
+            ascending(Config, Size, HintMin, HintMax, Forward);
+        assert(ascending(Config, Size, HintMin, HintMax, Backward) == Values);
+        assert(ascending(Config, Size, HintMin, HintMax, Shuffled) == Values);
+        int64_t Limit =
+            Size == 8 ? INT64_MAX : (int64_t(1) << (8 * Size - 1)) - 1;
+        int64_t Low =
+            std::max(Config.IntMin, Size == 8 ? INT64_MIN : -Limit - 1);
+        int64_t High = std::min(Config.IntMax, Limit);
+        for (unsigned I = 0; I < Fields; ++I) {
+          assert(Values[I] >= Low && Values[I] <= High);
+          assert(I == 0 || Values[I - 1] <= Values[I]);
+        }
+      }
+
+  // With the defaults, steps of 1 or 2 rise from 1: most consecutive pairs
+  // differ, so most rows of a CSR matrix have nonzeros.
+  std::vector<int64_t> Rows = ascending(Default, 4, 1, 8, Forward);
+  assert(Rows[0] >= 1 && Rows[0] <= 2);
+  unsigned Rising = 0;
+  for (unsigned I = 0; I + 1 < 12; ++I)
+    Rising += Rows[I] < Rows[I + 1];
+  assert(Rising >= 6);
+  Default.Seed = 1;
+  assert(ascending(Default, 4, 1, 8, Forward) != Rows);
+  Default.Seed = 0;
+
+  // Elements first read by a plain load get ordinary values; those first
+  // read with the ascending kind still ascend among themselves.
+  Factory F = makeFactory(Default);
+  char *A = prepare(F);
+  for (unsigned I = 1; I < Fields; I += 2)
+    (void)element(A, I, 4, INPUTGEN_GPU_VALUE_INTEGER, 1, 8);
+  std::vector<int64_t> Even;
+  for (unsigned I = 0; I < Fields; I += 2)
+    Even.push_back(element(A, I, 4, Ascending, 1, 8));
+  for (unsigned I = 1; I < Even.size(); ++I)
+    assert(Even[I - 1] <= Even[I]);
+  // A later ascending read of a field already read keeps its value.
+  assert(element(A, 1, 4, Ascending, 1, 8) ==
+         element(A, 1, 4, INPUTGEN_GPU_VALUE_INTEGER, NoMin, NoMax));
+  assert(!__ig_error_pending());
+
+  // Replay reads the record, whatever the kind and hint.
+  Factory R = replay(F, Path + ".ascending");
+  char *B = prepare(R);
+  for (unsigned I = 0, J = 0; I < Fields; I += 2, ++J)
+    assert(element(B, I, 4, INPUTGEN_GPU_VALUE_INTEGER, 9, 9) == Even[J]);
+  assert(!__ig_error_pending());
+
+  // The flag belongs on integers only.
+  for (int Kind :
+       {int(INPUTGEN_GPU_VALUE_FLOAT | INPUTGEN_GPU_VALUE_ASCENDING),
+        int(INPUTGEN_GPU_VALUE_ASCENDING),
+        int(INPUTGEN_GPU_VALUE_POINTER | INPUTGEN_GPU_VALUE_ASCENDING)}) {
+    Factory G = makeFactory(Default);
+    char *C = prepare(G);
+    (void)__ig_pre_load(C, 0, 4, 4, Kind, 1, 8);
+    auto Results = inspectThreadResults(G);
+    assert(Results &&
+           Results.value()[0].ErrorCode == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+  }
+}
+
 int main(int, char **Argv) {
   integers();
   floatingPoint();
   firstTouch(Argv[1]);
   overlaps(Argv[1]);
+  ascendingArrays(Argv[1]);
 }

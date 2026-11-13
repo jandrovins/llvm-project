@@ -91,6 +91,12 @@ uint32_t valueKind(Type *Ty) {
   return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : Ty->isDoubleTy() ? 3 : 4;
 }
 
+// Added to an integer load's kind when the load reads one of a pair of
+// consecutive array elements bounding sizes, such as A[i] and A[i + 1]: the
+// runtime generates such an array ascending. It must equal
+// INPUTGEN_GPU_VALUE_ASCENDING in inputgen_gpu_runtime_internal.h.
+constexpr uint32_t AscendingKind = 0x100;
+
 Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                     InstrumentorIRBuilderTy &) {
   return ConstantInt::get(cast<IntegerType>(&Ty),
@@ -356,6 +362,12 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
 struct ValueHint {
   int64_t Min = std::numeric_limits<int64_t>::min();
   int64_t Max = std::numeric_limits<int64_t>::max();
+  // From a loop bound (a count use) rather than comparison constants or an
+  // index use.
+  bool Bound = false;
+  // One of a pair of loads reading consecutive elements of one array, such as
+  // A[i] and A[i + 1] bounding a loop: the runtime makes the array ascending.
+  bool Ascending = false;
 };
 
 using HintMap = DenseMap<const LoadInst *, ValueHint>;
@@ -934,13 +946,141 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
   // A size or an index from its least needed value; at least to K.
   auto From = [&](int64_t Least) {
     Least = std::max(Least, Found.MinIndexed);
-    return ValueHint{Least, std::max(Least, int64_t(Preferred))};
+    return ValueHint{Least, std::max(Least, int64_t(Preferred)),
+                     /*Bound=*/Found.Count};
   };
   if (Found.Count)
     return From(1);
   if (Found.Index)
     return From(0);
   return std::nullopt;
+}
+
+// The value a load from a local reads when the local has one store, which
+// dominates the load: the stored value, as at -O0 for a parameter's spill or
+// a variable assigned once. Null otherwise.
+Value *slotValue(LoadInst &Load, DominatorTree &DT) {
+  auto *Local =
+      dyn_cast<AllocaInst>(Load.getPointerOperand()->stripPointerCasts());
+  if (!Local)
+    return nullptr;
+  StoreInst *Only = nullptr;
+  SmallVector<Value *> Pointers = {Local};
+  while (!Pointers.empty()) {
+    Value *Pointer = Pointers.pop_back_val();
+    for (User *U : Pointer->users()) {
+      if (auto *Store = dyn_cast<StoreInst>(U);
+          Store && Store->getPointerOperand() == Pointer &&
+          Store->getValueOperand() != Pointer) {
+        if (Only)
+          return nullptr;
+        Only = Store;
+      } else if (isa<AddrSpaceCastInst>(U)) {
+        Pointers.push_back(U);
+      } else if (!isa<LoadInst, LifetimeIntrinsic>(U)) {
+        return nullptr;
+      }
+    }
+  }
+  if (!Only || Only->getValueOperand()->getType() != Load.getType() ||
+      !DT.dominates(Only, &Load))
+    return nullptr;
+  return Only->getValueOperand();
+}
+
+// V with -O0 spills, pointer casts and extensions looked through, and the
+// constants added on the way: V is the result plus that constant.
+std::pair<Value *, int64_t> canonical(Value *V, DominatorTree &DT) {
+  int64_t Added = 0;
+  // Each step strips one instruction, so a bound only guards against cycles
+  // through PHI-free self-referencing IR, which cannot occur in valid code.
+  for (unsigned Step = 0; Step < 64; ++Step) {
+    V = V->stripPointerCasts();
+    if (isa<SExtInst, ZExtInst>(V)) {
+      V = cast<Instruction>(V)->getOperand(0);
+    } else if (auto *Load = dyn_cast<LoadInst>(V)) {
+      Value *Stored = slotValue(*Load, DT);
+      if (!Stored)
+        break;
+      V = Stored;
+    } else if (auto *Binary = dyn_cast<BinaryOperator>(V)) {
+      auto *C = dyn_cast<ConstantInt>(Binary->getOperand(1));
+      if (!C || C->getValue().getSignificantBits() > 64)
+        break;
+      int64_t Value = C->getSExtValue();
+      if (Binary->getOpcode() == Instruction::Sub &&
+          Value != std::numeric_limits<int64_t>::min())
+        Value = -Value;
+      else if (Binary->getOpcode() != Instruction::Add)
+        break;
+      if (AddOverflow(Added, Value, Added))
+        break;
+      V = Binary->getOperand(0);
+    } else {
+      break;
+    }
+  }
+  return {V, Added};
+}
+
+// Where a load reads, as an element of an array: the array's base and the
+// variable part of the index, both canonical, the element size, and the
+// element number relative to them.
+struct ElementAddress {
+  Value *Base = nullptr;
+  Value *Index = nullptr;
+  uint64_t Size = 0;
+  int64_t Element = 0;
+};
+
+std::optional<ElementAddress> elementAddress(LoadInst &Load,
+                                             DominatorTree &DT) {
+  const DataLayout &DL = Load.getDataLayout();
+  uint64_t Size = DL.getTypeStoreSize(Load.getType()).getFixedValue();
+  int64_t Offset = 0;
+  Value *Pointer =
+      GetPointerBaseWithConstantOffset(Load.getPointerOperand(), Offset, DL);
+  ElementAddress Address;
+  Address.Size = Size;
+  int64_t Element = 0;
+  if (auto *GEP = dyn_cast<GetElementPtrInst>(Pointer);
+      GEP && GEP->getNumIndices() == 1 &&
+      DL.getTypeAllocSize(GEP->getSourceElementType()).getFixedValue() ==
+          Size) {
+    auto [Index, Added] = canonical(GEP->getOperand(1), DT);
+    Address.Index = Index;
+    Element = Added;
+    Pointer = GEP->getPointerOperand();
+  }
+  Address.Base = canonical(Pointer, DT).first;
+  if (Offset % int64_t(Size) ||
+      AddOverflow(Element, Offset / int64_t(Size), Address.Element))
+    return std::nullopt;
+  return Address;
+}
+
+// Marks pairs of loop-bound loads in one function that read consecutive
+// elements of one array at a variable index: A[i] and A[i + 1], as CSR row
+// offsets bound a row's loop. Fields at constant offsets, such as adjacent
+// scalar arguments, are not arrays and do not pair.
+void markAscendingPairs(Function &Fn, HintMap &Hints,
+                        FunctionAnalysisManager &FAM) {
+  DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(Fn);
+  SmallVector<std::pair<LoadInst *, ElementAddress>> Bounds;
+  for (Instruction &I : instructions(Fn))
+    if (auto *Load = dyn_cast<LoadInst>(&I);
+        Load && Load->getType()->isIntegerTy())
+      if (auto It = Hints.find(Load); It != Hints.end() && It->second.Bound)
+        if (std::optional<ElementAddress> Address = elementAddress(*Load, DT);
+            Address && Address->Index)
+          Bounds.push_back({Load, *Address});
+  for (auto &[First, A] : Bounds)
+    for (auto &[Second, B] : Bounds)
+      if (A.Base == B.Base && A.Index == B.Index && A.Size == B.Size &&
+          First->getType() == Second->getType() && B.Element - A.Element == 1) {
+        Hints[First].Ascending = true;
+        Hints[Second].Ascending = true;
+      }
 }
 
 // The hints of the instrumented loads that may read input: the scalar
@@ -960,6 +1100,8 @@ HintMap computeHints(Module &M, ModuleAnalysisManager &MAM,
           mayBeFactoryMemory(Load->getPointerOperand()))
         if (std::optional<ValueHint> Hint = Analysis.hintFor(*Load))
           Hints[Load] = *Hint;
+  for (Function *Fn : Instrumented)
+    markAscendingPairs(*Fn, Hints, FAM);
   // The instrumentation changes every function analyzed.
   for (Function *Fn : Instrumented)
     FAM.invalidate(*Fn, PreservedAnalyses::none());
@@ -1006,6 +1148,15 @@ private:
                IRTArg::NONE, IO::getAlignment),
         IRTArg(IIRB.Int32Ty, "value_kind", "The kind of the accessed value.",
                IRTArg::NONE, getValueKind)};
+    if constexpr (std::is_same_v<IO, LoadIO>)
+      Callback->IRTArgs.back().GetterCB =
+          [this](Value &V, Type &Ty, InstrumentationConfig &IConf,
+                 InstrumentorIRBuilderTy &IIRB) -> Value * {
+        uint32_t Kind = valueKind(getLoadStoreType(&V));
+        if (hintFor(V).Ascending)
+          Kind |= AscendingKind;
+        return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
+      };
     if constexpr (std::is_same_v<IO, LoadIO>) {
       auto HintBound = [this](bool Max) {
         return [this, Max](Value &V, Type &Ty, InstrumentationConfig &,

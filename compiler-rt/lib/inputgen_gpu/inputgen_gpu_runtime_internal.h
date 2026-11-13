@@ -167,6 +167,11 @@ enum {
   INPUTGEN_GPU_VALUE_FLOAT = 2,
   INPUTGEN_GPU_VALUE_DOUBLE = 3,
   INPUTGEN_GPU_VALUE_POINTER = 4,
+  // Added to INPUTGEN_GPU_VALUE_INTEGER on a load the pass found reading one
+  // of two consecutive elements bounding a loop, such as CSR row offsets
+  // A[i] and A[i + 1]: generation makes such an array ascending. Only for
+  // loads; no result or record holds it.
+  INPUTGEN_GPU_VALUE_ASCENDING = 0x100,
 };
 
 #ifdef __cplusplus

@@ -17,19 +17,19 @@
 // GENERATE: {{^}}result[0] = 0.38392857142857145{{$}}
 // GENERATE-NEXT: {{^}}result[1] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[2] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[3] = -5.4189248251748259{{$}}
-// GENERATE-NEXT: {{^}}result[4] = -0.25892857142857145{{$}}
-// GENERATE-NEXT: {{^}}result[5] = -0.30208333333333331{{$}}
-// GENERATE-NEXT: {{^}}result[6] = -0.5848214285714286{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 32.24939903846154{{$}}
+// GENERATE-NEXT: {{^}}result[4] = 0.6805245535714286{{$}}
+// GENERATE-NEXT: {{^}}result[5] = -2.9095052083333335{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 75.212053571428569{{$}}
 // GENERATE-NEXT: {{^}}result[7] = 0{{$}}
 //
 // REPLAY: {{^}}replay result[0] = 0.38392857142857145{{$}}
 // REPLAY-NEXT: {{^}}replay result[1] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[2] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = -5.4189248251748259{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = -0.25892857142857145{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = -0.30208333333333331{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = -0.5848214285714286{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 32.24939903846154{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = 0.6805245535714286{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = -2.9095052083333335{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 75.212053571428569{{$}}
 // REPLAY-NEXT: {{^}}replay result[7] = 0{{$}}
 
 #include "gpu-thread-id.h"
