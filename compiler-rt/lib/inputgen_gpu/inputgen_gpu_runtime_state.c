@@ -297,16 +297,23 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+  // Only unseen bytes take a generated value, so generate only when there is
+  // one, and never on replay, whose input is all in the record.
+  uint32_t First = 0;
+  while (First < (uint32_t)ValueSize &&
+         Access.Mask[First] != INPUTGEN_GPU_BYTE_UNSEEN)
+    ++First;
+  if (First == (uint32_t)ValueSize)
+    return Pointer;
+  if (Factory->Mode == INPUTGEN_MODE_REPLAY)
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
   uint64_t Bits = 0;
-  int HasValue = generatedBits(Factory, &Access, ValueSize, ValueKind, &Bits);
-  for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
+  // No value of the integer range fits this access.
+  if (!generatedBits(Factory, &Access, ValueSize, ValueKind, &Bits))
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+  for (uint32_t I = First; I < (uint32_t)ValueSize; ++I) {
     if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
       continue;
-    if (Factory->Mode == INPUTGEN_MODE_REPLAY)
-      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
-    // No value of the integer range fits this access.
-    if (!HasValue)
-      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
     Access.Data[I] = Access.Input[I] = (char)(Bits >> (I * 8));
     Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
