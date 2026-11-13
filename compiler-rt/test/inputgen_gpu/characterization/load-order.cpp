@@ -24,8 +24,8 @@ using Values = std::array<uint64_t, Fields>;
 static Values readFields(Factory &F, unsigned Step) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 128));
   assert(A);
-  char *P = *static_cast<char **>(
-      __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+  char *P = *static_cast<char **>(__ig_pre_load(
+      A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
   char *Bases[] = {A + 8, P};
   const int Sizes[] = {1, 2, 4, 8, 4, 8};
   const int Kinds[] = {1, 1, 1, 1, 2, 3};
@@ -36,8 +36,8 @@ static Values readFields(Factory &F, unsigned Step) {
     unsigned I = (Visit * Step) % Fields;
     unsigned Type = I % 6;
     char *Address = Bases[I % 2] + (I / 2) * 8;
-    void *Read =
-        __ig_pre_load(Address, 0, Sizes[Type], Sizes[Type], Kinds[Type]);
+    void *Read = __ig_pre_load(Address, 0, Sizes[Type], Sizes[Type],
+                               Kinds[Type], INT64_MIN, INT64_MAX);
     uint64_t Bits = 0;
     std::memcpy(&Bits, Read, Sizes[Type]);
     if (Visit < Fields)

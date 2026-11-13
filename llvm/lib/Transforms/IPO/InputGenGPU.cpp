@@ -9,6 +9,7 @@
 #include "llvm/Transforms/IPO/InputGenGPU.h"
 #include "llvm/Transforms/IPO/Instrumentor.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
@@ -24,6 +25,9 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/TargetParser/Triple.h"
+
+#include <limits>
+#include <type_traits>
 
 using namespace llvm;
 using namespace llvm::instrumentor;
@@ -327,10 +331,19 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   return true;
 }
 
+// The values a load's uses are expected to want, as a signed interval at the
+// load's width. The default, all of int64_t, is no preference.
+struct ValueHint {
+  int64_t Min = std::numeric_limits<int64_t>::min();
+  int64_t Max = std::numeric_limits<int64_t>::max();
+};
+
+using HintMap = DenseMap<const LoadInst *, ValueHint>;
+
 class InputGenGPUConfig final : public InstrumentationConfig {
 public:
-  explicit InputGenGPUConfig(FunctionSet &Instrumented)
-      : Instrumented(Instrumented) {}
+  InputGenGPUConfig(FunctionSet &Instrumented, const HintMap &Hints)
+      : Instrumented(Instrumented), Hints(Hints) {}
 
 private:
   void populate(InstrumentorIRBuilderTy &IIRB) override {
@@ -342,6 +355,10 @@ private:
 
     addMemoryCallback<LoadIO>(IIRB);
     addMemoryCallback<StoreIO>(IIRB);
+  }
+
+  ValueHint hintFor(Value &V) const {
+    return Hints.lookup(dyn_cast<LoadInst>(&V));
   }
 
   // The arguments are __ig_pre_load's and __ig_pre_store's parameters, in
@@ -363,10 +380,27 @@ private:
                IRTArg::NONE, IO::getAlignment),
         IRTArg(IIRB.Int32Ty, "value_kind", "The kind of the accessed value.",
                IRTArg::NONE, getValueKind)};
+    if constexpr (std::is_same_v<IO, LoadIO>) {
+      auto HintBound = [this](bool Max) {
+        return [this, Max](Value &V, Type &Ty, InstrumentationConfig &,
+                           InstrumentorIRBuilderTy &) -> Value * {
+          ValueHint Hint = hintFor(V);
+          return ConstantInt::getSigned(cast<IntegerType>(&Ty),
+                                        Max ? Hint.Max : Hint.Min);
+        };
+      };
+      Callback->IRTArgs.push_back(IRTArg(IIRB.Int64Ty, "hint_min",
+                                         "The least preferred value.",
+                                         IRTArg::NONE, HintBound(false)));
+      Callback->IRTArgs.push_back(IRTArg(IIRB.Int64Ty, "hint_max",
+                                         "The greatest preferred value.",
+                                         IRTArg::NONE, HintBound(true)));
+    }
     addChoice(*Callback, IIRB.Ctx);
   }
 
   FunctionSet &Instrumented;
+  const HintMap &Hints;
 };
 
 // An error can be pending before an instrumented access, whose callback may
@@ -429,7 +463,8 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   for (Function *Fn : Instrumented)
     dropInvalidatedAttributes(*Fn);
 
-  InputGenGPUConfig IConf(Instrumented);
+  HintMap Hints;
+  InputGenGPUConfig IConf(Instrumented, Hints);
   (void)InstrumentorPass(/*FS=*/nullptr, &IConf, &IIRB).run(M, MAM);
   addInputGenGPUErrorPropagation(M, Instrumented);
   // Wrapper creation itself mutates the module even when no callback is

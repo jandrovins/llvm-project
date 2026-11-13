@@ -181,8 +181,11 @@ void __ig_store_result(uint64_t Bits, uint32_t Kind);
 // Reports whether the current GPU thread has recorded a callback error.
 int32_t __ig_error_pending(void);
 // Replaces a factory-backed load address with checked object data memory.
+// A value generated for the load prefers HintMin to HintMax, the values the
+// pass expects its uses to want; INT64_MIN to INT64_MAX is no preference.
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
-                    int64_t Alignment, int32_t ValueKind);
+                    int64_t Alignment, int32_t ValueKind, int64_t HintMin,
+                    int64_t HintMax);
 // Replaces a factory-backed store address with checked object data memory.
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind);

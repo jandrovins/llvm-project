@@ -148,7 +148,7 @@ static Factory generate() {
   // The host only runs as thread 0.
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   auto Load = [](void *P, int Size, int Kind) {
-    return __ig_pre_load(P, 0, Size, Size, Kind);
+    return __ig_pre_load(P, 0, Size, Size, Kind, INT64_MIN, INT64_MAX);
   };
   void *Target = *static_cast<void **>(Load(A, 8, INPUTGEN_GPU_VALUE_POINTER));
   Load(A + 8, 4, INPUTGEN_GPU_VALUE_INTEGER);
@@ -306,17 +306,19 @@ static void checkInputKept() {
   assert(G);
   Factory F = std::move(G).value();
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 5);
-  __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  assert(*static_cast<uint64_t *>(
+             __ig_pre_load(A, 0, 8, 8, 1, INT64_MIN, INT64_MAX)) == 5);
+  __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX);
   std::string Name = Path + ".kept-input";
   assert(!writeGenerationRecord(Name, F));
   auto R = createReplayFactory(Name);
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(__ig_pre_load(A, 0, 8, 8, 1)) == 5);
-  char *Target = *static_cast<char **>(
-      __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+  assert(*static_cast<uint64_t *>(
+             __ig_pre_load(A, 0, 8, 8, 1, INT64_MIN, INT64_MAX)) == 5);
+  char *Target = *static_cast<char **>(__ig_pre_load(
+      A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
   assert(Target == A + 3 * 64);
   assert(!__ig_error_pending());
 
@@ -325,13 +327,15 @@ static void checkInputKept() {
   assert(G);
   F = std::move(G).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  *static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) = 31;
+  *static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1, INT64_MIN, INT64_MAX)) =
+      31;
   assert(!writeGenerationRecord(Name, F));
   R = createReplayFactory(Name);
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1)) == 5);
+  assert(*static_cast<uint32_t *>(
+             __ig_pre_load(A, 0, 4, 4, 1, INT64_MIN, INT64_MAX)) == 5);
   assert(!__ig_error_pending());
 }
 

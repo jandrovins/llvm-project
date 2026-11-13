@@ -13,7 +13,7 @@
 using namespace inputgen_gpu;
 
 static void read(char *P, unsigned Size, unsigned char *Out) {
-  std::memcpy(Out, __ig_pre_load(P, 0, Size, 1, 1), Size);
+  std::memcpy(Out, __ig_pre_load(P, 0, Size, 1, 1, INT64_MIN, INT64_MAX), Size);
 }
 
 static void write(char *P, const unsigned char *Data, unsigned Size) {

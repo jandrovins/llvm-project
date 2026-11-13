@@ -26,11 +26,13 @@ static void select(unsigned I) {
 }
 
 static char *pointer(char *Field) {
-  return *static_cast<char **>(__ig_pre_load(Field, 0, 8, 8, 4));
+  return *static_cast<char **>(
+      __ig_pre_load(Field, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
 }
 
 static unsigned read(char *P) {
-  return *static_cast<unsigned *>(__ig_pre_load(P, 0, 4, 4, 1));
+  return *static_cast<unsigned *>(
+      __ig_pre_load(P, 0, 4, 4, 1, INT64_MIN, INT64_MAX));
 }
 
 // What seed 0 gives each thread for the same field: thread I uses seed I.

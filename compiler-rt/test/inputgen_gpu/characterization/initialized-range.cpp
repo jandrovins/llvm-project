@@ -13,8 +13,8 @@
 using namespace inputgen_gpu;
 
 static unsigned char readByte(char *P) {
-  return *static_cast<unsigned char *>(
-      __ig_pre_load(P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER));
+  return *static_cast<unsigned char *>(__ig_pre_load(
+      P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX));
 }
 
 static void storeByte(char *P) {
@@ -35,7 +35,9 @@ int main(int, char **Argv) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   assert(A);
   unsigned char Expected[4];
-  std::memcpy(Expected, __ig_pre_load(A, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER),
+  std::memcpy(Expected,
+              __ig_pre_load(A, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN,
+                            INT64_MAX),
               sizeof(Expected));
   for (unsigned I = 0; I < sizeof(Expected); ++I)
     assert(readByte(A + I) == Expected[I]);

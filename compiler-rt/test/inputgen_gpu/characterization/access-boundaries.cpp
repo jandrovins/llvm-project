@@ -12,6 +12,12 @@
 
 using namespace inputgen_gpu;
 
+// __ig_pre_load with no hint, so it has __ig_pre_store's type.
+static void *preLoad(void *P, int32_t AS, int64_t Size, int64_t Align,
+                     int32_t Kind) {
+  return __ig_pre_load(P, AS, Size, Align, Kind, INT64_MIN, INT64_MAX);
+}
+
 static int Global = 37;
 
 int main(int, char **Argv) {
@@ -26,7 +32,7 @@ int main(int, char **Argv) {
 
   using Callback = void *(*)(void *, int32_t, int64_t, int64_t, int32_t);
   for (const Factory *Original : {&Generated, &Recorded}) {
-    for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+    for (Callback Fn : {preLoad, __ig_pre_store}) {
       Factory F = *Original;
       auto *A = static_cast<uint8_t *>(__ig_prepare_thread(F.data(), 8));
       assert(A);

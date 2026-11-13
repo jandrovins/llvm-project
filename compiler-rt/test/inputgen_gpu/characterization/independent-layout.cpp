@@ -31,15 +31,16 @@ int main(int, char **Argv) {
              reinterpret_cast<char *>(F.data()) + 72 + 32 + 16 * (Slots - 1));
       char *Object = A;
       for (uint32_t I = 1; I < Slots; ++I) {
-        char *Target = *static_cast<char **>(__ig_pre_load(Object, 0, 8, 8, 4));
+        char *Target = *static_cast<char **>(
+            __ig_pre_load(Object, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
         assert(Target == A + I * 3 * ObjectBytes);
         Object = Target;
       }
       // The last byte of the last object's data is usable, including when the
       // arguments are the only object. No mask or saved bytes count as data.
       char *Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
-      unsigned char Value =
-          *static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1));
+      unsigned char Value = *static_cast<unsigned char *>(
+          __ig_pre_load(Last, 0, 1, 1, 1, INT64_MIN, INT64_MAX));
       assert(Value <= 16);
       __ig_store_result(0xfedcba9876543210ULL, INPUTGEN_GPU_VALUE_INTEGER);
       auto Results = inspectThreadResults(F);
@@ -53,10 +54,11 @@ int main(int, char **Argv) {
       Factory Replay = std::move(R).value();
       Object = static_cast<char *>(__ig_prepare_thread(Replay.data(), 8));
       for (uint32_t I = 1; I < Slots; ++I)
-        Object = *static_cast<char **>(__ig_pre_load(Object, 0, 8, 8, 4));
+        Object = *static_cast<char **>(
+            __ig_pre_load(Object, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
       Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
-      assert(*static_cast<unsigned char *>(__ig_pre_load(Last, 0, 1, 1, 1)) ==
-             Value);
+      assert(*static_cast<unsigned char *>(__ig_pre_load(
+                 Last, 0, 1, 1, 1, INT64_MIN, INT64_MAX)) == Value);
       assert(!__ig_error_pending());
     }
   }

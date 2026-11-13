@@ -15,11 +15,13 @@
 using namespace inputgen_gpu;
 
 static char *pointer(char *Field) {
-  return *static_cast<char **>(__ig_pre_load(Field, 0, 8, 8, 4));
+  return *static_cast<char **>(
+      __ig_pre_load(Field, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
 }
 
 static uint32_t read(char *P) {
-  return *static_cast<uint32_t *>(__ig_pre_load(P, 0, 4, 4, 1));
+  return *static_cast<uint32_t *>(
+      __ig_pre_load(P, 0, 4, 4, 1, INT64_MIN, INT64_MAX));
 }
 
 static void write(char *P, uint32_t V) {

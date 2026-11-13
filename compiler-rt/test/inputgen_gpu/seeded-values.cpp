@@ -42,7 +42,8 @@ static std::vector<double> generate(FactoryConfig Config, unsigned ThreadIndex,
   std::vector<double> Values;
   for (unsigned I = 0; I < Fields; ++I) {
     int Size = Kind == INPUTGEN_GPU_VALUE_FLOAT ? 4 : 8;
-    void *P = __ig_pre_load(A + I * 8, 0, Size, Size, Kind);
+    void *P =
+        __ig_pre_load(A + I * 8, 0, Size, Size, Kind, INT64_MIN, INT64_MAX);
     if (Kind == INPUTGEN_GPU_VALUE_INTEGER)
       Values.push_back(double(*static_cast<int64_t *>(P)));
     else if (Kind == INPUTGEN_GPU_VALUE_FLOAT)
@@ -69,8 +70,8 @@ static std::vector<int64_t> generateInts(FactoryConfig Config, int Size) {
   assert(A);
   std::vector<int64_t> Values;
   for (unsigned I = 0; I < Fields; ++I) {
-    void *P =
-        __ig_pre_load(A + I * Size, 0, Size, Size, INPUTGEN_GPU_VALUE_INTEGER);
+    void *P = __ig_pre_load(A + I * Size, 0, Size, Size,
+                            INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX);
     if (Size == 1)
       Values.push_back(*static_cast<int8_t *>(P));
     else if (Size == 2)
@@ -149,11 +150,12 @@ int main() {
     Factory F = std::move(G).value();
     Thread = 0;
     char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
-    int32_t Wide = *static_cast<int32_t *>(
-        __ig_pre_load(A, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER));
+    int32_t Wide = *static_cast<int32_t *>(__ig_pre_load(
+        A, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX));
     assert(Wide >= Range.first && Wide <= Range.second);
     assert(!__ig_error_pending());
-    __ig_pre_load(A + 8, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER);
+    __ig_pre_load(A + 8, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN,
+                  INT64_MAX);
     auto Results = inspectThreadResults(F);
     assert(Results &&
            Results.value()[0].ErrorCode == INPUTGEN_GPU_FACTORY_ERROR_TYPE);

@@ -17,6 +17,12 @@
 
 using namespace inputgen_gpu;
 
+// __ig_pre_load with no hint, so it has __ig_pre_store's type.
+static void *preLoad(void *P, int32_t AS, int64_t Size, int64_t Align,
+                     int32_t Kind) {
+  return __ig_pre_load(P, AS, Size, Align, Kind, INT64_MIN, INT64_MAX);
+}
+
 static constexpr uint64_t ObjectBytes = 128;
 static constexpr uint64_t ArgumentBytes = 64;
 
@@ -40,8 +46,8 @@ static void prepare(Slice &S) {
   S.Arguments =
       static_cast<char *>(__ig_prepare_thread(S.F.data(), ArgumentBytes));
   assert(S.Arguments);
-  S.Object1 = *static_cast<char **>(
-      __ig_pre_load(S.Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+  S.Object1 = *static_cast<char **>(__ig_pre_load(
+      S.Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
   S.Object2 = S.Object1 + 3 * ObjectBytes;
   assert(S.Header->Error == 0 && S.Header->ObjectCount == 2);
 }
@@ -50,7 +56,7 @@ using Callback = void *(*)(void *, int32_t, int64_t, int64_t, int32_t);
 
 // Both callbacks must fault on this address.
 static void faults(Slice &S, char *Address, int Size, int Alignment) {
-  for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+  for (Callback Fn : {preLoad, __ig_pre_store}) {
     prepare(S);
     void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
     assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
@@ -61,7 +67,7 @@ static void faults(Slice &S, char *Address, int Size, int Alignment) {
 
 // Both callbacks must accept this address.
 static void accepts(Slice &S, char *Address, int Size, int Alignment) {
-  for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+  for (Callback Fn : {preLoad, __ig_pre_store}) {
     prepare(S);
     void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
     assert(S.Header->Error == 0 && !__ig_error_pending());
@@ -71,7 +77,7 @@ static void accepts(Slice &S, char *Address, int Size, int Alignment) {
 
 // Both callbacks must leave this address alone, without reporting anything.
 static void passesThrough(Slice &S, char *Address, int32_t AddressSpace = 0) {
-  for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+  for (Callback Fn : {preLoad, __ig_pre_store}) {
     prepare(S);
     void *Result =
         Fn(Address, AddressSpace, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
@@ -96,7 +102,7 @@ static void otherSliceAndHeaderFault() {
   char *OtherData = Other + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
                                                     Layout->ObjectBytes, 0);
   for (uint32_t Mode : {INPUTGEN_MODE_GENERATE, INPUTGEN_MODE_REPLAY}) {
-    for (Callback Fn : {__ig_pre_load, __ig_pre_store}) {
+    for (Callback Fn : {preLoad, __ig_pre_store}) {
       for (char *Address :
            {reinterpret_cast<char *>(F.data()),
             reinterpret_cast<char *>(F.data()) + 8, Other, OtherData}) {
@@ -171,14 +177,17 @@ int main() {
   // A pointer load of the wrong size is error 5. A 32-bit address space does
   // this: its pointers are four bytes, loaded from generic memory.
   prepare(S);
-  __ig_pre_load(S.Arguments + 8, 0, 4, 4, INPUTGEN_GPU_VALUE_POINTER);
+  __ig_pre_load(S.Arguments + 8, 0, 4, 4, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN,
+                INT64_MAX);
   assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
 
   // Running out of slots is error 2.
   prepare(S);
-  __ig_pre_load(S.Arguments + 8, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  __ig_pre_load(S.Arguments + 8, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN,
+                INT64_MAX);
   assert(S.Header->Error == 0 && S.Header->ObjectCount == 3);
-  __ig_pre_load(S.Arguments + 16, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  __ig_pre_load(S.Arguments + 16, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER,
+                INT64_MIN, INT64_MAX);
   assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_CAPACITY);
   assert(S.Header->ObjectCount == 3);
 

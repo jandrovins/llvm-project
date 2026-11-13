@@ -40,8 +40,8 @@ static void checkSlices(Factory &F) {
     assert(Start + sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes ==
            Object);
     for (unsigned J = 1; J < C.ObjectsPerThread; ++J) {
-      auto *Next = *static_cast<uint8_t **>(
-          __ig_pre_load(Object, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER));
+      auto *Next = *static_cast<uint8_t **>(__ig_pre_load(
+          Object, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
       // The preceding data, mask and saved-input regions all fit before Next.
       assert(Next == Object + 3 * C.ObjectBytes);
       Object = Next;
@@ -50,8 +50,9 @@ static void checkSlices(Factory &F) {
     if (I + 1 == Count)
       assert(Object + 3 * C.ObjectBytes == F.data() + F.size());
     uint8_t *Last = Object + (C.ObjectsPerThread == 1 ? 8 : C.ObjectBytes) - 1;
-    assert(*static_cast<uint8_t *>(
-               __ig_pre_load(Last, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) <= 16);
+    assert(*static_cast<uint8_t *>(__ig_pre_load(Last, 0, 1, 1,
+                                                 INPUTGEN_GPU_VALUE_INTEGER,
+                                                 INT64_MIN, INT64_MAX)) <= 16);
     *static_cast<uint8_t *>(
         __ig_pre_store(Last, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) = 40 + I;
     LastBytes.push_back(Last);
@@ -62,8 +63,9 @@ static void checkSlices(Factory &F) {
   for (unsigned I = 0; I < Count; ++I) {
     Team = I / C.NumThreads;
     Thread = I % C.NumThreads;
-    assert(*static_cast<uint8_t *>(__ig_pre_load(
-               LastBytes[I], 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) == 40 + I);
+    assert(*static_cast<uint8_t *>(
+               __ig_pre_load(LastBytes[I], 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER,
+                             INT64_MIN, INT64_MAX)) == 40 + I);
     assert(!__ig_error_pending());
   }
   auto Results = inspectThreadResults(F);

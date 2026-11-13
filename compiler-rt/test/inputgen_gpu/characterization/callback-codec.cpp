@@ -16,7 +16,7 @@ static uint32_t error(Factory &F) {
   return R.value()[0].ErrorCode;
 }
 static void *load(void *P, int Size, int Kind = INPUTGEN_GPU_VALUE_INTEGER) {
-  return __ig_pre_load(P, 0, Size, Size, Kind);
+  return __ig_pre_load(P, 0, Size, Size, Kind, INT64_MIN, INT64_MAX);
 }
 int main(int, char **V) {
   // Values below are what seed 0 gives thread 0 for each field.
@@ -42,7 +42,7 @@ int main(int, char **V) {
   assert(*(uint32_t *)load(A+48, 4) == 77);
   int External = 31;
   assert(load(&External, 4) == &External && External == 31);
-  assert(__ig_pre_load(A, 1, 4, 4, 1) == A);
+  assert(__ig_pre_load(A, 1, 4, 4, 1, INT64_MIN, INT64_MAX) == A);
   assert(!error(F));
   assert(!writeGenerationRecord(V[1], F));
   auto R = createReplayFactory(V[1]); assert(R);
