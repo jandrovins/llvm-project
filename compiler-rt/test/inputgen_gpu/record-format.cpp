@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 10 record, strict parsing of malformed
+// Pin the exact bytes of a version 11 record, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -61,7 +61,7 @@ static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  for (uint32_t V : {10, 1, 2, 3})  // Version, teams, threads, slots.
+  for (uint32_t V : {11, 1, 2, 3})  // Version, teams, threads, slots.
     put(B, V, 4);
   put(B, 5, 8);                  // Seed.
   put(B, uint64_t(-3), 8);       // IntMin.
@@ -300,7 +300,8 @@ static void checkReplayMismatches() {
 
 // A byte's first read decides that it is input, whatever happens to it later.
 static void checkInputKept() {
-  // A pointer load of bytes already read as an integer.
+  // A pointer load of bytes already read as an integer has no pointer value,
+  // so it is a type error and the field keeps its input.
   // Seed 0 gives the field at 0 the value 5.
   auto G = createGenerationFactory({1, 1, 64, 2, /*Seed=*/0});
   assert(G);
@@ -309,18 +310,11 @@ static void checkInputKept() {
   assert(*static_cast<uint64_t *>(
              __ig_pre_load(A, 0, 8, 8, 1, INT64_MIN, INT64_MAX)) == 5);
   __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX);
+  auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+      F.data() + inputgenGPUSliceOffset(2, 64, 0));
+  assert(Slice->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+  assert(Slice->ObjectCount == 1 && *reinterpret_cast<uint64_t *>(A) == 5);
   std::string Name = Path + ".kept-input";
-  assert(!writeGenerationRecord(Name, F));
-  auto R = createReplayFactory(Name);
-  assert(R);
-  F = std::move(R).value();
-  A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-  assert(*static_cast<uint64_t *>(
-             __ig_pre_load(A, 0, 8, 8, 1, INT64_MIN, INT64_MAX)) == 5);
-  char *Target = *static_cast<char **>(__ig_pre_load(
-      A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
-  assert(Target == A + 3 * 64);
-  assert(!__ig_error_pending());
 
   // An overwrite the callbacks do not see, as a store through AS1 is.
   G = createGenerationFactory({1, 1, 64, 1, /*Seed=*/0});
@@ -330,7 +324,7 @@ static void checkInputKept() {
   *static_cast<uint32_t *>(__ig_pre_load(A, 0, 4, 4, 1, INT64_MIN, INT64_MAX)) =
       31;
   assert(!writeGenerationRecord(Name, F));
-  R = createReplayFactory(Name);
+  auto R = createReplayFactory(Name);
   assert(R);
   F = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
@@ -370,6 +364,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 7), Invalid);
   rejects(with32(Good, VersionAt, 8), Invalid);
   rejects(with32(Good, VersionAt, 9), Invalid);
+  rejects(with32(Good, VersionAt, 10), Invalid);
   // An integer range whose minimum is above its maximum.
   rejects(with64(Good, IntMinAt, 21), Invalid);
   rejects(with64(Good, IntMaxAt, -4), Invalid);

@@ -176,7 +176,8 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
 }
 
 // The relation of the pointer field being accessed. Generation creates it on
-// the first load, reserving the next object; replay requires it. Returns null
+// the field's first touch, a load, reserving the next object; replay requires
+// it. Returns null
 // after recording an error.
 static InputGenGPUFactoryPointerRelation *
 relationFor(const InputGenGPUFactoryHeader *Factory,
@@ -336,6 +337,19 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   if (ValueKind == INPUTGEN_GPU_VALUE_POINTER) {
     // Pointer fields record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+    // As for scalars, the first touch decides. A field the program or an
+    // earlier load already wrote holds its pointer, so the load reads it. Only
+    // an unseen field takes its initial value from a relation. Any byte read as
+    // a scalar input, or a field only partly written, has no pointer value.
+    uint32_t Unseen = 0, NotInput = 0;
+    for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
+      Unseen += Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN;
+      NotInput += Access.Mask[I] == INPUTGEN_GPU_BYTE_NOT_INPUT;
+    }
+    if (NotInput == (uint32_t)ValueSize)
+      return Pointer;
+    if (Unseen != (uint32_t)ValueSize)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
     InputGenGPUFactoryPointerRelation *Relation =
         relationFor(Factory, Slice, &Access);
