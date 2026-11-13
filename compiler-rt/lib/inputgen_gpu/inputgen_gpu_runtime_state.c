@@ -267,12 +267,14 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
   // within 2^24 of zero, so exact in a float.
   int64_t First, Last;
   sixteenths(Factory->FloatMin, Factory->FloatMax, &First, &Last);
-  if (HintMin <= HintMax) {
-    double Min = (double)HintMin, Max = (double)HintMax;
+  double Min =
+      (double)HintMin > Factory->FloatMin ? (double)HintMin : Factory->FloatMin;
+  double Max =
+      (double)HintMax < Factory->FloatMax ? (double)HintMax : Factory->FloatMax;
+  // Only an overlap lies within the range, so only it converts safely.
+  if (HintMin <= HintMax && Min <= Max) {
     int64_t HintFirst, HintLast;
-    sixteenths(Min > Factory->FloatMin ? Min : Factory->FloatMin,
-               Max < Factory->FloatMax ? Max : Factory->FloatMax, &HintFirst,
-               &HintLast);
+    sixteenths(Min, Max, &HintFirst, &HintLast);
     if (HintFirst <= HintLast) {
       First = HintFirst;
       Last = HintLast;

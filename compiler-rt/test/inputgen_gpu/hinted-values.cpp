@@ -159,6 +159,11 @@ static void floatingPoint() {
     checkFloats(Plain, -16, 16);
     assert(floats(Default, Kind, -16, 16) == Plain);
     assert(floats(Default, Kind, 17, 30) == Plain);
+    // Hints far outside the range fall back too.
+    assert(floats(Default, Kind, NoMax, NoMax) == Plain);
+    assert(floats(Default, Kind, NoMin, NoMin) == Plain);
+    assert(floats(Default, Kind, NoMax - 1, NoMax) == Plain);
+    assert(floats(Default, Kind, NoMin, NoMin + 1) == Plain);
     assert(floats(Default, Kind, 1, 0) == Plain);
     // The sign of a value that becomes an index.
     checkFloats(floats(Default, Kind, 0, NoMax), 0, 16);
