@@ -1,9 +1,16 @@
-; Lifetime exceptions must not admit intrinsics that read or write memory.
+; Lifetime exceptions must not admit intrinsics that read or write memory
+; unchecked. A memset of memory that may be input is checked by
+; __ig_pre_memset before it runs; a memcpy of it without the type of each field
+; is rejected.
 ; RUN: split-file %s %t
-; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/memset.ll 2>&1 | FileCheck %s
-; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/memcpy.ll 2>&1 | FileCheck %s
-; CHECK: warning: InputGen GPU does not support passing pointer arguments to indirect or external calls in 'entry'
-; CHECK-NOT: @__ig_entry
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/memset.ll 2>&1 | FileCheck %s --check-prefix=MEMSET
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/memcpy.ll 2>&1 | FileCheck %s --check-prefix=MEMCPY
+; MEMSET-NOT: warning:
+; MEMSET: call void @__ig_pre_memset(ptr %p, i32 0, i64 8)
+; MEMSET: call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 8, i1 false)
+; MEMSET: @__ig_entry
+; MEMCPY: warning: InputGen GPU cannot copy memory that may be input without the type of each field (a memcpy with !tbaa.struct of scalar fields, from -O1 and above) in 'entry'
+; MEMCPY-NOT: @__ig_entry
 
 ;--- memset.ll
 target triple = "nvptx64-nvidia-cuda"

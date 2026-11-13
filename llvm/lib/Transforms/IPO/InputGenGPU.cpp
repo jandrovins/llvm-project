@@ -16,6 +16,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/AttributeMask.h"
@@ -99,9 +100,9 @@ constexpr uint32_t PointerKind = 4;
 const MDNode *tbaaAccessType(const MDNode *Tag) {
   if (!Tag || Tag->getNumOperands() < 3)
     return nullptr;
-  auto *Type = dyn_cast<MDNode>(Tag->getOperand(1));
+  auto *Type = dyn_cast_or_null<MDNode>(Tag->getOperand(1));
   if (!Type || Type->getNumOperands() < 2 ||
-      !isa<MDString>(Type->getOperand(0)))
+      !isa_and_present<MDString>(Type->getOperand(0)))
     return nullptr;
   return Type;
 }
@@ -116,11 +117,12 @@ StringRef tbaaName(const MDNode *Type) {
 bool isTBAAPointer(const MDNode *Type) {
   // Type graphs are acyclic and shallow; the bound only guards malformed ones.
   for (unsigned Depth = 0; Type && Depth < 16; ++Depth) {
-    if (Type->getNumOperands() < 2 || !isa<MDString>(Type->getOperand(0)))
+    if (Type->getNumOperands() < 2 ||
+        !isa_and_present<MDString>(Type->getOperand(0)))
       return false;
     if (tbaaName(Type) == "any pointer")
       return true;
-    Type = dyn_cast<MDNode>(Type->getOperand(1));
+    Type = dyn_cast_or_null<MDNode>(Type->getOperand(1));
   }
   return false;
 }
@@ -183,6 +185,99 @@ bool mayBeFactoryMemory(Value *Pointer) {
   return !isa<AllocaInst, GlobalVariable>(getUnderlyingObject(Pointer));
 }
 
+// Whether a memset gets the __ig_pre_memset callback: like loads and stores,
+// only generic (AS0) memory is checked.
+bool isInstrumentedMemset(Instruction &I, const FunctionSet &Instrumented) {
+  auto *Memset = dyn_cast<MemSetInst>(&I);
+  return Memset && Memset->getDestAddressSpace() == 0 &&
+         Instrumented.contains(I.getFunction());
+}
+
+// One field of a typed copy: its offset in the copy, the type it is copied
+// as, and its TBAA access tag.
+struct CopyField {
+  uint64_t Offset;
+  Type *Ty;
+  MDNode *Tag;
+};
+
+// The IR type a field of a typed copy is copied as, given its TBAA type and
+// size; null when either does not establish a supported scalar. Names are
+// clang's: every char type is "omnipotent char", which is also how clang
+// describes a union or an array as a whole, so only a single byte of it is a
+// scalar.
+Type *copyFieldType(const MDNode *TBAAType, uint64_t Size, LLVMContext &Ctx,
+                    const DataLayout &DL) {
+  if (isTBAAPointer(TBAAType))
+    return Size == DL.getPointerSize(0) ? PointerType::get(Ctx, 0) : nullptr;
+  StringRef Name = tbaaName(TBAAType);
+  uint64_t Expected = StringSwitch<uint64_t>(Name)
+                          .Cases({"omnipotent char", "_Bool", "bool"}, 1)
+                          .Case("short", 2)
+                          .Cases({"int", "float"}, 4)
+                          .Cases({"long", "long long", "double"}, 8)
+                          .Default(0);
+  if (Size != Expected)
+    return nullptr;
+  if (Name == "float")
+    return Type::getFloatTy(Ctx);
+  if (Name == "double")
+    return Type::getDoubleTy(Ctx);
+  return Type::getIntNTy(Ctx, 8 * Size);
+}
+
+// The fields of a memcpy the pass can copy field by field, from the
+// !tbaa.struct clang puts on aggregate copies; by LangRef, bytes no field
+// covers are padding. Empty for a copy of length 0, and nothing for a copy
+// that is volatile, has a length that is not a constant of at most 64 bits, has
+// no !tbaa.struct, or has a field that is unsupported, not wholly inside the
+// copy, or overlapping the one before. The verifier checks none of the latter.
+std::optional<SmallVector<CopyField>> describeTypedCopy(MemCpyInst &Copy) {
+  auto *LengthValue = dyn_cast<ConstantInt>(Copy.getLength());
+  if (Copy.isVolatile() || !LengthValue || LengthValue->getBitWidth() > 64)
+    return std::nullopt;
+  uint64_t Length = LengthValue->getZExtValue();
+  SmallVector<CopyField> Fields;
+  if (Length == 0)
+    return Fields;
+  MDNode *Struct = Copy.getMetadata(LLVMContext::MD_tbaa_struct);
+  if (!Struct || Struct->getNumOperands() % 3 != 0)
+    return std::nullopt;
+  uint64_t End = 0;
+  for (unsigned I = 0; I < Struct->getNumOperands(); I += 3) {
+    auto *Offset =
+        mdconst::dyn_extract_or_null<ConstantInt>(Struct->getOperand(I));
+    auto *Size =
+        mdconst::dyn_extract_or_null<ConstantInt>(Struct->getOperand(I + 1));
+    auto *Tag = dyn_cast_or_null<MDNode>(Struct->getOperand(I + 2));
+    if (!Offset || !Size || Offset->getBitWidth() > 64 ||
+        Size->getBitWidth() > 64)
+      return std::nullopt;
+    uint64_t FieldOffset = Offset->getZExtValue();
+    uint64_t FieldSize = Size->getZExtValue();
+    if (FieldOffset < End || FieldOffset > Length ||
+        FieldSize > Length - FieldOffset)
+      return std::nullopt;
+    const MDNode *TBAAType = tbaaAccessType(Tag);
+    Type *Ty = TBAAType ? copyFieldType(TBAAType, FieldSize, Copy.getContext(),
+                                        Copy.getDataLayout())
+                        : nullptr;
+    if (!Ty)
+      return std::nullopt;
+    Fields.push_back({FieldOffset, Ty, Tag});
+    End = FieldOffset + FieldSize;
+  }
+  return Fields;
+}
+
+// Whether a pointer may reach the factory: a generic pointer that is not a
+// local or a global. Like loads and stores, other address spaces are used
+// directly.
+bool mayBeInputPointer(Value *Pointer) {
+  return Pointer->getType()->getPointerAddressSpace() == 0 &&
+         mayBeFactoryMemory(Pointer);
+}
+
 // The AS0 pointer of an access no callback covers, so the pass must reject it
 // if it may reach the factory: atomicrmw and cmpxchg, which the Instrumentor
 // does not instrument, and loads and stores of other types. Null for anything
@@ -226,6 +321,29 @@ bool collectInstrumentedFunctions(Function *EntryFn,
       auto *Call = dyn_cast<CallBase>(&I);
       if (!Call || isa<LifetimeIntrinsic>(Call))
         continue;
+      // A memset needs no type, only a checked range.
+      if (auto *Memset = dyn_cast<MemSetInst>(Call)) {
+        if (Memset->getLength()->getType()->getIntegerBitWidth() > 64)
+          return warn(IIRB.Ctx, "InputGen GPU does not support a memset "
+                                "length wider than 64 bits in '" +
+                                    EntryFn->getName() + "'");
+        continue;
+      }
+      // A copy of memory that may be input is lowered to one load and store
+      // per field, so it needs the type of each field.
+      if (auto *Transfer = dyn_cast<MemTransferInst>(Call)) {
+        auto *Copy = dyn_cast<MemCpyInst>(Transfer);
+        if ((!mayBeInputPointer(Transfer->getRawDest()) &&
+             !mayBeInputPointer(Transfer->getRawSource())) ||
+            (Copy && describeTypedCopy(*Copy)))
+          continue;
+        return warn(IIRB.Ctx,
+                    Twine("InputGen GPU cannot ") + (Copy ? "copy" : "move") +
+                        " memory that may be input without the type of each "
+                        "field (a memcpy with !tbaa.struct of scalar fields, "
+                        "from -O1 and above) in '" +
+                        EntryFn->getName() + "'");
+      }
       Function *Callee = Call->getCalledFunction();
       if (Callee && !Callee->isDeclaration()) {
         Instrumented.insert(Callee);
@@ -1229,6 +1347,71 @@ private:
   const HintMap &Hints;
 };
 
+// Replace each copy of memory that may be input by one load per field from the
+// source, then one store per field to the destination, so the callbacks see
+// each field with its type: a pointer field is loaded as a pointer and gets its
+// object. Loading all fields first keeps an exact overlap correct. Plain
+// IRBuilder, not the Instrumentor's, so that the Instrumentor instruments the
+// new accesses. collectInstrumentedFunctions accepted only copies this lowers.
+void lowerTypedCopies(FunctionSet &Instrumented) {
+  for (Function *Fn : Instrumented) {
+    SmallVector<MemCpyInst *> Copies;
+    for (Instruction &I : instructions(Fn))
+      if (auto *Copy = dyn_cast<MemCpyInst>(&I);
+          Copy && (mayBeInputPointer(Copy->getRawDest()) ||
+                   mayBeInputPointer(Copy->getRawSource())))
+        Copies.push_back(Copy);
+    for (MemCpyInst *Copy : Copies) {
+      std::optional<SmallVector<CopyField>> Fields = describeTypedCopy(*Copy);
+      assert(Fields && "collectInstrumentedFunctions rejects untyped copies");
+      if (Fields->empty())
+        continue;
+      IRBuilder<> Builder(Copy);
+      Align SourceAlign = Copy->getSourceAlign().valueOrOne();
+      Align DestAlign = Copy->getDestAlign().valueOrOne();
+      auto FieldAt = [&](Value *Base, uint64_t Offset) {
+        return Offset ? Builder.CreateConstInBoundsGEP1_64(Builder.getInt8Ty(),
+                                                           Base, Offset)
+                      : Base;
+      };
+      SmallVector<Value *> Values;
+      for (const CopyField &Field : *Fields) {
+        LoadInst *Load = Builder.CreateAlignedLoad(
+            Field.Ty, FieldAt(Copy->getRawSource(), Field.Offset),
+            commonAlignment(SourceAlign, Field.Offset));
+        Load->setMetadata(LLVMContext::MD_tbaa, Field.Tag);
+        Values.push_back(Load);
+      }
+      for (auto [Field, Loaded] : zip(*Fields, Values)) {
+        StoreInst *Store = Builder.CreateAlignedStore(
+            Loaded, FieldAt(Copy->getRawDest(), Field.Offset),
+            commonAlignment(DestAlign, Field.Offset));
+        Store->setMetadata(LLVMContext::MD_tbaa, Field.Tag);
+      }
+      Copy->eraseFromParent();
+    }
+  }
+}
+
+// Check the range of each memset of generic memory before it runs, with
+// __ig_pre_memset; error propagation then stops it on an error.
+void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
+  LLVMContext &Ctx = M.getContext();
+  FunctionCallee PreMemset = M.getOrInsertFunction(
+      "__ig_pre_memset", Type::getVoidTy(Ctx), PointerType::get(Ctx, 0),
+      Type::getInt32Ty(Ctx), Type::getInt64Ty(Ctx));
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn))
+      if (isInstrumentedMemset(I, Instrumented)) {
+        auto &Memset = cast<MemSetInst>(I);
+        IRBuilder<> Builder(&Memset);
+        Builder.CreateCall(
+            PreMemset,
+            {Memset.getRawDest(), Builder.getInt32(0),
+             Builder.CreateZExt(Memset.getLength(), Builder.getInt64Ty())});
+      }
+}
+
 // An error can be pending before an instrumented access, whose callback may
 // have reported it, and after a direct call to an instrumented function. Stop
 // there, so that the access does not run and a helper's error reaches the
@@ -1243,6 +1426,8 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
       if (isa<LoadInst, StoreInst>(I)) {
         if (isInstrumentedAccess(I, Instrumented))
           Guarded.push_back(&I);
+      } else if (isInstrumentedMemset(I, Instrumented)) {
+        Guarded.push_back(&I);
       } else if (auto *Call = dyn_cast<CallInst>(&I)) {
         Function *Callee = Call->getCalledFunction();
         if (Callee && Instrumented.contains(Callee))
@@ -1288,10 +1473,12 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   // later one, ever sees a function whose attributes contradict its body.
   for (Function *Fn : Instrumented)
     dropInvalidatedAttributes(*Fn);
+  lowerTypedCopies(Instrumented);
 
   HintMap Hints = computeHints(M, MAM, Instrumented);
   InputGenGPUConfig IConf(Instrumented, Hints);
   (void)InstrumentorPass(/*FS=*/nullptr, &IConf, &IIRB).run(M, MAM);
+  addMemsetCallbacks(M, Instrumented);
   addInputGenGPUErrorPropagation(M, Instrumented);
   // Wrapper creation itself mutates the module even when no callback is
   // inserted, so the Instrumentor's change result alone is insufficient.
