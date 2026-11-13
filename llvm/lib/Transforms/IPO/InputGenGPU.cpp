@@ -132,20 +132,23 @@ bool hasTBAAPointer(const Instruction &I) {
 }
 
 // A load's kind. A 64-bit integer load copies a pointer, as InstCombine makes
-// of a small struct copy, when it is tagged as a pointer or its value is used
-// as one: converted by inttoptr, or stored under a pointer tag. Optimizations
-// that merge loads drop the load's own tag, so its users count too. Such a load
-// reads the field as a pointer: an unseen field then gets its object, never
-// generated bits.
+// of a small struct copy, when it is tagged as a pointer. Optimizations that
+// merge loads drop the merged load's tag, so a load with no tag also copies a
+// pointer when its value is stored under a pointer tag. A load tagged as
+// another type keeps its kind, whatever its users do. Such a load reads the
+// field as a pointer: an unseen field then gets its object, never generated
+// bits.
 uint32_t loadKind(LoadInst &Load) {
   Type *Ty = Load.getType();
-  if (Ty->isIntegerTy(64) &&
-      (hasTBAAPointer(Load) || any_of(Load.users(), [&](User *U) {
-         auto *Store = dyn_cast<StoreInst>(U);
-         return isa<IntToPtrInst>(U) ||
-                (Store && Store->getValueOperand() == &Load &&
-                 hasTBAAPointer(*Store));
-       })))
+  if (!Ty->isIntegerTy(64))
+    return valueKind(Ty);
+  if (Load.getMetadata(LLVMContext::MD_tbaa))
+    return hasTBAAPointer(Load) ? PointerKind : valueKind(Ty);
+  if (any_of(Load.users(), [&](User *U) {
+        auto *Store = dyn_cast<StoreInst>(U);
+        return Store && Store->getValueOperand() == &Load &&
+               hasTBAAPointer(*Store);
+      }))
     return PointerKind;
   return valueKind(Ty);
 }
