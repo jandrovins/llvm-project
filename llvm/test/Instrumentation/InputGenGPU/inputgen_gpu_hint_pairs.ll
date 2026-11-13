@@ -14,6 +14,9 @@ define i32 @entry(ptr %a, ptr %b, i64 %i) {
   %r3 = call i32 @twoarrays(ptr %a, ptr %b, i64 %i)
   %r4 = call i32 @stridetwo(ptr %a, i64 %i)
   %r5 = call i32 @indices(ptr %a, ptr %b, i64 %i)
+  %r6 = call i32 @notequal(ptr %a, i64 %i)
+  %r7 = call i32 @inclusive(ptr %a, i64 %i)
+  %r8 = call i32 @downward(ptr %a, i64 %i)
   ret i32 0
 }
 
@@ -171,6 +174,76 @@ entry:
   %y = load i32, ptr %y.addr, align 4
   %sum = add i32 %x, %y
   ret i32 %sum
+}
+
+; Other forms of the same bound: for (j = start; j != end; ++j),
+; CHECK-LABEL: define internal i32 @notequal(
+; CHECK: call ptr @__ig_pre_load(ptr %start.addr, i32 0, i64 4, i64 4, i32 257,
+; CHECK: call ptr @__ig_pre_load(ptr %end.addr, i32 0, i64 4, i64 4, i32 257,
+define internal i32 @notequal(ptr %a, i64 %i) {
+entry:
+  %start.addr = getelementptr inbounds i32, ptr %a, i64 %i
+  %start = load i32, ptr %start.addr, align 4
+  %next = add nsw i64 %i, 1
+  %end.addr = getelementptr inbounds i32, ptr %a, i64 %next
+  %end = load i32, ptr %end.addr, align 4
+  br label %cond
+cond:
+  %j = phi i32 [ %start, %entry ], [ %inc, %body ]
+  %inc = add nsw i32 %j, 1
+  %c = icmp ne i32 %j, %end
+  br i1 %c, label %body, label %exit
+body:
+  br label %cond
+exit:
+  ret i32 %j
+}
+
+; for (j = start; j <= end - 1; ++j),
+; CHECK-LABEL: define internal i32 @inclusive(
+; CHECK: call ptr @__ig_pre_load(ptr %start.addr, i32 0, i64 4, i64 4, i32 257,
+; CHECK: call ptr @__ig_pre_load(ptr %end.addr, i32 0, i64 4, i64 4, i32 257,
+define internal i32 @inclusive(ptr %a, i64 %i) {
+entry:
+  %start.addr = getelementptr inbounds i32, ptr %a, i64 %i
+  %start = load i32, ptr %start.addr, align 4
+  %next = add nsw i64 %i, 1
+  %end.addr = getelementptr inbounds i32, ptr %a, i64 %next
+  %end = load i32, ptr %end.addr, align 4
+  %last = sub nsw i32 %end, 1
+  br label %cond
+cond:
+  %j = phi i32 [ %start, %entry ], [ %inc, %body ]
+  %inc = add nsw i32 %j, 1
+  %c = icmp sle i32 %j, %last
+  br i1 %c, label %body, label %exit
+body:
+  br label %cond
+exit:
+  ret i32 %j
+}
+
+; and for (j = end; j > start; --j).
+; CHECK-LABEL: define internal i32 @downward(
+; CHECK: call ptr @__ig_pre_load(ptr %start.addr, i32 0, i64 4, i64 4, i32 257,
+; CHECK: call ptr @__ig_pre_load(ptr %end.addr, i32 0, i64 4, i64 4, i32 257,
+define internal i32 @downward(ptr %a, i64 %i) {
+entry:
+  %start.addr = getelementptr inbounds i32, ptr %a, i64 %i
+  %start = load i32, ptr %start.addr, align 4
+  %next = add nsw i64 %i, 1
+  %end.addr = getelementptr inbounds i32, ptr %a, i64 %next
+  %end = load i32, ptr %end.addr, align 4
+  br label %cond
+cond:
+  %j = phi i32 [ %end, %entry ], [ %dec, %body ]
+  %dec = sub nsw i32 %j, 1
+  %c = icmp sgt i32 %j, %start
+  br i1 %c, label %body, label %exit
+body:
+  br label %cond
+exit:
+  ret i32 %j
 }
 
 attributes #0 = { noinline optnone }
