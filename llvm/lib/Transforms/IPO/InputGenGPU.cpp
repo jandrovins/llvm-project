@@ -416,7 +416,31 @@ private:
 
   bool walkExact(LoadInst &Load, Uses &Found);
   bool walkApproximate(LoadInst &Load, Uses &Found);
-  bool spend() { return ++Visited <= HintBudget; }
+  bool spend(unsigned Cost = 1) {
+    Visited += Cost;
+    return Visited <= HintBudget;
+  }
+  // Adds From's offsets to To. Each offset To gains costs one unit of the
+  // budget, and a value with too many costs as much as MaxOffsets + 1, so the
+  // total spent depends only on the walk's result, not its order.
+  bool merge(Offsets &To, const Offsets &From, bool &Grew);
+  // The offsets the result of Fn has from its argument ArgNo, when Fn returns
+  // that argument plus constants: an empty set if it does not. Calls inside Fn
+  // are not followed, so a summary depends on Fn alone. Computed once per load
+  // analysis; false if the budget runs out.
+  bool summary(Function &Fn, unsigned ArgNo, Offsets &Result);
+  // Every offset of From plus every offset of By, dropping sums that overflow;
+  // too many if either has too many or there are more than MaxOffsets.
+  static Offsets shifted(const Offsets &From, const Offsets &By);
+  static Offsets single(int64_t Offset) {
+    Offsets Result;
+    Result.Known.push_back(Offset);
+    return Result;
+  }
+  // The offsets U, a user of V, has given V's, when U only adds a constant
+  // to V, extends, truncates or merges it; nullopt for any other user.
+  static std::optional<Offsets> keptOffsets(User *U, Value *V,
+                                            const Offsets &Current);
 
   // The defined, instrumented function a call passes its arguments to.
   Function *instrumentedCallee(User *U) const {
@@ -428,51 +452,82 @@ private:
     return Callee;
   }
 
-  enum class Slot { Local, NotLocal, OverBudget };
-  // Whether a store of V writes a local that only loads and stores use,
-  // through address space casts, and if so those loads and stores. Each
-  // pointer visited counts against the budget.
-  Slot storedSlot(StoreInst &Store, Value *V,
-                  SmallVectorImpl<LoadInst *> &Loads,
-                  SmallVectorImpl<StoreInst *> &Stores);
+  // Whether a store writes a local that only loads and stores use, through
+  // address space casts, and if so its loads and how many stores it has.
+  struct SlotScan {
+    bool Local = false;
+    SmallVector<LoadInst *> Loads;
+    unsigned Stores = 0;
+  };
+  // The scan of the local Store writes, done once per load analysis, each
+  // pointer visited counting against the budget; null if the budget runs out.
+  const SlotScan *scanSlot(StoreInst &Store);
   bool exitsLoop(ICmpInst &Cmp);
 
   FunctionAnalysisManager &FAM;
   const FunctionSet &Instrumented;
   uint64_t MaxPreferred;
+  // Per load analysis.
   unsigned Visited = 0;
+  DenseMap<StoreInst *, SlotScan> SlotScans;
+  DenseMap<std::pair<Function *, unsigned>, Offsets> Summaries;
 };
 
-HintAnalysis::Slot
-HintAnalysis::storedSlot(StoreInst &Store, Value *V,
-                         SmallVectorImpl<LoadInst *> &Loads,
-                         SmallVectorImpl<StoreInst *> &Stores) {
-  if (Store.getValueOperand() != V)
-    return Slot::NotLocal;
+const HintAnalysis::SlotScan *HintAnalysis::scanSlot(StoreInst &Store) {
+  auto [It, New] = SlotScans.try_emplace(&Store);
+  SlotScan &Scan = It->second;
+  if (!New)
+    return &Scan;
   auto *Local =
       dyn_cast<AllocaInst>(Store.getPointerOperand()->stripPointerCasts());
   if (!Local)
-    return Slot::NotLocal;
+    return &Scan;
   SmallVector<Value *> Pointers = {Local};
   while (!Pointers.empty()) {
     if (!spend())
-      return Slot::OverBudget;
+      return nullptr;
     Value *Pointer = Pointers.pop_back_val();
     for (User *U : Pointer->users()) {
       if (auto *Load = dyn_cast<LoadInst>(U)) {
-        Loads.push_back(Load);
+        Scan.Loads.push_back(Load);
       } else if (auto *SlotStore = dyn_cast<StoreInst>(U);
                  SlotStore && SlotStore->getPointerOperand() == Pointer &&
                  SlotStore->getValueOperand() != Pointer) {
-        Stores.push_back(SlotStore);
+        ++Scan.Stores;
       } else if (isa<AddrSpaceCastInst>(U)) {
         Pointers.push_back(U);
       } else if (!isa<LifetimeIntrinsic>(U)) {
-        return Slot::NotLocal;
+        Scan.Loads.clear();
+        return &Scan;
       }
     }
   }
-  return Slot::Local;
+  Scan.Local = true;
+  return &Scan;
+}
+
+bool HintAnalysis::merge(Offsets &To, const Offsets &From, bool &Grew) {
+  if (To.TooMany)
+    return true;
+  auto TooMany = [&] {
+    unsigned Cost = MaxOffsets + 1 - To.Known.size();
+    To.Known.clear();
+    To.TooMany = Grew = true;
+    return spend(Cost);
+  };
+  if (From.TooMany)
+    return TooMany();
+  for (int64_t Offset : From.Known) {
+    if (is_contained(To.Known, Offset))
+      continue;
+    if (To.Known.size() == MaxOffsets)
+      return TooMany();
+    To.Known.push_back(Offset);
+    Grew = true;
+    if (!spend())
+      return false;
+  }
+  return true;
 }
 
 bool HintAnalysis::exitsLoop(ICmpInst &Cmp) {
@@ -558,21 +613,21 @@ bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
           return false;
       } else if (auto *Store = dyn_cast<StoreInst>(U)) {
         // An -O0 spill: one store, before every load of the same type.
-        SmallVector<LoadInst *> Loads;
-        SmallVector<StoreInst *> Stores;
-        Slot Local = storedSlot(*Store, V, Loads, Stores);
-        if (Local == Slot::OverBudget)
+        if (Store->getValueOperand() != V)
+          continue;
+        const SlotScan *Scan = scanSlot(*Store);
+        if (!Scan)
           return false;
-        if (Local == Slot::NotLocal || Stores.size() != 1)
+        if (!Scan->Local || Scan->Stores != 1)
           continue;
         DominatorTree &DT =
             FAM.getResult<DominatorTreeAnalysis>(*Store->getFunction());
-        if (!all_of(Loads, [&](LoadInst *SlotLoad) {
+        if (!all_of(Scan->Loads, [&](LoadInst *SlotLoad) {
               return SlotLoad->getType() == V->getType() &&
                      DT.dominates(Store, SlotLoad);
             }))
           continue;
-        for (LoadInst *SlotLoad : Loads)
+        for (LoadInst *SlotLoad : Scan->Loads)
           if (!Push(SlotLoad, Current.Path))
             return false;
       } else if (Function *Callee = instrumentedCallee(U)) {
@@ -587,48 +642,124 @@ bool HintAnalysis::walkExact(LoadInst &Load, Uses &Found) {
   return true;
 }
 
+HintAnalysis::Offsets HintAnalysis::shifted(const Offsets &From,
+                                            const Offsets &By) {
+  Offsets Result;
+  // A value that is not the load plus a constant on any path stays so.
+  if ((!From.TooMany && From.Known.empty()) ||
+      (!By.TooMany && By.Known.empty()))
+    return Result;
+  if (From.TooMany || By.TooMany) {
+    Result.TooMany = true;
+    return Result;
+  }
+  for (int64_t A : From.Known)
+    for (int64_t B : By.Known) {
+      int64_t Sum;
+      if (AddOverflow(A, B, Sum) || is_contained(Result.Known, Sum))
+        continue;
+      if (Result.Known.size() == MaxOffsets) {
+        Result.Known.clear();
+        Result.TooMany = true;
+        return Result;
+      }
+      Result.Known.push_back(Sum);
+    }
+  return Result;
+}
+
+std::optional<HintAnalysis::Offsets>
+HintAnalysis::keptOffsets(User *U, Value *V, const Offsets &Current) {
+  if (auto *Binary = dyn_cast<BinaryOperator>(U)) {
+    auto *C = dyn_cast<ConstantInt>(
+        Binary->getOperand(Binary->getOperand(0) == V ? 1 : 0));
+    if (!C || C->getValue().getSignificantBits() > 64)
+      return std::nullopt;
+    int64_t Value = C->getSExtValue();
+    if (Binary->getOpcode() == Instruction::Add)
+      return shifted(Current, single(Value));
+    if (Binary->getOpcode() == Instruction::Sub && Binary->getOperand(0) == V &&
+        Value != std::numeric_limits<int64_t>::min())
+      return shifted(Current, single(-Value));
+    return std::nullopt;
+  }
+  if (isa<SExtInst, ZExtInst, TruncInst, PHINode>(U))
+    return Current;
+  if (auto *Select = dyn_cast<SelectInst>(U);
+      Select && Select->getCondition() != V)
+    return Current;
+  return std::nullopt;
+}
+
+bool HintAnalysis::summary(Function &Fn, unsigned ArgNo, Offsets &Result) {
+  auto [It, New] = Summaries.try_emplace({&Fn, ArgNo});
+  if (!New) {
+    Result = It->second;
+    return true;
+  }
+  Offsets Returned;
+  DenseMap<Value *, Offsets> Reached;
+  SmallVector<Value *> Worklist;
+  auto Push = [&](Value *V, const Offsets &Incoming) {
+    auto [At, First] = Reached.try_emplace(V);
+    bool Grew = First;
+    if ((First && !spend()) || !merge(At->second, Incoming, Grew))
+      return false;
+    if (Grew)
+      Worklist.push_back(V);
+    return true;
+  };
+  if (!Push(Fn.getArg(ArgNo), single(0)))
+    return false;
+  while (!Worklist.empty()) {
+    Value *V = Worklist.pop_back_val();
+    Offsets Current = Reached.lookup(V);
+    for (User *U : V->users()) {
+      if (isa<ReturnInst>(U)) {
+        bool Grew = false;
+        if (!merge(Returned, Current, Grew))
+          return false;
+      } else if (auto *Store = dyn_cast<StoreInst>(U)) {
+        if (Store->getValueOperand() != V)
+          continue;
+        const SlotScan *Scan = scanSlot(*Store);
+        if (!Scan)
+          return false;
+        if (Scan->Local)
+          for (LoadInst *SlotLoad : Scan->Loads)
+            if (!Push(SlotLoad, Current))
+              return false;
+      } else if (std::optional<Offsets> Kept = keptOffsets(U, V, Current)) {
+        if (U->getType()->isIntegerTy() && !Push(U, *Kept))
+          return false;
+      }
+    }
+  }
+  Summaries[{&Fn, ArgNo}] = Returned;
+  Result = Returned;
+  return true;
+}
+
 bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
   DenseMap<Value *, Offsets> Reached;
   SmallVector<Value *> Worklist;
-  // Reach V with the given offsets, or with none when Preserves is false;
-  // visit it again whenever what it is known to carry grows.
-  auto Push = [&](Value *V, const Offsets &From, bool Preserves,
-                  int64_t Add = 0) {
+  // Reach V, carrying Incoming's offsets, and visit it again whenever what it
+  // carries grows.
+  auto Push = [&](Value *V, const Offsets &Incoming) {
     if (!(V->getType()->isIntegerTy() || V->getType()->isFloatingPointTy()))
       return true;
-    auto [It, New] = Reached.try_emplace(V);
-    Offsets &To = It->second;
-    bool Grew = New;
-    if (Preserves && !To.TooMany) {
-      if (From.TooMany) {
-        To.TooMany = true;
-        To.Known.clear();
-        Grew = true;
-      }
-      for (int64_t Offset : From.Known) {
-        int64_t Sum;
-        if (To.TooMany || AddOverflow(Offset, Add, Sum) ||
-            is_contained(To.Known, Sum))
-          continue;
-        Grew = true;
-        if (To.Known.size() == MaxOffsets) {
-          To.TooMany = true;
-          To.Known.clear();
-        } else {
-          To.Known.push_back(Sum);
-        }
-      }
-    }
-    if (!Grew)
-      return true;
-    Worklist.push_back(V);
-    return spend();
+    auto [At, First] = Reached.try_emplace(V);
+    bool Grew = First;
+    if ((First && !spend()) || !merge(At->second, Incoming, Grew))
+      return false;
+    if (Grew)
+      Worklist.push_back(V);
+    return true;
   };
+  const Offsets None;
   // The indices reached, to read their offsets once the walk is complete.
   SmallVector<Value *> Indices;
-  Offsets AtLoad;
-  AtLoad.Known.push_back(0);
-  if (!Push(&Load, AtLoad, true))
+  if (!Push(&Load, single(0)))
     return false;
   while (!Worklist.empty()) {
     Value *V = Worklist.pop_back_val();
@@ -643,60 +774,43 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
       } else if (auto *Cmp = dyn_cast<ICmpInst>(U)) {
         Value *Other = Cmp->getOperand(Cmp->getOperand(0) == V ? 1 : 0);
         Found.Count |= !isa<Constant>(Other) && exitsLoop(*Cmp);
-      } else if (auto *Binary = dyn_cast<BinaryOperator>(U)) {
-        // V plus or minus a constant keeps an offset.
-        auto *C = dyn_cast<ConstantInt>(
-            Binary->getOperand(Binary->getOperand(0) == V ? 1 : 0));
-        bool Adds = Binary->getOpcode() == Instruction::Add;
-        bool Subtracts = Binary->getOpcode() == Instruction::Sub &&
-                         Binary->getOperand(0) == V;
-        if (C && C->getValue().getSignificantBits() <= 64 &&
-            (Adds || Subtracts)) {
-          int64_t Value = C->getSExtValue();
-          if (Subtracts && Value == std::numeric_limits<int64_t>::min()) {
-            if (!Push(U, Current, false))
-              return false;
-          } else if (!Push(U, Current, true, Adds ? Value : -Value)) {
-            return false;
-          }
-        } else if (!Push(U, Current, false)) {
+      } else if (std::optional<Offsets> Kept = keptOffsets(U, V, Current)) {
+        if (!Push(U, *Kept))
           return false;
-        }
-      } else if (isa<SExtInst, ZExtInst, TruncInst, PHINode>(U)) {
-        if (!Push(U, Current, true))
-          return false;
-      } else if (isa<UnaryOperator, CastInst>(U)) {
-        if (!Push(U, Current, false))
-          return false;
-      } else if (auto *Select = dyn_cast<SelectInst>(U)) {
-        if (Select->getCondition() != V && !Push(U, Current, true))
+      } else if (isa<BinaryOperator, UnaryOperator, CastInst>(U)) {
+        if (!Push(U, None))
           return false;
       } else if (auto *Store = dyn_cast<StoreInst>(U)) {
-        SmallVector<LoadInst *> Loads;
-        SmallVector<StoreInst *> Stores;
-        Slot Local = storedSlot(*Store, V, Loads, Stores);
-        if (Local == Slot::OverBudget)
-          return false;
-        if (Local == Slot::NotLocal)
+        if (Store->getValueOperand() != V)
           continue;
-        for (LoadInst *SlotLoad : Loads)
-          if (!Push(SlotLoad, Current, true))
-            return false;
+        const SlotScan *Scan = scanSlot(*Store);
+        if (!Scan)
+          return false;
+        if (Scan->Local)
+          for (LoadInst *SlotLoad : Scan->Loads)
+            if (!Push(SlotLoad, Current))
+              return false;
       } else if (auto *Ret = dyn_cast<ReturnInst>(U)) {
-        // A helper's result, such as an index computed by a function.
+        // A helper's result, such as an index computed by a function, is
+        // reached; the offsets it carries come from the summary at each call,
+        // so that one call's offsets never reach another's result.
         Function *Fn = Ret->getFunction();
         for (User *FnUser : Fn->users())
           if (auto *Call = dyn_cast<CallBase>(FnUser);
               Call && Call->getCalledFunction() == Fn &&
-              Instrumented.contains(Call->getFunction()) &&
-              !Push(Call, Current, true))
+              Instrumented.contains(Call->getFunction()) && !Push(Call, None))
             return false;
       } else if (Function *Callee = instrumentedCallee(U)) {
         auto *Call = cast<CallBase>(U);
-        for (unsigned I = 0; I < Call->arg_size(); ++I)
-          if (Call->getArgOperand(I) == V && I < Callee->arg_size() &&
-              !Push(Callee->getArg(I), Current, true))
+        for (unsigned I = 0; I < Call->arg_size(); ++I) {
+          if (Call->getArgOperand(I) != V || I >= Callee->arg_size())
+            continue;
+          Offsets Returned;
+          if (!Push(Callee->getArg(I), Current) ||
+              !summary(*Callee, I, Returned) ||
+              !Push(Call, shifted(Current, Returned)))
             return false;
+        }
       }
     }
   }
@@ -720,6 +834,8 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
     return std::nullopt;
 
   Visited = 0;
+  SlotScans.clear();
+  Summaries.clear();
   Uses Found;
   if ((IsInteger && !walkExact(Load, Found)) || !walkApproximate(Load, Found))
     return std::nullopt;

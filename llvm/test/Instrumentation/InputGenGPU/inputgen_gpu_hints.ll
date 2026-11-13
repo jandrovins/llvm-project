@@ -107,6 +107,21 @@
 ; for (i = x - 1; i >= 0; --i) table[i].
 ; CHECK: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
 ; CHECK: %decrement = load i32, ptr [[P_decrement]]
+; A helper called twice: each call's result has the offsets of its own argument,
+; so x - 2 is found, with no cycle through the helper.
+; CHECK: [[P_twice:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 8)
+; CHECK: %twice = load i32, ptr [[P_twice]]
+; A PHI of x - 1 and x: whatever the order of the blocks, the walk spends the
+; same budget and finds the same hint.
+; CHECK: [[P_diamond:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: %diamond = load i32, ptr [[P_diamond]]
+; CHECK: [[P_diamondswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: %diamondswapped = load i32, ptr [[P_diamondswapped]]
+; With 130 additions after the PHI, the budget runs out in either block order.
+; CHECK: [[P_diamondlong:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %diamondlong = load i32, ptr [[P_diamondlong]]
+; CHECK: [[P_diamondlongswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: %diamondlongswapped = load i32, ptr [[P_diamondlongswapped]]
 ; The bound of a loop exit: at least one iteration.
 ; CHECK: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
 ; CHECK: %count = load i32, ptr [[P_count]]
@@ -152,6 +167,12 @@
 ; MAX4: %farbelow = load i32, ptr [[P_farbelow]]
 ; MAX4: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
 ; MAX4: %decrement = load i32, ptr [[P_decrement]]
+; MAX4: [[P_twice:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 4)
+; MAX4: %twice = load i32, ptr [[P_twice]]
+; MAX4: [[P_diamond:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: %diamond = load i32, ptr [[P_diamond]]
+; MAX4: [[P_diamondswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: %diamondswapped = load i32, ptr [[P_diamondswapped]]
 ; MAX4: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
 ; MAX4: %count = load i32, ptr [[P_count]]
 
@@ -170,7 +191,7 @@
 ; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
 ; OBJECTS: %l = load i32, ptr [[P_L]]
 
-define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %lastindex, i32 %lastphi, i32 %plusoffset, i32 %farbelow, i32 %decrement, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {
+define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %lastindex, i32 %lastphi, i32 %plusoffset, i32 %farbelow, i32 %decrement, i32 %twice, i32 %diamond, i32 %diamondswapped, i32 %diamondlong, i32 %diamondlongswapped, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {
 entry:
   call void @eq1(i32 %eq1)
   call void @eq3(i32 %eq3)
@@ -206,6 +227,11 @@ entry:
   %r.plusoffset = call i32 @plusoffset(i32 %plusoffset)
   %r.farbelow = call i32 @farbelow(i32 %farbelow)
   %r.decrement = call i32 @decrement(i32 %decrement)
+  %r.twice = call i32 @twice(i32 %twice)
+  %r.diamond = call i32 @diamond(i32 %diamond, i1 %flag)
+  %r.diamondswapped = call i32 @diamondswapped(i32 %diamondswapped, i1 %flag)
+  %r.diamondlong = call i32 @diamondlong(i32 %diamondlong, i1 %flag)
+  %r.diamondlongswapped = call i32 @diamondlongswapped(i32 %diamondlongswapped, i1 %flag)
   call void @count(i32 %count)
   %r.float = call i32 @float(float %float)
   %r.first = call i32 @first(i32 %first)
@@ -620,6 +646,386 @@ body:
   br label %cond
 end:
   ret i32 0
+}
+
+define internal i32 @previous(i32 %v) {
+entry:
+  %r = sub i32 %v, 1
+  ret i32 %r
+}
+
+define internal i32 @twice(i32 %x) {
+entry:
+  %a = call i32 @previous(i32 %x)
+  %b = call i32 @previous(i32 %a)
+  %s = sext i32 %b to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @diamond(i32 %x, i1 %which) {
+entry:
+  %last = sub i32 %x, 1
+  br i1 %which, label %left, label %right
+left:
+  br label %join
+right:
+  br label %join
+join:
+  %p = phi i32 [ %last, %left ], [ %x, %right ]
+  %a0 = add i32 %p, 0
+  %a1 = add i32 %a0, 0
+  %a2 = add i32 %a1, 0
+  %a3 = add i32 %a2, 0
+  %a4 = add i32 %a3, 0
+  %a5 = add i32 %a4, 0
+  %a6 = add i32 %a5, 0
+  %a7 = add i32 %a6, 0
+  %a8 = add i32 %a7, 0
+  %a9 = add i32 %a8, 0
+  %a10 = add i32 %a9, 0
+  %a11 = add i32 %a10, 0
+  %a12 = add i32 %a11, 0
+  %a13 = add i32 %a12, 0
+  %a14 = add i32 %a13, 0
+  %a15 = add i32 %a14, 0
+  %a16 = add i32 %a15, 0
+  %a17 = add i32 %a16, 0
+  %a18 = add i32 %a17, 0
+  %a19 = add i32 %a18, 0
+  %s = sext i32 %a19 to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @diamondswapped(i32 %x, i1 %which) {
+entry:
+  %last = sub i32 %x, 1
+  br i1 %which, label %left, label %right
+join:
+  %p = phi i32 [ %last, %left ], [ %x, %right ]
+  %a0 = add i32 %p, 0
+  %a1 = add i32 %a0, 0
+  %a2 = add i32 %a1, 0
+  %a3 = add i32 %a2, 0
+  %a4 = add i32 %a3, 0
+  %a5 = add i32 %a4, 0
+  %a6 = add i32 %a5, 0
+  %a7 = add i32 %a6, 0
+  %a8 = add i32 %a7, 0
+  %a9 = add i32 %a8, 0
+  %a10 = add i32 %a9, 0
+  %a11 = add i32 %a10, 0
+  %a12 = add i32 %a11, 0
+  %a13 = add i32 %a12, 0
+  %a14 = add i32 %a13, 0
+  %a15 = add i32 %a14, 0
+  %a16 = add i32 %a15, 0
+  %a17 = add i32 %a16, 0
+  %a18 = add i32 %a17, 0
+  %a19 = add i32 %a18, 0
+  %s = sext i32 %a19 to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+left:
+  br label %join
+right:
+  br label %join
+}
+
+define internal i32 @diamondlong(i32 %x, i1 %which) {
+entry:
+  %last = sub i32 %x, 1
+  br i1 %which, label %left, label %right
+left:
+  br label %join
+right:
+  br label %join
+join:
+  %p = phi i32 [ %last, %left ], [ %x, %right ]
+  %a0 = add i32 %p, 0
+  %a1 = add i32 %a0, 0
+  %a2 = add i32 %a1, 0
+  %a3 = add i32 %a2, 0
+  %a4 = add i32 %a3, 0
+  %a5 = add i32 %a4, 0
+  %a6 = add i32 %a5, 0
+  %a7 = add i32 %a6, 0
+  %a8 = add i32 %a7, 0
+  %a9 = add i32 %a8, 0
+  %a10 = add i32 %a9, 0
+  %a11 = add i32 %a10, 0
+  %a12 = add i32 %a11, 0
+  %a13 = add i32 %a12, 0
+  %a14 = add i32 %a13, 0
+  %a15 = add i32 %a14, 0
+  %a16 = add i32 %a15, 0
+  %a17 = add i32 %a16, 0
+  %a18 = add i32 %a17, 0
+  %a19 = add i32 %a18, 0
+  %a20 = add i32 %a19, 0
+  %a21 = add i32 %a20, 0
+  %a22 = add i32 %a21, 0
+  %a23 = add i32 %a22, 0
+  %a24 = add i32 %a23, 0
+  %a25 = add i32 %a24, 0
+  %a26 = add i32 %a25, 0
+  %a27 = add i32 %a26, 0
+  %a28 = add i32 %a27, 0
+  %a29 = add i32 %a28, 0
+  %a30 = add i32 %a29, 0
+  %a31 = add i32 %a30, 0
+  %a32 = add i32 %a31, 0
+  %a33 = add i32 %a32, 0
+  %a34 = add i32 %a33, 0
+  %a35 = add i32 %a34, 0
+  %a36 = add i32 %a35, 0
+  %a37 = add i32 %a36, 0
+  %a38 = add i32 %a37, 0
+  %a39 = add i32 %a38, 0
+  %a40 = add i32 %a39, 0
+  %a41 = add i32 %a40, 0
+  %a42 = add i32 %a41, 0
+  %a43 = add i32 %a42, 0
+  %a44 = add i32 %a43, 0
+  %a45 = add i32 %a44, 0
+  %a46 = add i32 %a45, 0
+  %a47 = add i32 %a46, 0
+  %a48 = add i32 %a47, 0
+  %a49 = add i32 %a48, 0
+  %a50 = add i32 %a49, 0
+  %a51 = add i32 %a50, 0
+  %a52 = add i32 %a51, 0
+  %a53 = add i32 %a52, 0
+  %a54 = add i32 %a53, 0
+  %a55 = add i32 %a54, 0
+  %a56 = add i32 %a55, 0
+  %a57 = add i32 %a56, 0
+  %a58 = add i32 %a57, 0
+  %a59 = add i32 %a58, 0
+  %a60 = add i32 %a59, 0
+  %a61 = add i32 %a60, 0
+  %a62 = add i32 %a61, 0
+  %a63 = add i32 %a62, 0
+  %a64 = add i32 %a63, 0
+  %a65 = add i32 %a64, 0
+  %a66 = add i32 %a65, 0
+  %a67 = add i32 %a66, 0
+  %a68 = add i32 %a67, 0
+  %a69 = add i32 %a68, 0
+  %a70 = add i32 %a69, 0
+  %a71 = add i32 %a70, 0
+  %a72 = add i32 %a71, 0
+  %a73 = add i32 %a72, 0
+  %a74 = add i32 %a73, 0
+  %a75 = add i32 %a74, 0
+  %a76 = add i32 %a75, 0
+  %a77 = add i32 %a76, 0
+  %a78 = add i32 %a77, 0
+  %a79 = add i32 %a78, 0
+  %a80 = add i32 %a79, 0
+  %a81 = add i32 %a80, 0
+  %a82 = add i32 %a81, 0
+  %a83 = add i32 %a82, 0
+  %a84 = add i32 %a83, 0
+  %a85 = add i32 %a84, 0
+  %a86 = add i32 %a85, 0
+  %a87 = add i32 %a86, 0
+  %a88 = add i32 %a87, 0
+  %a89 = add i32 %a88, 0
+  %a90 = add i32 %a89, 0
+  %a91 = add i32 %a90, 0
+  %a92 = add i32 %a91, 0
+  %a93 = add i32 %a92, 0
+  %a94 = add i32 %a93, 0
+  %a95 = add i32 %a94, 0
+  %a96 = add i32 %a95, 0
+  %a97 = add i32 %a96, 0
+  %a98 = add i32 %a97, 0
+  %a99 = add i32 %a98, 0
+  %a100 = add i32 %a99, 0
+  %a101 = add i32 %a100, 0
+  %a102 = add i32 %a101, 0
+  %a103 = add i32 %a102, 0
+  %a104 = add i32 %a103, 0
+  %a105 = add i32 %a104, 0
+  %a106 = add i32 %a105, 0
+  %a107 = add i32 %a106, 0
+  %a108 = add i32 %a107, 0
+  %a109 = add i32 %a108, 0
+  %a110 = add i32 %a109, 0
+  %a111 = add i32 %a110, 0
+  %a112 = add i32 %a111, 0
+  %a113 = add i32 %a112, 0
+  %a114 = add i32 %a113, 0
+  %a115 = add i32 %a114, 0
+  %a116 = add i32 %a115, 0
+  %a117 = add i32 %a116, 0
+  %a118 = add i32 %a117, 0
+  %a119 = add i32 %a118, 0
+  %a120 = add i32 %a119, 0
+  %a121 = add i32 %a120, 0
+  %a122 = add i32 %a121, 0
+  %a123 = add i32 %a122, 0
+  %a124 = add i32 %a123, 0
+  %a125 = add i32 %a124, 0
+  %a126 = add i32 %a125, 0
+  %a127 = add i32 %a126, 0
+  %a128 = add i32 %a127, 0
+  %a129 = add i32 %a128, 0
+  %s = sext i32 %a129 to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+}
+
+define internal i32 @diamondlongswapped(i32 %x, i1 %which) {
+entry:
+  %last = sub i32 %x, 1
+  br i1 %which, label %left, label %right
+join:
+  %p = phi i32 [ %last, %left ], [ %x, %right ]
+  %a0 = add i32 %p, 0
+  %a1 = add i32 %a0, 0
+  %a2 = add i32 %a1, 0
+  %a3 = add i32 %a2, 0
+  %a4 = add i32 %a3, 0
+  %a5 = add i32 %a4, 0
+  %a6 = add i32 %a5, 0
+  %a7 = add i32 %a6, 0
+  %a8 = add i32 %a7, 0
+  %a9 = add i32 %a8, 0
+  %a10 = add i32 %a9, 0
+  %a11 = add i32 %a10, 0
+  %a12 = add i32 %a11, 0
+  %a13 = add i32 %a12, 0
+  %a14 = add i32 %a13, 0
+  %a15 = add i32 %a14, 0
+  %a16 = add i32 %a15, 0
+  %a17 = add i32 %a16, 0
+  %a18 = add i32 %a17, 0
+  %a19 = add i32 %a18, 0
+  %a20 = add i32 %a19, 0
+  %a21 = add i32 %a20, 0
+  %a22 = add i32 %a21, 0
+  %a23 = add i32 %a22, 0
+  %a24 = add i32 %a23, 0
+  %a25 = add i32 %a24, 0
+  %a26 = add i32 %a25, 0
+  %a27 = add i32 %a26, 0
+  %a28 = add i32 %a27, 0
+  %a29 = add i32 %a28, 0
+  %a30 = add i32 %a29, 0
+  %a31 = add i32 %a30, 0
+  %a32 = add i32 %a31, 0
+  %a33 = add i32 %a32, 0
+  %a34 = add i32 %a33, 0
+  %a35 = add i32 %a34, 0
+  %a36 = add i32 %a35, 0
+  %a37 = add i32 %a36, 0
+  %a38 = add i32 %a37, 0
+  %a39 = add i32 %a38, 0
+  %a40 = add i32 %a39, 0
+  %a41 = add i32 %a40, 0
+  %a42 = add i32 %a41, 0
+  %a43 = add i32 %a42, 0
+  %a44 = add i32 %a43, 0
+  %a45 = add i32 %a44, 0
+  %a46 = add i32 %a45, 0
+  %a47 = add i32 %a46, 0
+  %a48 = add i32 %a47, 0
+  %a49 = add i32 %a48, 0
+  %a50 = add i32 %a49, 0
+  %a51 = add i32 %a50, 0
+  %a52 = add i32 %a51, 0
+  %a53 = add i32 %a52, 0
+  %a54 = add i32 %a53, 0
+  %a55 = add i32 %a54, 0
+  %a56 = add i32 %a55, 0
+  %a57 = add i32 %a56, 0
+  %a58 = add i32 %a57, 0
+  %a59 = add i32 %a58, 0
+  %a60 = add i32 %a59, 0
+  %a61 = add i32 %a60, 0
+  %a62 = add i32 %a61, 0
+  %a63 = add i32 %a62, 0
+  %a64 = add i32 %a63, 0
+  %a65 = add i32 %a64, 0
+  %a66 = add i32 %a65, 0
+  %a67 = add i32 %a66, 0
+  %a68 = add i32 %a67, 0
+  %a69 = add i32 %a68, 0
+  %a70 = add i32 %a69, 0
+  %a71 = add i32 %a70, 0
+  %a72 = add i32 %a71, 0
+  %a73 = add i32 %a72, 0
+  %a74 = add i32 %a73, 0
+  %a75 = add i32 %a74, 0
+  %a76 = add i32 %a75, 0
+  %a77 = add i32 %a76, 0
+  %a78 = add i32 %a77, 0
+  %a79 = add i32 %a78, 0
+  %a80 = add i32 %a79, 0
+  %a81 = add i32 %a80, 0
+  %a82 = add i32 %a81, 0
+  %a83 = add i32 %a82, 0
+  %a84 = add i32 %a83, 0
+  %a85 = add i32 %a84, 0
+  %a86 = add i32 %a85, 0
+  %a87 = add i32 %a86, 0
+  %a88 = add i32 %a87, 0
+  %a89 = add i32 %a88, 0
+  %a90 = add i32 %a89, 0
+  %a91 = add i32 %a90, 0
+  %a92 = add i32 %a91, 0
+  %a93 = add i32 %a92, 0
+  %a94 = add i32 %a93, 0
+  %a95 = add i32 %a94, 0
+  %a96 = add i32 %a95, 0
+  %a97 = add i32 %a96, 0
+  %a98 = add i32 %a97, 0
+  %a99 = add i32 %a98, 0
+  %a100 = add i32 %a99, 0
+  %a101 = add i32 %a100, 0
+  %a102 = add i32 %a101, 0
+  %a103 = add i32 %a102, 0
+  %a104 = add i32 %a103, 0
+  %a105 = add i32 %a104, 0
+  %a106 = add i32 %a105, 0
+  %a107 = add i32 %a106, 0
+  %a108 = add i32 %a107, 0
+  %a109 = add i32 %a108, 0
+  %a110 = add i32 %a109, 0
+  %a111 = add i32 %a110, 0
+  %a112 = add i32 %a111, 0
+  %a113 = add i32 %a112, 0
+  %a114 = add i32 %a113, 0
+  %a115 = add i32 %a114, 0
+  %a116 = add i32 %a115, 0
+  %a117 = add i32 %a116, 0
+  %a118 = add i32 %a117, 0
+  %a119 = add i32 %a118, 0
+  %a120 = add i32 %a119, 0
+  %a121 = add i32 %a120, 0
+  %a122 = add i32 %a121, 0
+  %a123 = add i32 %a122, 0
+  %a124 = add i32 %a123, 0
+  %a125 = add i32 %a124, 0
+  %a126 = add i32 %a125, 0
+  %a127 = add i32 %a126, 0
+  %a128 = add i32 %a127, 0
+  %a129 = add i32 %a128, 0
+  %s = sext i32 %a129 to i64
+  %g = getelementptr inbounds i32, ptr @table, i64 %s
+  %v = load i32, ptr %g, align 4
+  ret i32 %v
+left:
+  br label %join
+right:
+  br label %join
 }
 
 define internal void @count(i32 %n) {
