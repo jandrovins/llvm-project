@@ -98,6 +98,7 @@ uint32_t valueKind(Type *Ty) {
   return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : 3;
 }
 
+constexpr uint32_t IntegerKind = 1;
 constexpr uint32_t PointerKind = 4;
 
 // The access type of a TBAA access tag {base, access, offset} in clang's scalar
@@ -1438,7 +1439,8 @@ private:
           [this](Value &V, Type &Ty, InstrumentationConfig &IConf,
                  InstrumentorIRBuilderTy &IIRB) -> Value * {
         uint32_t Kind = loadKind(cast<LoadInst>(V));
-        if (Kind != PointerKind && hintFor(V).Ascending)
+        // Only an integer can be an element of an ascending array.
+        if (Kind == IntegerKind && hintFor(V).Ascending)
           Kind |= AscendingKind;
         return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
       };
