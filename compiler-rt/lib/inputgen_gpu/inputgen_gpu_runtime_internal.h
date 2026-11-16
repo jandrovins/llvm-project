@@ -225,6 +225,12 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes);
 void __ig_store_result(uint64_t Bits, uint32_t Kind);
 // Reports whether the current GPU thread has recorded a callback error.
 int32_t __ig_error_pending(void);
+// The memory callbacks take the generic address of the access and, as
+// PointerAS, the address space the program accessed it through. The pass calls
+// them only for generic and global memory, so the address alone decides what is
+// checked and PointerAS is unused today; it is kept for objects placed in other
+// address spaces later.
+//
 // Replaces a factory-backed load address with checked object data memory.
 // A value generated for the load prefers HintMin to HintMax, the values the
 // pass expects its uses to want; INT64_MIN to INT64_MAX is no preference.
