@@ -171,4 +171,3 @@
 // RUN: sed 's/^replay //' %t.cross-section-lookup.o3.replay > %t.cross-section-lookup.o3.normalized
 // RUN: sed '/^serialized input = /d' %t.cross-section-lookup.o3.gen > %t.cross-section-lookup.o3.gen.results
 // RUN: cmp %t.cross-section-lookup.o3.gen.results %t.cross-section-lookup.o3.normalized
-
