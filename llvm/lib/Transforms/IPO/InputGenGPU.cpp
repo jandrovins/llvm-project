@@ -170,12 +170,21 @@ Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                           valueKind(getLoadStoreType(&V)));
 }
 
-// Whether the callbacks handle a load or store of this type: a pointer, or a
-// scalar whose value the runtime can fabricate. Atomic and volatile accesses
-// are handled like the others: an object belongs to one GPU thread, so there is
+// The type a load, store, atomicrmw or cmpxchg accesses.
+Type *accessedType(Instruction &I) {
+  if (auto *RMW = dyn_cast<AtomicRMWInst>(&I))
+    return RMW->getValOperand()->getType();
+  if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(&I))
+    return CmpXchg->getNewValOperand()->getType();
+  return getLoadStoreType(&I);
+}
+
+// Whether the callbacks handle an access of this type: a pointer, or a scalar
+// whose value the runtime can fabricate. Atomic and volatile accesses are
+// handled like the others: an object belongs to one GPU thread, so there is
 // nothing to synchronize with, and the access itself keeps its ordering.
 bool hasCallbackType(Instruction &I) {
-  Type *ValueTy = getLoadStoreType(&I);
+  Type *ValueTy = accessedType(I);
   return ValueTy->isPointerTy() ||
          isSupportedScalarType(ValueTy, I.getDataLayout());
 }
@@ -354,16 +363,21 @@ Value *accessPointer(Instruction &I) {
   return getLoadStorePointerOperand(&I);
 }
 
-// Why an access the pass cannot check must reject the program: the pointer of
-// an atomicrmw or cmpxchg, which the Instrumentor does not instrument, or of a
-// load or store of another type, that may reach the factory. Null otherwise.
+// The pointer of an access of a type without callbacks that may reach the
+// factory, so the pass must reject the program; null otherwise.
 Value *uncoveredAccessPointer(Instruction &I) {
   Value *Pointer = accessPointer(I);
-  if (!Pointer || !mayBeInputPointer(Pointer))
+  if (!Pointer || !mayBeInputPointer(Pointer) || hasCallbackType(I))
     return nullptr;
-  if (isa<AtomicRMWInst, AtomicCmpXchgInst>(I) || !hasCallbackType(I))
-    return Pointer;
-  return nullptr;
+  return Pointer;
+}
+
+// Whether an atomicrmw or cmpxchg gets __ig_pre_load, which the pass adds
+// itself since the Instrumentor has no such opportunity.
+bool isInstrumentedAtomic(Instruction &I, const FunctionSet &Instrumented) {
+  return isa<AtomicRMWInst, AtomicCmpXchgInst>(I) && hasCallbackType(I) &&
+         isCheckedPointer(accessPointer(I)) &&
+         Instrumented.contains(I.getFunction());
 }
 
 // A pointer that may reach the factory in an address space InputGen does not
@@ -1516,6 +1530,46 @@ void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
       }
 }
 
+// Give each atomicrmw and cmpxchg of memory that may be input __ig_pre_load,
+// as a load of the value it reads, and let it access memory through the
+// returned generic pointer, as the Instrumentor does for loads. After the
+// callback no byte the atomic accesses is unseen, so what it writes needs no
+// callback, and a cmpxchg that fails writes nothing. No hint: the analysis
+// follows loads only.
+void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
+  LLVMContext &Ctx = M.getContext();
+  Type *PtrTy = PointerType::get(Ctx, 0);
+  Type *Int64Ty = Type::getInt64Ty(Ctx);
+  Type *Int32Ty = Type::getInt32Ty(Ctx);
+  FunctionCallee PreLoad =
+      M.getOrInsertFunction("__ig_pre_load", PtrTy, PtrTy, Int32Ty, Int64Ty,
+                            Int64Ty, Int32Ty, Int64Ty, Int64Ty);
+  const DataLayout &DL = M.getDataLayout();
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn)) {
+      if (!isInstrumentedAtomic(I, Instrumented))
+        continue;
+      Value *Pointer = accessPointer(I);
+      Type *Ty = accessedType(I);
+      Align Alignment = isa<AtomicRMWInst>(I)
+                            ? cast<AtomicRMWInst>(I).getAlign()
+                            : cast<AtomicCmpXchgInst>(I).getAlign();
+      IRBuilder<> Builder(&I);
+      Value *Generic = Builder.CreateCall(
+          PreLoad,
+          {Builder.CreatePointerBitCastOrAddrSpaceCast(Pointer, PtrTy),
+           Builder.getInt32(Pointer->getType()->getPointerAddressSpace()),
+           Builder.getInt64(DL.getTypeStoreSize(Ty).getFixedValue()),
+           Builder.getInt64(Alignment.value()), Builder.getInt32(valueKind(Ty)),
+           Builder.getInt64(std::numeric_limits<int64_t>::min()),
+           Builder.getInt64(std::numeric_limits<int64_t>::max())});
+      I.setOperand(isa<AtomicRMWInst>(I)
+                       ? AtomicRMWInst::getPointerOperandIndex()
+                       : AtomicCmpXchgInst::getPointerOperandIndex(),
+                   Generic);
+    }
+}
+
 // An error can be pending before an instrumented access, whose callback may
 // have reported it, and after a direct call to an instrumented function. Stop
 // there, so that the access does not run and a helper's error reaches the
@@ -1530,7 +1584,8 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
       if (isa<LoadInst, StoreInst>(I)) {
         if (isInstrumentedAccess(I, Instrumented))
           Guarded.push_back(&I);
-      } else if (isInstrumentedMemset(I, Instrumented)) {
+      } else if (isInstrumentedMemset(I, Instrumented) ||
+                 isInstrumentedAtomic(I, Instrumented)) {
         Guarded.push_back(&I);
       } else if (auto *Call = dyn_cast<CallInst>(&I)) {
         Function *Callee = Call->getCalledFunction();
@@ -1590,6 +1645,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   InputGenGPUConfig IConf(Instrumented, Hints);
   (void)InstrumentorPass(/*FS=*/nullptr, &IConf, &IIRB).run(M, MAM);
   addMemsetCallbacks(M, Instrumented);
+  addAtomicCallbacks(M, Instrumented);
   addInputGenGPUErrorPropagation(M, Instrumented);
   // Wrapper creation itself mutates the module even when no callback is
   // inserted, so the Instrumentor's change result alone is insufficient.

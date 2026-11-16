@@ -1,10 +1,8 @@
 ; Every access that may reach input memory either gets a callback or rejects
-; the program: atomicrmw and cmpxchg, loads and stores of types without a
-; callback, and functions the Instrumentor does not instrument. Locals and
-; globals are never input, so the same operations on them are accepted.
+; the program: loads and stores of types without a callback, and functions the
+; Instrumentor does not instrument. Locals and globals are never input, so the
+; same operations on them are accepted. inputgen_gpu_atomics.ll covers atomics.
 ; RUN: split-file %s %t
-; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/rmw.ll 2>&1 | FileCheck %s --check-prefix=RMW
-; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/cmpxchg.ll 2>&1 | FileCheck %s --check-prefix=CMPXCHG
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/volatile-vector.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/atomic-i128.ll 2>&1 | FileCheck %s --check-prefix=LOAD
@@ -12,10 +10,6 @@
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/no-sanitize.ll 2>&1 | FileCheck %s --check-prefix=NO-SANITIZE
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/runtime-name.ll 2>&1 | FileCheck %s --check-prefix=RUNTIME-NAME
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/local-and-global.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED
-; RMW: warning: InputGen GPU does not support this atomicrmw of memory that may be input in 'entry'
-; RMW-NOT: @__ig_entry
-; CMPXCHG: warning: InputGen GPU does not support this cmpxchg of memory that may be input in 'entry'
-; CMPXCHG-NOT: @__ig_entry
 ; LOAD: warning: InputGen GPU does not support this load of memory that may be input in 'entry'
 ; LOAD-NOT: @__ig_entry
 ; STORE: warning: InputGen GPU does not support this store of memory that may be input in 'entry'
@@ -26,21 +20,6 @@
 ; RUNTIME-NAME-NOT: @__ig_entry
 ; ACCEPTED-NOT: warning
 ; ACCEPTED: define ptx_kernel void @__ig_entry(
-
-;--- rmw.ll
-target triple = "nvptx64-nvidia-cuda"
-define i32 @entry(ptr %p) {
-  %old = atomicrmw add ptr %p, i32 1 monotonic
-  ret i32 %old
-}
-
-;--- cmpxchg.ll
-target triple = "nvptx64-nvidia-cuda"
-define i32 @entry(ptr %p) {
-  %pair = cmpxchg ptr %p, i32 9, i32 10 monotonic monotonic
-  %old = extractvalue { i32, i1 } %pair, 0
-  ret i32 %old
-}
 
 ;--- vector.ll
 target triple = "nvptx64-nvidia-cuda"
