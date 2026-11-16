@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/Transforms/IPO/InputGenGPU.h"
-#include "llvm/Transforms/IPO/InputGenGPUHints.h"
+#include "InputGenGPUHints.h"
 #include "llvm/Transforms/IPO/Instrumentor.h"
 
 #include "llvm/ADT/DenseMap.h"

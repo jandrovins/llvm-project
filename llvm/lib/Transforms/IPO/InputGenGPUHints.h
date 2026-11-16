@@ -18,7 +18,6 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/IR/PassManager.h"
-#include "llvm/Support/Compiler.h"
 
 #include <cstdint>
 #include <limits>
@@ -55,10 +54,10 @@ using HintMap = DenseMap<const LoadInst *, ValueHint>;
 // whether memory reached through a pointer may be input: an index into other
 // memory wants no small value. Neither rejects a program. Invalidates the
 // analyses of every instrumented function, which the instrumentation changes.
-LLVM_ABI HintMap computeHints(Module &M, ModuleAnalysisManager &MAM,
-                              const FunctionSet &Instrumented,
-                              function_ref<bool(LoadInst &)> MayReadInput,
-                              function_ref<bool(Value *)> MayBeInputPointer);
+HintMap computeHints(Module &M, ModuleAnalysisManager &MAM,
+                     const FunctionSet &Instrumented,
+                     function_ref<bool(LoadInst &)> MayReadInput,
+                     function_ref<bool(Value *)> MayBeInputPointer);
 
 } // end namespace inputgengpu
 } // end namespace llvm
