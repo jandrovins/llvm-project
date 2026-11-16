@@ -304,7 +304,7 @@ Type *copyFieldType(const MDNode *TBAAType, uint64_t Size, LLVMContext &Ctx,
 // no !tbaa.struct or one with no field, or has a field that is unsupported, not
 // wholly inside the copy, or overlapping the one before. The verifier checks
 // none of the latter.
-std::optional<SmallVector<CopyField>> describeTypedCopy(MemCpyInst &Copy) {
+std::optional<SmallVector<CopyField>> describeTypedCopy(MemTransferInst &Copy) {
   auto *LengthValue = dyn_cast<ConstantInt>(Copy.getLength());
   if (Copy.isVolatile() || !LengthValue || LengthValue->getBitWidth() > 64)
     return std::nullopt;
@@ -447,17 +447,20 @@ bool collectInstrumentedFunctions(Function *EntryFn,
           if (Value *Pointer = unsupportedAddressSpacePointer(End))
             return warnUnsupportedAddressSpace(IIRB.Ctx, I, Pointer,
                                                EntryFn->getName());
-        auto *Copy = dyn_cast<MemCpyInst>(Transfer);
         if ((!mayBeInputPointer(Transfer->getRawDest()) &&
              !mayBeInputPointer(Transfer->getRawSource())) ||
-            (Copy && describeTypedCopy(*Copy)))
+            describeTypedCopy(*Transfer))
           continue;
+        bool IsCopy = isa<MemCpyInst>(Transfer);
         return warn(IIRB.Ctx,
-                    Twine("InputGen GPU cannot ") + (Copy ? "copy" : "move") +
+                    Twine("InputGen GPU cannot ") + (IsCopy ? "copy" : "move") +
                         " memory that may be input without the type of each "
-                        "field (a memcpy with !tbaa.struct of scalar fields, "
-                        "from -O1 and above) in '" +
-                        EntryFn->getName() + "'");
+                        "field (" +
+                        (IsCopy ? "a memcpy with !tbaa.struct of scalar "
+                                  "fields, from -O1 and above"
+                                : "a memmove with !tbaa.struct of scalar "
+                                  "fields, which clang does not emit") +
+                        ") in '" + EntryFn->getName() + "'");
       }
       Function *Callee = Call->getCalledFunction();
       if (Callee && !Callee->isDeclaration()) {
@@ -1464,18 +1467,19 @@ private:
 // Replace each copy of memory that may be input by one load per field from the
 // source, then one store per field to the destination, so the callbacks see
 // each field with its type: a pointer field is loaded as a pointer and gets its
-// object. Loading all fields first keeps an exact overlap correct. Plain
+// object. Loading all fields before storing any is correct for every overlap,
+// so a memmove is lowered the same way. Plain
 // IRBuilder, not the Instrumentor's, so that the Instrumentor instruments the
 // new accesses. collectInstrumentedFunctions accepted only copies this lowers.
 void lowerTypedCopies(FunctionSet &Instrumented) {
   for (Function *Fn : Instrumented) {
-    SmallVector<MemCpyInst *> Copies;
+    SmallVector<MemTransferInst *> Copies;
     for (Instruction &I : instructions(Fn))
-      if (auto *Copy = dyn_cast<MemCpyInst>(&I);
+      if (auto *Copy = dyn_cast<MemTransferInst>(&I);
           Copy && (mayBeInputPointer(Copy->getRawDest()) ||
                    mayBeInputPointer(Copy->getRawSource())))
         Copies.push_back(Copy);
-    for (MemCpyInst *Copy : Copies) {
+    for (MemTransferInst *Copy : Copies) {
       std::optional<SmallVector<CopyField>> Fields = describeTypedCopy(*Copy);
       assert(Fields && "collectInstrumentedFunctions rejects untyped copies");
       if (Fields->empty())

@@ -4,7 +4,7 @@
 ; or array region (omnipotent char wider than a byte), _Float16, a type of an
 ; unexpected size, a field outside the copy or overlapping the one before, a
 ; null tag, a tag in the struct-path format, an unknown type even of size 0, a
-; !tbaa.struct with no field, and every memmove. A copy between
+; !tbaa.struct with no field, and a memmove without one. A copy between
 ; locals, or in another address space, is used directly.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/untyped.ll 2>&1 | FileCheck %s --check-prefix=COPY
@@ -23,7 +23,7 @@
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/direct.ll 2>&1 | FileCheck %s --check-prefix=DIRECT
 ; COPY: warning: InputGen GPU cannot copy memory that may be input without the type of each field (a memcpy with !tbaa.struct of scalar fields, from -O1 and above) in 'entry'
 ; COPY-NOT: @__ig_entry
-; MOVE: warning: InputGen GPU cannot move memory that may be input without the type of each field (a memcpy with !tbaa.struct of scalar fields, from -O1 and above) in 'entry'
+; MOVE: warning: InputGen GPU cannot move memory that may be input without the type of each field (a memmove with !tbaa.struct of scalar fields, which clang does not emit) in 'entry'
 ; MOVE-NOT: @__ig_entry
 ; DIRECT-NOT: warning:
 ; DIRECT: call void @llvm.memcpy.p0.p0.i64(ptr %a, ptr %b, i64 8, i1 false)
@@ -193,10 +193,9 @@ define void @entry(ptr %d, ptr %s, i64 %n) {
 ;--- move.ll
 target triple = "nvptx64-nvidia-cuda"
 define void @entry(ptr %d, ptr %s, i64 %n) {
-  call void @llvm.memmove.p0.p0.i64(ptr %d, ptr %s, i64 4, i1 false), !tbaa.struct !0
+  call void @llvm.memmove.p0.p0.i64(ptr %d, ptr %s, i64 4, i1 false)
   ret void
 }
-!0 = !{i64 0, i64 4, !6}
 !4 = !{!"Simple C/C++ TBAA"}
 !3 = !{!"omnipotent char", !4, i64 0}
 !5 = !{!"int", !3, i64 0}
