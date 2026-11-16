@@ -28,18 +28,28 @@ static __attribute__((address_space(1))) uint64_t FactoryContextBits;
 // when they do not match the factory.
 static uint64_t threadIndex(const InputGenGPUFactoryHeader *Factory) {
 #if defined(__AMDGCN__)
-  uint64_t WorkgroupIndex = __builtin_amdgcn_workgroup_id_x();
-  uint64_t WorkitemIndex = __builtin_amdgcn_workitem_id_x();
+  uint32_t Team[3] = {__builtin_amdgcn_workgroup_id_x(),
+                      __builtin_amdgcn_workgroup_id_y(),
+                      __builtin_amdgcn_workgroup_id_z()};
+  uint32_t Thread[3] = {__builtin_amdgcn_workitem_id_x(),
+                        __builtin_amdgcn_workitem_id_y(),
+                        __builtin_amdgcn_workitem_id_z()};
 #elif defined(__NVPTX__)
-  uint64_t WorkgroupIndex = __nvvm_read_ptx_sreg_ctaid_x();
-  uint64_t WorkitemIndex = __nvvm_read_ptx_sreg_tid_x();
+  uint32_t Team[3] = {__nvvm_read_ptx_sreg_ctaid_x(),
+                      __nvvm_read_ptx_sreg_ctaid_y(),
+                      __nvvm_read_ptx_sreg_ctaid_z()};
+  uint32_t Thread[3] = {__nvvm_read_ptx_sreg_tid_x(),
+                        __nvvm_read_ptx_sreg_tid_y(),
+                        __nvvm_read_ptx_sreg_tid_z()};
 #else
-  uint64_t WorkgroupIndex = 0;
-  uint64_t WorkitemIndex = 0;
+  uint32_t Team[3] = {0, 0, 0};
+  uint32_t Thread[3] = {0, 0, 0};
 #endif
-  if (WorkitemIndex >= Factory->ThreadsPerTeam)
-    return Factory->NumGPUThreads;
-  return WorkgroupIndex * Factory->ThreadsPerTeam + WorkitemIndex;
+  if (!Factory->ThreadsPerTeam)
+    return UINT64_MAX;
+  uint32_t Teams[3] = {Factory->NumGPUThreads / Factory->ThreadsPerTeam, 1, 1};
+  uint32_t Threads[3] = {Factory->ThreadsPerTeam, 1, 1};
+  return inputgenGPUThreadIndex(Teams, Threads, Team, Thread);
 }
 
 static InputGenGPUFactorySliceHeader *sliceAt(InputGenGPUFactoryHeader *Factory,

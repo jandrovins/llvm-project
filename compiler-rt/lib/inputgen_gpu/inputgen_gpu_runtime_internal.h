@@ -133,6 +133,39 @@ inputgenGPURelations(const InputGenGPUFactorySliceHeader *Slice) {
   return (InputGenGPUFactoryPointerRelation *)(Slice + 1);
 }
 
+// The number of GPU threads a launch of Teams teams of Threads threads has,
+// each given as its X, Y and Z extents; 0 when an extent is 0 or the total
+// does not fit in 32 bits.
+static inline uint32_t inputgenGPUThreadCount(const uint32_t Teams[3],
+                                              const uint32_t Threads[3]) {
+  uint64_t Count = 1;
+  for (int I = 0; I < 6; ++I) {
+    uint32_t Extent = I < 3 ? Teams[I] : Threads[I - 3];
+    if (!Extent || Count * Extent > UINT32_MAX)
+      return 0;
+    Count *= Extent;
+  }
+  return (uint32_t)Count;
+}
+
+// The slice index of the GPU thread with IDs Thread in team Team, team-major
+// and row-major in each: X varies fastest. A one-dimensional launch gives
+// Team[0] * Threads[0] + Thread[0]. UINT64_MAX when an ID is outside its
+// extent, so that a thread the factory does not describe gets no slice.
+static inline uint64_t inputgenGPUThreadIndex(const uint32_t Teams[3],
+                                              const uint32_t Threads[3],
+                                              const uint32_t Team[3],
+                                              const uint32_t Thread[3]) {
+  for (int I = 0; I < 3; ++I)
+    if (Team[I] >= Teams[I] || Thread[I] >= Threads[I])
+      return UINT64_MAX;
+  uint64_t TeamIndex =
+      ((uint64_t)Team[2] * Teams[1] + Team[1]) * Teams[0] + Team[0];
+  uint64_t ThreadInTeam =
+      ((uint64_t)Thread[2] * Threads[1] + Thread[1]) * Threads[0] + Thread[0];
+  return TeamIndex * Threads[0] * Threads[1] * Threads[2] + ThreadInTeam;
+}
+
 // Bytes of an object's data that are usable: object 0 holds just the arguments.
 static inline uint64_t
 inputgenGPUObjectCapacity(const InputGenGPUFactorySliceHeader *Slice,
