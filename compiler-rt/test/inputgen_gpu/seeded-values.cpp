@@ -29,8 +29,8 @@ constexpr unsigned Fields = 32;
 // 8-byte fields, all read with Kind. Integers are read as int64_t.
 static std::vector<double> generate(FactoryConfig Config, unsigned ThreadIndex,
                                     int Kind) {
-  Config.NumTeams = 1;
-  Config.NumThreads = 2;
+  Config.NumTeamsX = 1;
+  Config.NumThreadsX = 2;
   Config.ObjectBytes = Fields * 8;
   Config.ObjectsPerThread = 1;
   auto G = createGenerationFactory(Config);
@@ -58,8 +58,8 @@ static std::vector<double> generate(FactoryConfig Config, unsigned ThreadIndex,
 // The integers the given thread reads from the argument object's first Fields
 // fields of Size bytes, as signed integers of that size.
 static std::vector<int64_t> generateInts(FactoryConfig Config, int Size) {
-  Config.NumTeams = 1;
-  Config.NumThreads = 1;
+  Config.NumTeamsX = 1;
+  Config.NumThreadsX = 1;
   Config.ObjectBytes = Fields * 8;
   Config.ObjectsPerThread = 1;
   auto G = createGenerationFactory(Config);

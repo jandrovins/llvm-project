@@ -45,11 +45,8 @@ static uint64_t threadIndex(const InputGenGPUFactoryHeader *Factory) {
   uint32_t Team[3] = {0, 0, 0};
   uint32_t Thread[3] = {0, 0, 0};
 #endif
-  if (!Factory->ThreadsPerTeam)
-    return UINT64_MAX;
-  uint32_t Teams[3] = {Factory->NumGPUThreads / Factory->ThreadsPerTeam, 1, 1};
-  uint32_t Threads[3] = {Factory->ThreadsPerTeam, 1, 1};
-  return inputgenGPUThreadIndex(Teams, Threads, Team, Thread);
+  return inputgenGPUThreadIndex(Factory->NumTeams, Factory->NumThreads, Team,
+                                Thread);
 }
 
 static InputGenGPUFactorySliceHeader *sliceAt(InputGenGPUFactoryHeader *Factory,

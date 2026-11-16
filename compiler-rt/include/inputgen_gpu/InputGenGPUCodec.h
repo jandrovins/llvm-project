@@ -19,8 +19,9 @@
 namespace inputgen_gpu {
 
 struct FactoryConfig {
-  uint32_t NumTeams = 1;
-  uint32_t NumThreads = 1;
+  // Teams to launch and threads per team, in X here and in Y and Z at the end.
+  uint32_t NumTeamsX = 1;
+  uint32_t NumThreadsX = 1;
   uint64_t ObjectBytes = 0;
   uint32_t ObjectsPerThread = 4;
   // Generation gives GPU thread I the seed Seed + I, and makes integers from
@@ -35,6 +36,11 @@ struct FactoryConfig {
   int64_t IntMax = 16;
   double FloatMin = -16;
   double FloatMax = 16;
+  // Last, so that initializers listing the fields above keep their meaning.
+  uint32_t NumTeamsY = 1;
+  uint32_t NumTeamsZ = 1;
+  uint32_t NumThreadsY = 1;
+  uint32_t NumThreadsZ = 1;
 };
 
 class Error {

@@ -44,11 +44,14 @@ cl::opt<std::string>
                          cl::desc("File to write generated input to, or read "
                                   "replay input from"));
 
-// Replay uses the geometry and capacity that were recorded.
-cl::opt<uint32_t> NumTeamsOpt("num-teams",
-                              cl::desc("Teams to launch when generating"));
-cl::opt<uint32_t> NumThreadsOpt("num-threads",
-                                cl::desc("Threads per team when generating"));
+// Replay uses the geometry and capacity that were recorded. Each geometry
+// option is X[,Y[,Z]]; a missing extent, or 0, is 1.
+cl::opt<std::string>
+    NumTeamsOpt("num-teams",
+                cl::desc("Teams to launch when generating, as X[,Y[,Z]]"));
+cl::opt<std::string>
+    NumThreadsOpt("num-threads",
+                  cl::desc("Threads per team when generating, as X[,Y[,Z]]"));
 cl::opt<uint64_t> ObjectBytesOpt("object-bytes",
                                  cl::desc("Capacity of each object"),
                                  cl::init(1024));
@@ -86,6 +89,24 @@ int fail(const Twine &Message, ol_result_t Result) {
   return fail(Message + ": " + Result->Details);
 }
 
+// Read a geometry option, X[,Y[,Z]], into its X, Y and Z extents; a missing
+// extent, or 0, is 1.
+bool readExtents(StringRef Option, uint32_t &X, uint32_t &Y, uint32_t &Z) {
+  SmallVector<StringRef, 3> Values;
+  if (!Option.empty())
+    Option.split(Values, ',');
+  if (Values.size() > 3)
+    return false;
+  uint32_t *Extents[3] = {&X, &Y, &Z};
+  for (size_t I = 0; I < 3; ++I) {
+    uint32_t Extent = 1;
+    if (I < Values.size() && Values[I].getAsInteger(10, Extent))
+      return false;
+    *Extents[I] = std::max(Extent, 1u);
+  }
+  return true;
+}
+
 int runInputGenGPU() {
   if (ModeArg != "generate" && ModeArg != "replay")
     return fail("invalid mode '" + ModeArg +
@@ -99,12 +120,26 @@ int runInputGenGPU() {
   }
 
   // Create the factory: from the options, or from the recording for replay.
+  inputgen_gpu::FactoryConfig Config;
+  // The last of repeated options would win silently, which hides a mistake.
+  for (const cl::opt<std::string> *Geometry : {&NumTeamsOpt, &NumThreadsOpt})
+    if (Geometry->getNumOccurrences() > 1)
+      return fail("--" + Geometry->ArgStr + " may be given only once");
+  if (!readExtents(NumTeamsOpt, Config.NumTeamsX, Config.NumTeamsY,
+                   Config.NumTeamsZ))
+    return fail("--num-teams takes X[,Y[,Z]], not '" + NumTeamsOpt + "'");
+  if (!readExtents(NumThreadsOpt, Config.NumThreadsX, Config.NumThreadsY,
+                   Config.NumThreadsZ))
+    return fail("--num-threads takes X[,Y[,Z]], not '" + NumThreadsOpt + "'");
+  Config.ObjectBytes = ObjectBytesOpt;
+  Config.ObjectsPerThread = ObjectsPerThreadOpt;
+  Config.Seed = SeedOpt;
+  Config.IntMin = IntMinOpt;
+  Config.IntMax = IntMaxOpt;
+  Config.FloatMin = FloatMinOpt;
+  Config.FloatMax = FloatMaxOpt;
   auto FactoryOrErr =
-      IsGenerate ? inputgen_gpu::createGenerationFactory(
-                       {std::max(NumTeamsOpt.getValue(), 1u),
-                        std::max(NumThreadsOpt.getValue(), 1u), ObjectBytesOpt,
-                        ObjectsPerThreadOpt, SeedOpt, IntMinOpt, IntMaxOpt,
-                        FloatMinOpt, FloatMaxOpt})
+      IsGenerate ? inputgen_gpu::createGenerationFactory(Config)
                  : inputgen_gpu::createReplayFactory(DataFilename.str().str());
   if (!FactoryOrErr)
     return fail(FactoryOrErr.error().message());
@@ -163,11 +198,12 @@ int runInputGenGPU() {
   // Launch the kernel. Without a queue the call returns when the kernel has
   // finished. Each element of Args points to an argument's value, so pass the
   // address of this host variable, which holds the device allocation.
-  const inputgen_gpu::FactoryConfig &Config = HostFactory.Config;
+  const inputgen_gpu::FactoryConfig &Launch = HostFactory.Config;
   ol_kernel_launch_size_args_t LaunchSize{};
-  LaunchSize.Dimensions = 1;
-  LaunchSize.NumGroups = {Config.NumTeams, 1, 1};
-  LaunchSize.GroupSize = {Config.NumThreads, 1, 1};
+  LaunchSize.Dimensions = 3;
+  LaunchSize.NumGroups = {Launch.NumTeamsX, Launch.NumTeamsY, Launch.NumTeamsZ};
+  LaunchSize.GroupSize = {Launch.NumThreadsX, Launch.NumThreadsY,
+                          Launch.NumThreadsZ};
   void *Args[] = {&DeviceFactory};
   size_t ArgSizes[] = {sizeof(DeviceFactory)};
   if (ol_result_t Result =

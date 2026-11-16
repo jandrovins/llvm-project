@@ -61,7 +61,8 @@ static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  for (uint32_t V : {11, 1, 2, 3})  // Version, teams, threads, slots.
+  // Version, teams in X, Y and Z, threads in X, Y and Z, slots.
+  for (uint32_t V : {12, 1, 1, 1, 2, 1, 1, 3})
     put(B, V, 4);
   put(B, 5, 8);                  // Seed.
   put(B, uint64_t(-3), 8);       // IntMin.
@@ -96,11 +97,12 @@ enum : size_t {
   ObjectBytesAt = 8,
   VersionAt = 16,
   NumTeamsAt = 20,
-  IntMinAt = 40,
-  IntMaxAt = 48,
-  FloatMinAt = 56,
-  FloatMaxAt = 64,
-  Slice0At = 72,
+  NumThreadsAt = 32,
+  IntMinAt = 56,
+  IntMaxAt = 64,
+  FloatMinAt = 72,
+  FloatMaxAt = 80,
+  Slice0At = 88,
   ErrorAt = Slice0At + 4,
   ObjectCountAt = Slice0At + 8,
   ResultKindAt = Slice0At + 12,
@@ -194,14 +196,19 @@ static void checkReplayFactory() {
   auto R = createReplayFactory(Path);
   assert(R);
   Factory F = std::move(R).value();
-  assert(F.Config.NumThreads == 2 && F.Config.ObjectBytes == 64 &&
-         F.Config.ObjectsPerThread == 3 && F.Config.Seed == 5 &&
-         F.Config.IntMin == -3 && F.Config.IntMax == 20);
+  assert(F.Config.NumTeamsX == 1 && F.Config.NumTeamsY == 1 &&
+         F.Config.NumTeamsZ == 1 && F.Config.NumThreadsX == 2 &&
+         F.Config.NumThreadsY == 1 && F.Config.NumThreadsZ == 1 &&
+         F.Config.ObjectBytes == 64 && F.Config.ObjectsPerThread == 3 &&
+         F.Config.Seed == 5 && F.Config.IntMin == -3 && F.Config.IntMax == 20);
   const InputGenGPUFactoryHeader *Layout = headerOf(F);
   auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
   assert(Header->Mode == INPUTGEN_MODE_REPLAY);
-  assert(Header->ThreadsPerTeam == 2 && Header->NumGPUThreads == 2 &&
-         Header->Seed == 5 && Header->IntMin == -3 && Header->IntMax == 20 &&
+  assert(Header->NumTeams[0] == 1 && Header->NumTeams[1] == 1 &&
+         Header->NumTeams[2] == 1 && Header->NumThreads[0] == 2 &&
+         Header->NumThreads[1] == 1 && Header->NumThreads[2] == 1 &&
+         Header->NumGPUThreads == 2 && Header->Seed == 5 &&
+         Header->IntMin == -3 && Header->IntMax == 20 &&
          Header->FloatMin == -16 && Header->FloatMax == 16);
 
   InputGenGPUFactorySliceHeader *S0 = sliceHeader(F, 0);
@@ -365,6 +372,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 8), Invalid);
   rejects(with32(Good, VersionAt, 9), Invalid);
   rejects(with32(Good, VersionAt, 10), Invalid);
+  rejects(with32(Good, VersionAt, 11), Invalid);
   // An integer range whose minimum is above its maximum.
   rejects(with64(Good, IntMinAt, 21), Invalid);
   rejects(with64(Good, IntMaxAt, -4), Invalid);
@@ -376,6 +384,12 @@ static void checkMalformed(const Bytes &Good) {
 
   // Geometry and argument size.
   rejects(with32(Good, NumTeamsAt, 0), Invalid);
+  // A zero extent in Y or Z, and extents whose product passes 32 bits.
+  rejects(with32(Good, NumTeamsAt + 4, 0), Invalid);
+  rejects(with32(Good, NumThreadsAt + 8, 0), Invalid);
+  rejects(
+      with32(with32(Good, NumTeamsAt + 8, 0x10000), NumThreadsAt + 4, 0x10000),
+      Invalid);
   rejects(with32(Good, ObjectBytesAt, 7), Invalid);
   rejects(with32(Good, ArgumentBytesAt, 72), Invalid);
 

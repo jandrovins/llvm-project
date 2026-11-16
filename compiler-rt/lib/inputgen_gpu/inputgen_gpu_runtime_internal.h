@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 11u
+#define INPUTGEN_GPU_FACTORY_VERSION 12u
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -42,7 +42,10 @@ enum {
 typedef struct InputGenGPUFactoryHeader {
   uint32_t Version;
   uint32_t Mode;
-  uint32_t ThreadsPerTeam;
+  // The launch's teams, and threads per team, in X, Y and Z; NumGPUThreads is
+  // the product of all six.
+  uint32_t NumTeams[3];
+  uint32_t NumThreads[3];
   uint32_t NumGPUThreads;
   // Total per-GPU-thread object capacity, including argument object zero.
   uint32_t ObjectsPerThread;
@@ -181,8 +184,8 @@ typedef struct InputGenGPUInputFileHeader {
   uint64_t Magic;
   uint64_t ObjectBytes;
   uint32_t Version;
-  uint32_t NumTeams;
-  uint32_t NumThreads;
+  uint32_t NumTeams[3];
+  uint32_t NumThreads[3];
   uint32_t ObjectsPerThread;
   // The seed and ranges the input was generated with, to generate it again.
   uint64_t Seed;

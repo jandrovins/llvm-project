@@ -26,16 +26,27 @@ static_assert(uint32_t(ResultKind::Integer) == INPUTGEN_GPU_VALUE_INTEGER &&
 
 namespace {
 
+struct Extents {
+  uint32_t Teams[3];
+  uint32_t Threads[3];
+};
+
+Extents extents(const FactoryConfig &Config) {
+  return {{Config.NumTeamsX, Config.NumTeamsY, Config.NumTeamsZ},
+          {Config.NumThreadsX, Config.NumThreadsY, Config.NumThreadsZ}};
+}
+
+// The total of a valid geometry, and 0 for an invalid one.
 uint32_t numGPUThreads(const FactoryConfig &Config) {
-  return Config.NumTeams * Config.NumThreads;
+  Extents E = extents(Config);
+  return inputgenGPUThreadCount(E.Teams, E.Threads);
 }
 
 // Geometry comes from the command line and from records. Object data must be a
 // nonzero multiple of eight so the regions of an object slot stay aligned, and
 // must fit the 32-bit offsets used by the relation table.
 bool isValidGeometry(const FactoryConfig &Config) {
-  if (!Config.NumTeams || !Config.NumThreads ||
-      Config.NumTeams > UINT32_MAX / Config.NumThreads || !Config.ObjectBytes ||
+  if (!numGPUThreads(Config) || !Config.ObjectBytes ||
       Config.ObjectBytes > UINT32_MAX || (Config.ObjectBytes & 7) ||
       !Config.ObjectsPerThread)
     return false;
@@ -74,17 +85,20 @@ uint64_t allSlicesBytes(const FactoryConfig &Config) {
 }
 
 Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
-  InputGenGPUFactoryHeader Header = {INPUTGEN_GPU_FACTORY_VERSION,
-                                     Mode,
-                                     Config.NumThreads,
-                                     numGPUThreads(Config),
-                                     Config.ObjectsPerThread,
-                                     Config.ObjectBytes,
-                                     Config.Seed,
-                                     Config.IntMin,
-                                     Config.IntMax,
-                                     Config.FloatMin,
-                                     Config.FloatMax};
+  Extents E = extents(Config);
+  InputGenGPUFactoryHeader Header = {};
+  Header.Version = INPUTGEN_GPU_FACTORY_VERSION;
+  Header.Mode = Mode;
+  std::memcpy(Header.NumTeams, E.Teams, sizeof(E.Teams));
+  std::memcpy(Header.NumThreads, E.Threads, sizeof(E.Threads));
+  Header.NumGPUThreads = numGPUThreads(Config);
+  Header.ObjectsPerThread = Config.ObjectsPerThread;
+  Header.ObjectBytes = Config.ObjectBytes;
+  Header.Seed = Config.Seed;
+  Header.IntMin = Config.IntMin;
+  Header.IntMax = Config.IntMax;
+  Header.FloatMin = Config.FloatMin;
+  Header.FloatMax = Config.FloatMax;
   Factory Value{
       Config, std::vector<uint8_t>(sliceOffset(Config, numGPUThreads(Config)))};
   std::memcpy(Value.data(), &Header, sizeof(Header));
@@ -194,10 +208,20 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   if (Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
       Header.Version != INPUTGEN_GPU_FACTORY_VERSION)
     return Invalid;
-  FactoryConfig Config{
-      Header.NumTeams,         Header.NumThreads, Header.ObjectBytes,
-      Header.ObjectsPerThread, Header.Seed,       Header.IntMin,
-      Header.IntMax,           Header.FloatMin,   Header.FloatMax};
+  FactoryConfig Config;
+  Config.NumTeamsX = Header.NumTeams[0];
+  Config.NumTeamsY = Header.NumTeams[1];
+  Config.NumTeamsZ = Header.NumTeams[2];
+  Config.NumThreadsX = Header.NumThreads[0];
+  Config.NumThreadsY = Header.NumThreads[1];
+  Config.NumThreadsZ = Header.NumThreads[2];
+  Config.ObjectBytes = Header.ObjectBytes;
+  Config.ObjectsPerThread = Header.ObjectsPerThread;
+  Config.Seed = Header.Seed;
+  Config.IntMin = Header.IntMin;
+  Config.IntMax = Header.IntMax;
+  Config.FloatMin = Header.FloatMin;
+  Config.FloatMax = Header.FloatMax;
   if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
       !isValidFloatRange(Config))
     return Invalid;
@@ -275,17 +299,19 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   std::ofstream File(Filename, std::ios::binary);
   if (!File)
     return Error("failed to open generated data file '" + Filename + "'");
-  InputGenGPUInputFileHeader Header = {INPUTGEN_GPU_INPUT_MAGIC,
-                                       Config.ObjectBytes,
-                                       INPUTGEN_GPU_FACTORY_VERSION,
-                                       Config.NumTeams,
-                                       Config.NumThreads,
-                                       Config.ObjectsPerThread,
-                                       Config.Seed,
-                                       Config.IntMin,
-                                       Config.IntMax,
-                                       Config.FloatMin,
-                                       Config.FloatMax};
+  Extents E = extents(Config);
+  InputGenGPUInputFileHeader Header = {};
+  Header.Magic = INPUTGEN_GPU_INPUT_MAGIC;
+  Header.ObjectBytes = Config.ObjectBytes;
+  Header.Version = INPUTGEN_GPU_FACTORY_VERSION;
+  std::memcpy(Header.NumTeams, E.Teams, sizeof(E.Teams));
+  std::memcpy(Header.NumThreads, E.Threads, sizeof(E.Threads));
+  Header.ObjectsPerThread = Config.ObjectsPerThread;
+  Header.Seed = Config.Seed;
+  Header.IntMin = Config.IntMin;
+  Header.IntMax = Config.IntMax;
+  Header.FloatMin = Config.FloatMin;
+  Header.FloatMax = Config.FloatMax;
   File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
   File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
   File.close();

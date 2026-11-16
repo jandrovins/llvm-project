@@ -17,6 +17,12 @@
 //
 // Zero teams and threads mean one of each.
 // RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
+// RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero3 --num-teams=0,0,0 --num-threads=0,0 | FileCheck --check-prefix=ONE %s
+//
+// A geometry is one option of at most three extents.
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-teams=1,1,1,1 2>&1 | FileCheck --check-prefix=TEAMS %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-threads=1,x 2>&1 | FileCheck --check-prefix=THREADS %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-teams=2 --num-teams=3 2>&1 | FileCheck --check-prefix=REPEATED %s
 //
 // Arguments larger than an object.
 // RUN: %not %inputgen-gpu generate --seed=0 %t.two.image --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
@@ -38,6 +44,9 @@
 // FLOAT-RANGE: invalid floating-point range
 // THOUSAND: result[0] = 1000
 // ONE: result[0] = 12
+// TEAMS: --num-teams takes X[,Y[,Z]], not '1,1,1,1'
+// THREADS: --num-threads takes X[,Y[,Z]], not '1,x'
+// REPEATED: --num-teams may be given only once
 // ONE-NOT: result[1]
 // SMALL: device GPU thread 0 reported InputGen factory error 1
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2

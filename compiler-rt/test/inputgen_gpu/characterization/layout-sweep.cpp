@@ -25,12 +25,12 @@ static void checkSlices(Factory &F) {
   const uint64_t DataAt =
       sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes;
   const uint64_t SliceBytes = DataAt + 3 * C.ObjectBytes * C.ObjectsPerThread;
-  const unsigned Count = C.NumTeams * C.NumThreads;
+  const unsigned Count = C.NumTeamsX * C.NumThreadsX;
   assert(F.size() == sizeof(InputGenGPUFactoryHeader) + Count * SliceBytes);
   std::vector<uint8_t *> LastBytes;
   for (unsigned I = 0; I < Count; ++I) {
-    Team = I / C.NumThreads;
-    Thread = I % C.NumThreads;
+    Team = I / C.NumThreadsX;
+    Thread = I % C.NumThreadsX;
     uint8_t *Start =
         F.data() + sizeof(InputGenGPUFactoryHeader) + I * SliceBytes;
     // Preparing this slice cannot clobber the header or an earlier slice.
@@ -61,8 +61,8 @@ static void checkSlices(Factory &F) {
   }
   // Distinct slices remain distinct after all other slices have been used.
   for (unsigned I = 0; I < Count; ++I) {
-    Team = I / C.NumThreads;
-    Thread = I % C.NumThreads;
+    Team = I / C.NumThreadsX;
+    Thread = I % C.NumThreadsX;
     assert(*static_cast<uint8_t *>(
                __ig_pre_load(LastBytes[I], 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER,
                              INT64_MIN, INT64_MAX)) == 40 + I);
