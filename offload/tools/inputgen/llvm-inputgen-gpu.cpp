@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 using namespace llvm;
@@ -107,6 +108,29 @@ bool readExtents(StringRef Option, uint32_t &X, uint32_t &Y, uint32_t &Z) {
   return true;
 }
 
+// Read the generation options into Config, or give the error.
+std::optional<std::string>
+readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
+  // The last of repeated options would win silently, which hides a mistake.
+  for (const cl::opt<std::string> *Geometry : {&NumTeamsOpt, &NumThreadsOpt})
+    if (Geometry->getNumOccurrences() > 1)
+      return ("--" + Geometry->ArgStr + " may be given only once").str();
+  if (!readExtents(NumTeamsOpt, Config.NumTeamsX, Config.NumTeamsY,
+                   Config.NumTeamsZ))
+    return "--num-teams takes X[,Y[,Z]], not '" + NumTeamsOpt + "'";
+  if (!readExtents(NumThreadsOpt, Config.NumThreadsX, Config.NumThreadsY,
+                   Config.NumThreadsZ))
+    return "--num-threads takes X[,Y[,Z]], not '" + NumThreadsOpt + "'";
+  Config.ObjectBytes = ObjectBytesOpt;
+  Config.ObjectsPerThread = ObjectsPerThreadOpt;
+  Config.Seed = SeedOpt;
+  Config.IntMin = IntMinOpt;
+  Config.IntMax = IntMaxOpt;
+  Config.FloatMin = FloatMinOpt;
+  Config.FloatMax = FloatMaxOpt;
+  return std::nullopt;
+}
+
 int runInputGenGPU() {
   if (ModeArg != "generate" && ModeArg != "replay")
     return fail("invalid mode '" + ModeArg +
@@ -119,25 +143,12 @@ int runInputGenGPU() {
     sys::path::replace_extension(DataFilename, "inputgen");
   }
 
-  // Create the factory: from the options, or from the recording for replay.
+  // Create the factory: from the options, or from the recording for replay,
+  // which ignores the options, so they need not even parse.
   inputgen_gpu::FactoryConfig Config;
-  // The last of repeated options would win silently, which hides a mistake.
-  for (const cl::opt<std::string> *Geometry : {&NumTeamsOpt, &NumThreadsOpt})
-    if (Geometry->getNumOccurrences() > 1)
-      return fail("--" + Geometry->ArgStr + " may be given only once");
-  if (!readExtents(NumTeamsOpt, Config.NumTeamsX, Config.NumTeamsY,
-                   Config.NumTeamsZ))
-    return fail("--num-teams takes X[,Y[,Z]], not '" + NumTeamsOpt + "'");
-  if (!readExtents(NumThreadsOpt, Config.NumThreadsX, Config.NumThreadsY,
-                   Config.NumThreadsZ))
-    return fail("--num-threads takes X[,Y[,Z]], not '" + NumThreadsOpt + "'");
-  Config.ObjectBytes = ObjectBytesOpt;
-  Config.ObjectsPerThread = ObjectsPerThreadOpt;
-  Config.Seed = SeedOpt;
-  Config.IntMin = IntMinOpt;
-  Config.IntMax = IntMaxOpt;
-  Config.FloatMin = FloatMinOpt;
-  Config.FloatMax = FloatMaxOpt;
+  if (IsGenerate)
+    if (std::optional<std::string> Error = readGenerationConfig(Config))
+      return fail(*Error);
   auto FactoryOrErr =
       IsGenerate ? inputgen_gpu::createGenerationFactory(Config)
                  : inputgen_gpu::createReplayFactory(DataFilename.str().str());

@@ -18,6 +18,8 @@
 // Zero teams and threads mean one of each.
 // RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
 // RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero3 --num-teams=0,0,0 --num-threads=0,0 | FileCheck --check-prefix=ONE %s
+// Replay ignores the geometry options, so they need not even parse.
+// RUN: %inputgen-gpu replay %t.image --inputgen-data %t.zero --num-teams=abc --num-threads=1,2,3,4 --num-threads=5 | FileCheck --check-prefix=REPLAY-ONE %s
 //
 // A geometry is one option of at most three extents.
 // RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-teams=1,1,1,1 2>&1 | FileCheck --check-prefix=TEAMS %s
@@ -44,6 +46,7 @@
 // FLOAT-RANGE: invalid floating-point range
 // THOUSAND: result[0] = 1000
 // ONE: result[0] = 12
+// REPLAY-ONE: replay result[0] = 12
 // TEAMS: --num-teams takes X[,Y[,Z]], not '1,1,1,1'
 // THREADS: --num-threads takes X[,Y[,Z]], not '1,x'
 // REPEATED: --num-teams may be given only once
