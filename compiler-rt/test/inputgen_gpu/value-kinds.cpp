@@ -1,0 +1,20 @@
+// The value kinds are plain numbers on both sides of the pass/runtime contract:
+// the pass hard-codes them, because LLVM cannot include this header. This test
+// pins the runtime's numbers. llvm/test/Instrumentation/InputGenGPU/
+// inputgen_gpu_value_kinds.ll pins the pass's: change both tests together or
+// neither, or the callbacks misread every access of the kind that differs.
+// RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-src -fsyntax-only %s
+// REQUIRES: inputgen-gpu-host-test
+
+#include "inputgen_gpu_runtime_internal.h"
+
+static_assert(INPUTGEN_GPU_VALUE_INTEGER == 1, "pass: integer, kind 1");
+static_assert(INPUTGEN_GPU_VALUE_FLOAT == 2, "pass: float, kind 2");
+static_assert(INPUTGEN_GPU_VALUE_DOUBLE == 3, "pass: double, kind 3");
+static_assert(INPUTGEN_GPU_VALUE_POINTER == 4, "pass: pointer, kind 4");
+static_assert(INPUTGEN_GPU_VALUE_GLOBAL_POINTER == 5,
+              "pass: global (AS1) pointer, kind 5");
+static_assert(INPUTGEN_GPU_VALUE_ASCENDING == 0x100,
+              "pass: ascending flag, added to the integer kind (257)");
+
+int main() {}
