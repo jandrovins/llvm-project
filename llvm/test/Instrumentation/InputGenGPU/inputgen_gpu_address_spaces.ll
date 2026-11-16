@@ -9,6 +9,8 @@
 ; a select.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/global.ll 2>&1 | FileCheck %s
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/global-amdgpu.ll 2>&1 | FileCheck %s --check-prefix=AMDGCN
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/inferred-amdgpu.ll 2>&1 | FileCheck %s --check-prefix=INFERRED
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/never-input.ll 2>&1 | FileCheck %s --check-prefix=NEVER
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/as4-load.ll 2>&1 | FileCheck %s --check-prefix=AS4-LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/as4-store.ll 2>&1 | FileCheck %s --check-prefix=AS4-STORE
@@ -57,6 +59,34 @@
 ; CHECK-NEXT: call i32 @__ig_error_pending()
 ; CHECK: %a = load ptr addrspace(1), ptr
 
+; The same for amdgcn, with an AS1 argument, a global pointer field, an invariant
+; load and an atomic.
+; AMDGCN-NOT: warning:
+; AMDGCN-LABEL: define i32 @entry(
+; AMDGCN: [[A:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
+; AMDGCN-NEXT: [[AR:%.*]] = call ptr @__ig_pre_load(ptr [[A]], i32 1, i64 8, i64 8, i32 5,
+; AMDGCN: %q = load ptr addrspace(1), ptr [[AR]], align 8
+; AMDGCN: [[Q:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; AMDGCN-NEXT: [[QR:%.*]] = call ptr @__ig_pre_load(ptr [[Q]], i32 1, i64 4, i64 4, i32 1,
+; AMDGCN: %x = load i32, ptr [[QR]], align 4{{$}}
+; AMDGCN: [[R:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; AMDGCN-NEXT: [[RR:%.*]] = call ptr @__ig_pre_load(ptr [[R]], i32 1, i64 4, i64 4, i32 1,
+; AMDGCN: %old = atomicrmw add ptr [[RR]], i32 1 monotonic, align 4
+; AMDGCN-LABEL: define amdgpu_kernel void @__ig_entry(
+; AMDGCN: call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 5,
+
+; The IR infer-address-spaces makes for AMDGPU of a generic argument cast to
+; global and back (inputgen_gpu_inferred_address_spaces.ll runs that pass when
+; the AMDGPU target is built): both accesses became AS1, and both are checked.
+; INFERRED-NOT: warning:
+; INFERRED-LABEL: define i32 @entry(
+; INFERRED: [[E:%.*]] = addrspacecast ptr addrspace(1) %e to ptr
+; INFERRED-NEXT: [[ER:%.*]] = call ptr @__ig_pre_load(ptr [[E]], i32 1, i64 4, i64 4, i32 1,
+; INFERRED: %v = load i32, ptr [[ER]], align 4
+; INFERRED: [[G:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; INFERRED-NEXT: [[GR:%.*]] = call ptr @__ig_pre_store(ptr [[G]], i32 1, i64 4, i64 4, i32 1)
+; INFERRED: store i32 1, ptr [[GR]], align 4
+
 ; NEVER-NOT: warning:
 ; NEVER-NOT: call ptr @__ig_pre_load
 ; NEVER: define {{.*}} @__ig_entry
@@ -101,6 +131,27 @@ define i32 @entry(ptr addrspace(1) %a, ptr %g, i64 %n) {
 }
 declare void @llvm.memset.p1.i64(ptr addrspace(1), i8, i64, i1)
 !0 = !{}
+
+;--- global-amdgpu.ll
+target triple = "amdgcn-amd-amdhsa"
+define i32 @entry(ptr addrspace(1) %a) {
+  %q = load ptr addrspace(1), ptr addrspace(1) %a, align 8
+  %x = load i32, ptr addrspace(1) %q, align 4, !invariant.load !0
+  %old = atomicrmw add ptr addrspace(1) %q, i32 1 monotonic, align 4
+  %r = add i32 %x, %old
+  ret i32 %r
+}
+!0 = !{}
+
+;--- inferred-amdgpu.ll
+target triple = "amdgcn-amd-amdhsa"
+define i32 @entry(ptr %p, i64 %i) {
+  %g = addrspacecast ptr %p to ptr addrspace(1)
+  %e = getelementptr inbounds i32, ptr addrspace(1) %g, i64 %i
+  %v = load i32, ptr addrspace(1) %e, align 4
+  store i32 1, ptr addrspace(1) %g, align 4
+  ret i32 %v
+}
 
 ;--- never-input.ll
 ; Constant globals, launch information, and locals, also through a PHI or a
