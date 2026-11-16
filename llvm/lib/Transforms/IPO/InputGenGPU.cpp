@@ -33,6 +33,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 #include <limits>
 #include <optional>
@@ -1575,15 +1576,18 @@ void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
 }
 
 // An error can be pending before an instrumented access, whose callback may
-// have reported it, and after a direct call to an instrumented function. Stop
-// there, so that the access does not run and a helper's error reaches the
-// kernel.
+// have reported it, and after a direct call or invoke of an instrumented
+// function. Stop there, so that the access does not run and a helper's error
+// reaches the kernel. After an invoke the check goes on its normal edge, split
+// so that other predecessors of the destination do not run it; a failing
+// function returns normally, so the unwind edge needs none.
 void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
   FunctionCallee ErrorPending = M.getOrInsertFunction(
       "__ig_error_pending", Type::getInt32Ty(M.getContext()));
 
   for (Function *Fn : Instrumented) {
     SmallVector<Instruction *> Guarded;
+    SmallVector<InvokeInst *> Invokes;
     for (Instruction &I : instructions(Fn)) {
       if (isa<LoadInst, StoreInst>(I)) {
         if (isInstrumentedAccess(I, Instrumented))
@@ -1595,8 +1599,15 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
         Function *Callee = Call->getCalledFunction();
         if (Callee && Instrumented.contains(Callee))
           Guarded.push_back(Call->getNextNode());
+      } else if (auto *Invoke = dyn_cast<InvokeInst>(&I)) {
+        Function *Callee = Invoke->getCalledFunction();
+        if (Callee && Instrumented.contains(Callee))
+          Invokes.push_back(Invoke);
       }
     }
+    for (InvokeInst *Invoke : Invokes)
+      Guarded.push_back(SplitEdge(Invoke->getParent(), Invoke->getNormalDest())
+                            ->getTerminator());
     if (Guarded.empty())
       continue;
 
