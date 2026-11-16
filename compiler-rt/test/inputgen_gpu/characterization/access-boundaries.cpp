@@ -1,5 +1,5 @@
 // Check the boundaries that remain unchanged by rejecting other factory slices:
-// ordinary memory, non-AS0 addresses and past-the-factory addresses pass through;
+// ordinary memory and past-the-factory addresses pass through;
 // invalid addresses within this slice fail in both generation and replay.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
@@ -41,11 +41,6 @@ int main(int, char **Argv) {
       for (void *P : {static_cast<void *>(&Global), static_cast<void *>(&Local),
                       static_cast<void *>(F.data() + F.size())}) {
         assert(Fn(P, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER) == P);
-        assert(!__ig_error_pending());
-      }
-      // Even a factory address is passed through for a non-generic AS.
-      for (void *P : {static_cast<void *>(F.data()), static_cast<void *>(A)}) {
-        assert(Fn(P, 1, 4, 4, INPUTGEN_GPU_VALUE_INTEGER) == P);
         assert(!__ig_error_pending());
       }
       assert(Global == 37 && Local == 23 && F.Bytes == Before);

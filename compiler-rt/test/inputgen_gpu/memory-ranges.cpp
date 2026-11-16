@@ -76,15 +76,21 @@ int main(int, char **Argv) {
   F = std::move(R).value();
   program(F);
 
-  // Outside the factory, a zero size anywhere, and another address space.
+  // Outside the factory, and a zero size anywhere.
   F = generation();
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   char Local[32];
   checkedMemset(Local, sizeof(Local), 7);
   __ig_pre_memset(reinterpret_cast<char *>(F.data()) - 100, 0, 0);
   __ig_pre_memset(reinterpret_cast<char *>(F.data()) - 100, 0, 100);
-  __ig_pre_memset(A, 3, 1000);
   assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_NONE);
+
+  // The address alone decides, whatever the address space: the pass calls the
+  // callback only for generic and global memory, with the generic address.
+  F = generation();
+  A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+  __ig_pre_memset(A, 1, 1000);
+  assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
 
   // Into the factory from below, by one byte or by wrapping around.
   rejects(0, 101, /*Before=*/100);

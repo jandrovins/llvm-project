@@ -12,7 +12,7 @@
 ; EXTERNAL-NOT: @__ig_entry
 ; INDIRECT: warning: {{.*}}does not support passing pointer arguments
 ; INDIRECT-NOT: @__ig_entry
-; ADDRESS-SPACE: warning: {{.*}}require generic pointer arguments
+; ADDRESS-SPACE: warning: {{.*}}require generic or global pointer arguments
 ; ADDRESS-SPACE-NOT: @__ig_entry
 ; AGGREGATE: warning: {{.*}}do not support argument type
 ; AGGREGATE-NOT: @__ig_entry
@@ -34,7 +34,7 @@ define void @entry(ptr %p, ptr %fn) { call void %fn(ptr %p)
  ret void }
 ;--- address-space.ll
 target triple = "nvptx64-nvidia-cuda"
-define void @entry(ptr addrspace(1) %p) { ret void }
+define void @entry(ptr addrspace(4) %p) { ret void }
 ;--- aggregate.ll
 target triple = "nvptx64-nvidia-cuda"
 define void @entry({i32,i32} %x) { ret void }

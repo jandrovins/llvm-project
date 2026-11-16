@@ -27,6 +27,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
@@ -88,8 +89,12 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
 // nothing enforces that; a divergence shows up as a device
 // INPUTGEN_GPU_FACTORY_ERROR_TYPE or a wrongly printed result in the end-to-end
 // tests.
+// A pointer of the global address space has its own kind, 5, so that the
+// runtime writes a new pointer in the form such a pointer holds.
 uint32_t valueKind(Type *Ty) {
-  return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : Ty->isDoubleTy() ? 3 : 4;
+  if (Ty->isPointerTy())
+    return Ty->getPointerAddressSpace() == 1 ? 5 : 4;
+  return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : 3;
 }
 
 constexpr uint32_t PointerKind = 4;
@@ -175,24 +180,78 @@ bool hasCallbackType(Instruction &I) {
          isSupportedScalarType(ValueTy, I.getDataLayout());
 }
 
-// Whether a load or store gets a callback. The callbacks then decide whether
-// its pointer belongs to an InputGen object.
+// What an address space means for InputGen. Objects live in the factory, which
+// is global memory, reached through generic (AS0) and global (AS1) pointers.
+// Shared and private memory (AS3, AS5) are the kernel's own, so never input.
+// InputGen does not support any other address space for memory that may be
+// input, constant memory (AS4) included: on AMDGPU, the compiler may assume
+// that nothing writes it during the launch, and the callbacks do.
+enum class AddressSpaceUse { MayBeInput, Never, Unsupported };
+
+AddressSpaceUse addressSpaceUse(unsigned AS) {
+  switch (AS) {
+  case 0:
+  case 1:
+    return AddressSpaceUse::MayBeInput;
+  case 3:
+  case 5:
+    return AddressSpaceUse::Never;
+  default:
+    return AddressSpaceUse::Unsupported;
+  }
+}
+
+// Whether an underlying object can never be in the factory: a local, a global,
+// or memory the AMDGPU target provides with the launch, such as what HIP reads
+// blockDim and gridDim from.
+bool isNeverFactoryObject(const Value *Object) {
+  if (isa<AllocaInst, GlobalVariable>(Object))
+    return true;
+  auto *Intrinsic = dyn_cast<IntrinsicInst>(Object);
+  if (!Intrinsic)
+    return false;
+  switch (Intrinsic->getIntrinsicID()) {
+  case Intrinsic::amdgcn_implicitarg_ptr:
+  case Intrinsic::amdgcn_dispatch_ptr:
+  case Intrinsic::amdgcn_kernarg_segment_ptr:
+  case Intrinsic::amdgcn_queue_ptr:
+  case Intrinsic::amdgcn_implicit_buffer_ptr:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Whether a pointer may point into the factory: unless every object it may come
+// from, through PHIs and selects, never is. A search that gives up keeps the
+// value itself as an object, so it stays possibly input.
+bool mayBeFactoryMemory(const Value *Pointer) {
+  SmallVector<const Value *> Objects;
+  getUnderlyingObjects(Pointer, Objects);
+  return !all_of(Objects, isNeverFactoryObject);
+}
+
+// Whether an access through a pointer gets a callback. A generic access always
+// does, and the runtime tells factory memory from the rest by its address; a
+// global one only when it may reach the factory, so global variables keep
+// their own accesses.
+bool isCheckedPointer(Value *Pointer) {
+  unsigned AS = Pointer->getType()->getPointerAddressSpace();
+  return addressSpaceUse(AS) == AddressSpaceUse::MayBeInput &&
+         (AS == 0 || mayBeFactoryMemory(Pointer));
+}
+
+// Whether a load or store gets a callback.
 bool isInstrumentedAccess(Instruction &I, const FunctionSet &Instrumented) {
-  return hasCallbackType(I) && getLoadStoreAddressSpace(&I) == 0 &&
+  return hasCallbackType(I) &&
+         isCheckedPointer(getLoadStorePointerOperand(&I)) &&
          Instrumented.contains(I.getFunction());
 }
 
-// Whether a pointer may point into the factory: anything but a local or a
-// global may be input.
-bool mayBeFactoryMemory(Value *Pointer) {
-  return !isa<AllocaInst, GlobalVariable>(getUnderlyingObject(Pointer));
-}
-
-// Whether a memset gets the __ig_pre_memset callback: like loads and stores,
-// only generic (AS0) memory is checked.
+// Whether a memset gets the __ig_pre_memset callback, like loads and stores.
 bool isInstrumentedMemset(Instruction &I, const FunctionSet &Instrumented) {
   auto *Memset = dyn_cast<MemSetInst>(&I);
-  return Memset && Memset->getDestAddressSpace() == 0 &&
+  return Memset && isCheckedPointer(Memset->getRawDest()) &&
          Instrumented.contains(I.getFunction());
 }
 
@@ -277,29 +336,54 @@ std::optional<SmallVector<CopyField>> describeTypedCopy(MemCpyInst &Copy) {
   return Fields;
 }
 
-// Whether a pointer may reach the factory: a generic pointer that is not a
-// local or a global. Like loads and stores, other address spaces are used
-// directly.
+// Whether a pointer may reach the factory: a generic or global pointer that
+// does not come only from locals and globals. Other address spaces are used
+// directly or rejected.
 bool mayBeInputPointer(Value *Pointer) {
-  return Pointer->getType()->getPointerAddressSpace() == 0 &&
+  return addressSpaceUse(Pointer->getType()->getPointerAddressSpace()) ==
+             AddressSpaceUse::MayBeInput &&
          mayBeFactoryMemory(Pointer);
 }
 
-// The AS0 pointer of an access no callback covers, so the pass must reject it
-// if it may reach the factory: atomicrmw and cmpxchg, which the Instrumentor
-// does not instrument, and loads and stores of other types. Null for anything
-// else.
-Value *uncoveredAccessPointer(Instruction &I) {
-  Value *Pointer = nullptr;
+// The pointer of a memory access instruction, or null.
+Value *accessPointer(Instruction &I) {
   if (auto *RMW = dyn_cast<AtomicRMWInst>(&I))
-    Pointer = RMW->getPointerOperand();
-  else if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(&I))
-    Pointer = CmpXchg->getPointerOperand();
-  else if (isa<LoadInst, StoreInst>(I) && !hasCallbackType(I))
-    Pointer = getLoadStorePointerOperand(&I);
-  if (!Pointer || Pointer->getType()->getPointerAddressSpace() != 0)
+    return RMW->getPointerOperand();
+  if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(&I))
+    return CmpXchg->getPointerOperand();
+  return getLoadStorePointerOperand(&I);
+}
+
+// Why an access the pass cannot check must reject the program: the pointer of
+// an atomicrmw or cmpxchg, which the Instrumentor does not instrument, or of a
+// load or store of another type, that may reach the factory. Null otherwise.
+Value *uncoveredAccessPointer(Instruction &I) {
+  Value *Pointer = accessPointer(I);
+  if (!Pointer || !mayBeInputPointer(Pointer))
     return nullptr;
-  return Pointer;
+  if (isa<AtomicRMWInst, AtomicCmpXchgInst>(I) || !hasCallbackType(I))
+    return Pointer;
+  return nullptr;
+}
+
+// A pointer that may reach the factory in an address space InputGen does not
+// support, or null.
+Value *unsupportedAddressSpacePointer(Value *Pointer) {
+  return Pointer &&
+                 addressSpaceUse(
+                     Pointer->getType()->getPointerAddressSpace()) ==
+                     AddressSpaceUse::Unsupported &&
+                 mayBeFactoryMemory(Pointer)
+             ? Pointer
+             : nullptr;
+}
+
+bool warnUnsupportedAddressSpace(LLVMContext &Ctx, Instruction &I,
+                                 Value *Pointer, StringRef EntryName) {
+  return warn(Ctx, Twine("InputGen GPU does not support this ") +
+                       I.getOpcodeName() + " of memory in address space " +
+                       Twine(Pointer->getType()->getPointerAddressSpace()) +
+                       " that may be input in '" + EntryName + "'");
 }
 
 // Instrument the selected function and every direct, defined callee it can
@@ -318,8 +402,10 @@ bool collectInstrumentedFunctions(Function *EntryFn,
       return warn(IIRB.Ctx, "InputGen GPU cannot instrument '" + Fn->getName() +
                                 "', reached from '" + EntryFn->getName() + "'");
     for (Instruction &I : instructions(Fn)) {
-      if (Value *Pointer = uncoveredAccessPointer(I);
-          Pointer && mayBeFactoryMemory(Pointer))
+      if (Value *Pointer = unsupportedAddressSpacePointer(accessPointer(I)))
+        return warnUnsupportedAddressSpace(IIRB.Ctx, I, Pointer,
+                                           EntryFn->getName());
+      if (uncoveredAccessPointer(I))
         return warn(IIRB.Ctx, Twine("InputGen GPU does not support this ") +
                                   I.getOpcodeName() +
                                   " of memory that may be input in '" +
@@ -330,6 +416,10 @@ bool collectInstrumentedFunctions(Function *EntryFn,
         continue;
       // A memset needs no type, only a checked range.
       if (auto *Memset = dyn_cast<MemSetInst>(Call)) {
+        if (Value *Pointer =
+                unsupportedAddressSpacePointer(Memset->getRawDest()))
+          return warnUnsupportedAddressSpace(IIRB.Ctx, I, Pointer,
+                                             EntryFn->getName());
         if (Memset->getLength()->getType()->getIntegerBitWidth() > 64)
           return warn(IIRB.Ctx, "InputGen GPU does not support a memset "
                                 "length wider than 64 bits in '" +
@@ -339,6 +429,10 @@ bool collectInstrumentedFunctions(Function *EntryFn,
       // A copy of memory that may be input is lowered to one load and store
       // per field, so it needs the type of each field.
       if (auto *Transfer = dyn_cast<MemTransferInst>(Call)) {
+        for (Value *End : {Transfer->getRawDest(), Transfer->getRawSource()})
+          if (Value *Pointer = unsupportedAddressSpacePointer(End))
+            return warnUnsupportedAddressSpace(IIRB.Ctx, I, Pointer,
+                                               EntryFn->getName());
         auto *Copy = dyn_cast<MemCpyInst>(Transfer);
         if ((!mayBeInputPointer(Transfer->getRawDest()) &&
              !mayBeInputPointer(Transfer->getRawSource())) ||
@@ -438,11 +532,11 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   uint64_t ArgumentBytes = 0;
   for (Argument &Arg : EntryFn->args()) {
     Type *Ty = Arg.getType();
-    if (Ty->isPointerTy() && Ty->getPointerAddressSpace() != 0)
-      return warn(
-          IIRB.Ctx,
-          "InputGen GPU objects require generic pointer arguments in '" +
-              EntryFunctionName + "'");
+    if (Ty->isPointerTy() && addressSpaceUse(Ty->getPointerAddressSpace()) !=
+                                 AddressSpaceUse::MayBeInput)
+      return warn(IIRB.Ctx, "InputGen GPU objects require generic or global "
+                            "pointer arguments in '" +
+                                EntryFunctionName + "'");
     if (!Ty->isPointerTy() && !isSupportedScalarType(Ty, DL))
       return warn(IIRB.Ctx,
                   "InputGen GPU objects do not support argument type in '" +
@@ -1009,8 +1103,7 @@ bool HintAnalysis::walkApproximate(LoadInst &Load, Uses &Found) {
         // the factory never checks a local, a global or another address
         // space, and K says nothing about their sizes.
         Value *Base = GEP->getPointerOperand();
-        if (Base != V && Base->getType()->getPointerAddressSpace() == 0 &&
-            mayBeFactoryMemory(Base)) {
+        if (Base != V && mayBeInputPointer(Base)) {
           Found.Index = true;
           Indices.push_back(V);
         }
@@ -1400,8 +1493,9 @@ void lowerTypedCopies(FunctionSet &Instrumented) {
   }
 }
 
-// Check the range of each memset of generic memory before it runs, with
-// __ig_pre_memset; error propagation then stops it on an error.
+// Check the range of each memset of memory that may be input before it runs,
+// with __ig_pre_memset, which takes the generic address and the real address
+// space; error propagation then stops it on an error.
 void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
   LLVMContext &Ctx = M.getContext();
   FunctionCallee PreMemset = M.getOrInsertFunction(
@@ -1412,9 +1506,12 @@ void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
       if (isInstrumentedMemset(I, Instrumented)) {
         auto &Memset = cast<MemSetInst>(I);
         IRBuilder<> Builder(&Memset);
+        Value *Dest = Memset.getRawDest();
         Builder.CreateCall(
             PreMemset,
-            {Memset.getRawDest(), Builder.getInt32(0),
+            {Builder.CreatePointerBitCastOrAddrSpaceCast(
+                 Dest, PointerType::get(Ctx, 0)),
+             Builder.getInt32(Dest->getType()->getPointerAddressSpace()),
              Builder.CreateZExt(Memset.getLength(), Builder.getInt64Ty())});
       }
 }
@@ -1481,6 +1578,13 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   for (Function *Fn : Instrumented)
     dropInvalidatedAttributes(*Fn);
   lowerTypedCopies(Instrumented);
+  // A checked load reads bytes the callback may write just before, during the
+  // launch, so they are not invariant. Kept, the metadata would let the backend
+  // read them through a cache that does not see that write.
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn))
+      if (isa<LoadInst>(I) && isInstrumentedAccess(I, Instrumented))
+        I.setMetadata(LLVMContext::MD_invariant_load, nullptr);
 
   HintMap Hints = computeHints(M, MAM, Instrumented);
   InputGenGPUConfig IConf(Instrumented, Hints);

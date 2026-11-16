@@ -203,6 +203,10 @@ enum {
   INPUTGEN_GPU_VALUE_FLOAT = 2,
   INPUTGEN_GPU_VALUE_DOUBLE = 3,
   INPUTGEN_GPU_VALUE_POINTER = 4,
+  // A pointer of the global address space (AS1). On a field's first touch the
+  // runtime writes such a pointer in the global form, which only NVPTX
+  // distinguishes from the generic one.
+  INPUTGEN_GPU_VALUE_GLOBAL_POINTER = 5,
   // Added to INPUTGEN_GPU_VALUE_INTEGER on a load the pass found reading one
   // of two consecutive elements bounding a loop, such as CSR row offsets
   // A[i] and A[i + 1]: generation makes such an array ascending. Only for

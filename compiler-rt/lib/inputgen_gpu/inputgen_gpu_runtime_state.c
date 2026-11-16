@@ -131,14 +131,25 @@ int32_t __ig_error_pending(void) {
          INPUTGEN_GPU_FACTORY_ERROR_NONE;
 }
 
-// Only generic addresses in the factory are checked, from its header to the end
-// of its last slice. Any other access is left alone.
-static int inFactory(const InputGenGPUFactoryHeader *Factory, void *Pointer,
-                     int32_t PointerAS) {
-  return PointerAS == 0 && (uintptr_t)Pointer - (uintptr_t)Factory <
-                               inputgenGPUSliceOffset(Factory->ObjectsPerThread,
-                                                      Factory->ObjectBytes,
-                                                      Factory->NumGPUThreads);
+// Only addresses in the factory are checked, from its header to the end of its
+// last slice. Any other access is left alone. The pass gives callbacks the
+// generic address of a generic or global access, and calls them for no other
+// address space, so the address alone decides.
+static int inFactory(const InputGenGPUFactoryHeader *Factory, void *Pointer) {
+  return (uintptr_t)Pointer - (uintptr_t)Factory <
+         inputgenGPUSliceOffset(Factory->ObjectsPerThread, Factory->ObjectBytes,
+                                Factory->NumGPUThreads);
+}
+
+// A target's address as a pointer of the given value kind holds it: a global
+// pointer holds the global form, which only NVPTX distinguishes.
+static void *pointerValue(void *Target, int32_t ValueKind) {
+#if defined(__NVPTX__)
+  if (ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER)
+    return (void *)(uintptr_t)(__attribute__((address_space(1))) char *)Target;
+#endif
+  (void)ValueKind;
+  return Target;
 }
 
 // A checked access to a live object's data: the object and offset, and where
@@ -335,13 +346,15 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t HintMax) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
-  if (!inFactory(Factory, Pointer, PointerAS))
+  (void)PointerAS;
+  if (!inFactory(Factory, Pointer))
     return Pointer;
   ObjectAccess Access;
   if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, Pointer);
 
-  if (ValueKind == INPUTGEN_GPU_VALUE_POINTER) {
+  if (ValueKind == INPUTGEN_GPU_VALUE_POINTER ||
+      ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER) {
     // Pointer fields record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
@@ -362,8 +375,10 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
         relationFor(Factory, Slice, &Access);
     if (!Relation)
       return Pointer;
-    *(void **)Pointer = getObject(Factory, Slice, Relation->TargetObject) +
-                        Relation->TargetOffset;
+    *(void **)Pointer =
+        pointerValue(getObject(Factory, Slice, Relation->TargetObject) +
+                         Relation->TargetOffset,
+                     ValueKind);
     markNotInput(&Access, ValueSize);
     return Pointer;
   }
@@ -402,7 +417,9 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
-  if (!inFactory(Factory, Pointer, PointerAS))
+  (void)PointerAS;
+  (void)ValueKind;
+  if (!inFactory(Factory, Pointer))
     return Pointer;
   ObjectAccess Access;
   if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
@@ -414,12 +431,13 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
-  if (Size == 0 || PointerAS != 0)
+  (void)PointerAS;
+  if (Size == 0)
     return;
   // A range starting outside the factory is left alone unless it wraps around
   // the address space or reaches the factory: its distance to the factory is
   // the most it may write.
-  if (!inFactory(Factory, Pointer, PointerAS)) {
+  if (!inFactory(Factory, Pointer)) {
     if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
         Size > (uintptr_t)Factory - (uintptr_t)Pointer)
       fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
