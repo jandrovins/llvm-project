@@ -767,25 +767,38 @@ bool collectInstrumentedFunctions(Function *EntryFn,
 // runtime calls touching memory no argument reaches, and it writes through
 // pointers it only read. An optimizer believing them, on the function or on a
 // call to it, could delete the accesses being observed.
-void dropInvalidatedAttributes(Function &Fn) {
-  AttributeMask InvalidatedPointerAttrs;
+AttributeMask invalidatedPointerAttrs() {
+  AttributeMask Mask;
   for (Attribute::AttrKind Kind :
        {Attribute::ReadOnly, Attribute::WriteOnly, Attribute::ReadNone,
         Attribute::NoAlias, Attribute::Captures})
-    InvalidatedPointerAttrs.addAttribute(Kind);
-  auto DropFrom = [&](auto &FunctionOrCall) {
-    FunctionOrCall.removeFnAttr(Attribute::Memory);
-    FunctionOrCall.removeFnAttr(Attribute::NoSync);
-    for (Argument &Arg : Fn.args())
-      if (Arg.getType()->isPointerTy())
-        FunctionOrCall.removeParamAttrs(Arg.getArgNo(),
-                                        InvalidatedPointerAttrs);
-  };
-  DropFrom(Fn);
+    Mask.addAttribute(Kind);
+  return Mask;
+}
+
+// What instrumentation invalidates on a function or a call of one: its memory
+// effects, nosync, and what its pointer parameters promise.
+template <typename FunctionOrCall>
+void dropInvalidated(FunctionOrCall &Target, FunctionType *Ty) {
+  Target.removeFnAttr(Attribute::Memory);
+  Target.removeFnAttr(Attribute::NoSync);
+  for (auto [ArgNo, ParamTy] : enumerate(Ty->params()))
+    if (ParamTy->isPointerTy())
+      Target.removeParamAttrs(ArgNo, invalidatedPointerAttrs());
+}
+
+void dropInvalidatedAttributes(Function &Fn) {
+  dropInvalidated(Fn, Fn.getFunctionType());
   for (User *U : Fn.users())
     if (auto *Call = dyn_cast<CallBase>(U);
         Call && Call->getCalledFunction() == &Fn)
-      DropFrom(*Call);
+      dropInvalidated(*Call, Call->getFunctionType());
+  // An indirect call may reach instrumented functions too
+  // (collectInstrumentedFunctions), so it promises no more than they do.
+  for (Instruction &I : instructions(Fn))
+    if (auto *Call = dyn_cast<CallBase>(&I);
+        Call && !Call->getCalledFunction() && !Call->isInlineAsm())
+      dropInvalidated(*Call, Call->getFunctionType());
 
   // AMDGPUAttributor believes an existing "amdgpu-no-*" attribute instead of
   // re-deriving it, but the runtime reads hardware IDs to locate this thread's

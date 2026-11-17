@@ -3,7 +3,10 @@
 ; transitively: their accesses get callbacks, and an error they raise stops the
 ; caller right after the indirect call. A declaration in the table stays as it
 ; is. Under lli, a failing access in a table target stops the entry before its
-; next call, and a successful one does not.
+; next call, and a successful one does not, also when the instrumented module
+; is optimized afterwards: an indirect call that may run instrumented code loses
+; the memory effects and nosync its call site promised, so the optimizer keeps
+; it.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/program.ll 2>&1 | FileCheck %s --implicit-check-not=warning:
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/instrumented.bc
@@ -11,6 +14,8 @@
 ; RUN: llvm-link %t/functions.bc %t/harness.ll -o %t/linked.bc
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu --data-layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128" %t/linked.bc -o %t/host.bc
 ; RUN: %lli %t/host.bc
+; RUN: opt -passes='default<O2>' %t/host.bc -o %t/host.o2.bc
+; RUN: %lli %t/host.o2.bc
 ; REQUIRES: native, target-x86_64, system-linux, object-emission
 
 ; CHECK-LABEL: define internal i32 @helper(
@@ -23,12 +28,15 @@
 ; CHECK-LABEL: define i32 @entry(
 ; CHECK: %v = call i32 %fn(i32 %i)
 ; CHECK-NEXT: call i32 @__ig_error_pending()
+; CHECK: call void %touch()
+; CHECK-NEXT: call i32 @__ig_error_pending()
 ; CHECK: call void @observe()
 
 ;--- program.ll
 target triple = "nvptx64-nvidia-cuda"
 @cell = global i32 5, align 4
-@table = internal constant [3 x ptr] [ptr @first, ptr @second, ptr @observe]
+@table = internal addrspace(1) constant [4 x ptr] [ptr @first, ptr @second, ptr @observe, ptr @quiet]
+@touches = internal addrspace(1) constant [2 x ptr] [ptr @peek, ptr @peek.other]
 
 declare void @observe()
 define internal i32 @helper(i32 %i) {
@@ -39,14 +47,35 @@ define internal i32 @first(i32 %i) {
   %v = call i32 @helper(i32 %i)
   ret i32 %v
 }
+; Reads nothing, so in entry only %touch can fail after it.
+define internal i32 @quiet(i32 %i) {
+  ret i32 5
+}
 define internal i32 @second(i32 %i) {
   %v = load i32, ptr @cell, align 4
   ret i32 %v
 }
+; It only reads, which its call site says, so after instrumentation it may
+; fail; nothing uses its result.
+; Two of them, so that the call stays indirect.
+define internal void @peek() {
+  %v = load volatile i32, ptr @cell, align 4
+  ret void
+}
+define internal void @peek.other() {
+  %v = load volatile i32, ptr @cell, align 4
+  ret void
+}
 define i32 @entry(i32 %i) {
-  %slot = getelementptr [3 x ptr], ptr @table, i32 0, i32 %i
-  %fn = load ptr, ptr %slot
-  %v = call i32 %fn(i32 %i)
+  ; Global (AS1) tables, whose loads get no callback, so only the targets'
+  ; accesses can fail.
+  %slot = getelementptr [4 x ptr], ptr addrspace(1) @table, i32 0, i32 %i
+  %fn = load ptr, ptr addrspace(1) %slot
+  %v = call i32 %fn(i32 %i) nounwind
+  %which = and i32 %i, 1
+  %touch.slot = getelementptr [2 x ptr], ptr addrspace(1) @touches, i32 0, i32 %which
+  %touch = load ptr, ptr addrspace(1) %touch.slot
+  call void %touch() nounwind willreturn memory(read)
   call void @observe()
   ret i32 %v
 }
@@ -100,9 +129,13 @@ define i32 @main() {
   %b = call i1 @check(i32 0, i1 false)
   %c = call i1 @check(i32 1, i1 true)
   %d = call i1 @check(i32 1, i1 false)
+  %e = call i1 @check(i32 3, i1 true)
+  %f = call i1 @check(i32 3, i1 false)
   %ab = and i1 %a, %b
   %cd = and i1 %c, %d
-  %ok = and i1 %ab, %cd
+  %ef = and i1 %e, %f
+  %abcd = and i1 %ab, %cd
+  %ok = and i1 %abcd, %ef
   %bad = xor i1 %ok, true
   %status = zext i1 %bad to i32
   ret i32 %status
