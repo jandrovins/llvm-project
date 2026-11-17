@@ -53,7 +53,8 @@ static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
   put(B, ObjectCount, 4);
   put(B, 0, 4);  // Result kind.
   put(B, 16, 8); // Argument bytes.
-  put(B, 0, 8);  // Result bits.
+  put(B, 0, 8);  // Result bits, low word.
+  put(B, 0, 8);  // Result bits, high word.
 }
 
 // One team of two threads, 64-byte objects, three slots, 16 argument bytes.
@@ -62,7 +63,7 @@ static Bytes expectedRecord() {
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
   // Version, teams in X, Y and Z, threads in X, Y and Z, slots.
-  for (uint32_t V : {13, 1, 1, 1, 2, 1, 1, 3})
+  for (uint32_t V : {14, 1, 1, 1, 2, 1, 1, 3})
     put(B, V, 4);
   put(B, 5, 8);                  // Seed.
   put(B, uint64_t(-3), 8);       // IntMin.
@@ -75,6 +76,9 @@ static Bytes expectedRecord() {
   putSliceHeader(B, 2);
   for (uint32_t V : {0, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0})
     put(B, V, 4);
+  // Object storage starts 16-byte aligned: 40 header and 48 relation bytes,
+  // then 8 bytes of zero padding.
+  B += Bytes(8, '\0');
   // Object 0: the pointer field at 0 is excluded, and 8..14 is input.
   // Seed 5 and integers -3 to 20 give thread 0 the values 0 and 14 here, 13 at
   // object 1's offset 0, and 4.875 at its offset 16.
@@ -86,7 +90,7 @@ static Bytes expectedRecord() {
   putObject(B, {}); // Never allocated.
   // Thread 1: one object, so no relations, and one input byte.
   putSliceHeader(B, 1);
-  B += Bytes(48, '\0');
+  B += Bytes(48 + 8, '\0');
   putObject(B, {{0, Bytes("\x2a", 1)}});
   putObject(B, {});
   putObject(B, {});
@@ -109,21 +113,23 @@ enum : size_t {
   ResultKindAt = Slice0At + 12,
   ArgumentBytesAt = Slice0At + 16,
   ResultBitsAt = Slice0At + 24,
-  OwnerAt = Slice0At + 32,
+  ResultHighAt = Slice0At + 32,
+  OwnerAt = Slice0At + 40,
   FieldAt = OwnerAt + 4,
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
   KindAt = OwnerAt + 16,
   ReservedAt = OwnerAt + 20,
   Relation1At = OwnerAt + 24,
-  Object0At = OwnerAt + 2 * 24,
+  PaddingAt = OwnerAt + 2 * 24,
+  Object0At = PaddingAt + 8,
   Object0MaskAt = Object0At + ObjectSize,
   Object0InputAt = Object0At + 2 * ObjectSize,
   Object1At = Object0At + 3 * ObjectSize,
   Object2At = Object0At + 2 * 3 * ObjectSize,
   Slice1At = Object0At + 3 * 3 * ObjectSize,
   Thread1ObjectCountAt = Slice1At + 8,
-  RecordSize = Slice1At + 80 + 3 * 3 * ObjectSize,
+  RecordSize = Slice1At + 96 + 3 * 3 * ObjectSize,
 };
 
 static std::string Path;
@@ -308,10 +314,49 @@ static void checkReplayMismatches() {
 
   // The result kind is in memory user code shares, so an unknown one is an
   // invalid slice.
-  __ig_store_result(9, INPUTGEN_GPU_VALUE_POINTER);
-  Results = inspectThreadResults(F);
-  assert(!Results && Results.error().message() ==
-                         "device GPU thread 0 has an invalid factory slice");
+  // So is a result that is not in its kind's canonical form: a pointer kind,
+  // an unknown kind, an integer whose high word is not its sign, a
+  // floating-point value with bits above its width, and void with bits.
+  const struct {
+    uint64_t Low, High;
+    uint32_t Kind;
+  } NotCanonical[] = {
+      {9, 0, INPUTGEN_GPU_VALUE_POINTER},
+      {9, 0, INPUTGEN_GPU_VALUE_GLOBAL_POINTER},
+      {9, 0, 8},
+      {9, 0, 0x100},
+      {9, 1, INPUTGEN_GPU_VALUE_INTEGER},
+      {9, UINT64_MAX, INPUTGEN_GPU_VALUE_INTEGER},
+      {UINT64_MAX, 0, INPUTGEN_GPU_VALUE_INTEGER},
+      {1, 1, INPUTGEN_GPU_VALUE_FLOAT},
+      {uint64_t(1) << 32, 0, INPUTGEN_GPU_VALUE_FLOAT},
+      {1, 1, INPUTGEN_GPU_VALUE_DOUBLE},
+      {1, 0, 0},
+      {0, 1, 0},
+  };
+  for (const auto &Bad : NotCanonical) {
+    __ig_store_result(Bad.Low, Bad.High, Bad.Kind);
+    Results = inspectThreadResults(F);
+    assert(!Results && Results.error().message() ==
+                           "device GPU thread 0 has an invalid factory slice");
+  }
+  // The canonical forms are accepted, with both words given back.
+  const struct {
+    uint64_t Low, High;
+    uint32_t Kind;
+  } Canonical[] = {
+      {9, 0, INPUTGEN_GPU_VALUE_INTEGER},
+      {uint64_t(-9), UINT64_MAX, INPUTGEN_GPU_VALUE_INTEGER},
+      {0xffffffff, 0, INPUTGEN_GPU_VALUE_FLOAT},
+      {UINT64_MAX, 0, INPUTGEN_GPU_VALUE_DOUBLE},
+  };
+  for (const auto &Good : Canonical) {
+    __ig_store_result(Good.Low, Good.High, Good.Kind);
+    Results = inspectThreadResults(F);
+    assert(Results && uint32_t(Results.value()[0].Kind) == Good.Kind &&
+           Results.value()[0].ResultBits[0] == Good.Low &&
+           Results.value()[0].ResultBits[1] == Good.High);
+  }
 }
 
 // A byte's first read decides that it is input, whatever happens to it later.
@@ -383,6 +428,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 10), Invalid);
   rejects(with32(Good, VersionAt, 11), Invalid);
   rejects(with32(Good, VersionAt, 12), Invalid);
+  rejects(with32(Good, VersionAt, 13), Invalid);
   // An integer range whose minimum is above its maximum.
   rejects(with64(Good, IntMinAt, 21), Invalid);
   rejects(with64(Good, IntMaxAt, -4), Invalid);
@@ -401,6 +447,8 @@ static void checkMalformed(const Bytes &Good) {
       with32(with32(Good, NumTeamsAt + 8, 0x10000), NumThreadsAt + 4, 0x10000),
       Invalid);
   rejects(with32(Good, ObjectBytesAt, 7), Invalid);
+  // Object sizes are multiples of 16, so 24 is not one.
+  rejects(with32(Good, ObjectBytesAt, 24), Invalid);
   rejects(with32(Good, ArgumentBytesAt, 72), Invalid);
 
   // Object and relation counts.
@@ -415,6 +463,11 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, Slice1At + 4, 2), Invalid);
   rejects(with32(Good, ResultKindAt, 1), Invalid);
   rejects(with32(Good, ResultBitsAt, 7), Invalid);
+  rejects(with32(Good, ResultHighAt, 7), Invalid);
+  rejects(with32(Good, ResultHighAt + 4, 1), Invalid);
+  // The padding before object storage is zero.
+  rejects(with32(Good, PaddingAt, 1), Invalid);
+  rejects(with32(Good, PaddingAt + 4, 1), Invalid);
 
   // Masks: a state records never hold, an unknown one, and input past object 0's
   // arguments.
@@ -517,14 +570,14 @@ static void checkNativeRecords(const Bytes &Good) {
 }
 
 // Both pointer kinds are recorded, for an odd and an even number of relations:
-// every object stays 8-byte aligned, and the record's size is the layout's.
+// every object stays 16-byte aligned, and the record's size is the layout's.
 static void checkPointerKinds() {
   for (uint32_t Slots : {3, 4}) {
-    auto G = createGenerationFactory({1, 1, 8, Slots});
+    auto G = createGenerationFactory({1, 1, 16, Slots});
     assert(G);
     Factory F = std::move(G).value();
     char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-    assert((A - reinterpret_cast<char *>(F.data())) % 8 == 0);
+    assert((A - reinterpret_cast<char *>(F.data())) % 16 == 0);
     auto Load = [](void *P, int Kind) {
       return *static_cast<char **>(
           __ig_pre_load(P, 0, 8, 8, Kind, INT64_MIN, INT64_MAX));
@@ -533,11 +586,14 @@ static void checkPointerKinds() {
     char *Second = Load(First, INPUTGEN_GPU_VALUE_POINTER);
     // A later load of another kind reads the field and changes no relation.
     assert(Load(A, INPUTGEN_GPU_VALUE_POINTER) == First);
-    assert(First == A + 3 * 8 && Second == A + 6 * 8 && !__ig_error_pending());
+    assert(First == A + 3 * 16 && Second == A + 6 * 16 && !__ig_error_pending());
     std::string Name = Path + ".kinds";
     assert(!writeGenerationRecord(Name, F));
     Bytes Record = readFile(Name);
-    assert(Record.size() == 88 + 32 + 24 * (Slots - 1) + 3 * 8 * Slots);
+    // The record header, then the slice header (40 bytes) and its relations,
+    // padded to 16, then the objects.
+    assert(Record.size() ==
+           88 + ((40 + 24 * (Slots - 1) + 15) & ~15u) + 3 * 16 * Slots);
     uint32_t Kinds[2];
     std::memcpy(&Kinds[0], &Record[KindAt], 4);
     std::memcpy(&Kinds[1], &Record[Relation1At + 16], 4);

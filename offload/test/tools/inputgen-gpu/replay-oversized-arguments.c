@@ -10,8 +10,8 @@
 // RUN: %not %inputgen-gpu replay %t.larger.replay --inputgen-data %t.fits 2>&1 | FileCheck --check-prefix=FITS %s
 // RUN: %not %inputgen-gpu replay-checked %t.larger.generate --inputgen-data %t.fits 2>&1 | FileCheck --check-prefix=FITS %s
 //
-// Larger arguments that do not fit.
-// RUN: %inputgen-gpu generate --seed=0 %t.recorded.generate --inputgen-data %t.small --object-bytes=8 | FileCheck --check-prefix=GENERATE %s
+// Larger arguments that do not fit: 24 bytes in 16-byte objects.
+// RUN: %inputgen-gpu generate --seed=0 %t.recorded.generate --inputgen-data %t.small --object-bytes=16 | FileCheck --check-prefix=GENERATE %s
 // RUN: %not %inputgen-gpu replay %t.larger.replay --inputgen-data %t.small 2>&1 | FileCheck --check-prefix=FITS %s
 // RUN: %not %inputgen-gpu replay-checked %t.larger.generate --inputgen-data %t.small 2>&1 | FileCheck --check-prefix=FITS %s
 //
@@ -22,4 +22,4 @@
 
 int recorded(int *P) { return *P; }
 
-long larger(long A, long B) { return A + B; }
+long larger(long A, long B, long C) { return A + B + C; }

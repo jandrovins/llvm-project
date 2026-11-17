@@ -43,11 +43,11 @@ uint32_t numGPUThreads(const FactoryConfig &Config) {
 }
 
 // Geometry comes from the command line and from records. Object data must be a
-// nonzero multiple of eight so the regions of an object slot stay aligned, and
-// must fit the 32-bit offsets used by the relation table.
+// nonzero multiple of 16 so the regions of an object slot stay 16-byte
+// aligned, and must fit the 32-bit offsets used by the relation table.
 bool isValidGeometry(const FactoryConfig &Config) {
   if (!numGPUThreads(Config) || !Config.ObjectBytes ||
-      Config.ObjectBytes > UINT32_MAX || (Config.ObjectBytes & 7) ||
+      Config.ObjectBytes > UINT32_MAX || (Config.ObjectBytes & 15) ||
       !Config.ObjectsPerThread)
     return false;
   uint64_t Storage =
@@ -56,7 +56,8 @@ bool isValidGeometry(const FactoryConfig &Config) {
       (UINT64_MAX - Storage) / (3 * Config.ObjectBytes))
     return false;
   return numGPUThreads(Config) <=
-         (UINT64_MAX - sizeof(InputGenGPUFactoryHeader)) /
+         (UINT64_MAX - inputgenGPUSliceOffset(Config.ObjectsPerThread,
+                                              Config.ObjectBytes, 0)) /
              inputgenGPUSliceBytes(Config.ObjectsPerThread, Config.ObjectBytes);
 }
 
@@ -80,8 +81,7 @@ uint64_t objectOffset(const FactoryConfig &Config, uint32_t ObjectIndex) {
 
 // Bytes of all the slices, which is what follows the header in a record.
 uint64_t allSlicesBytes(const FactoryConfig &Config) {
-  return sliceOffset(Config, numGPUThreads(Config)) -
-         sizeof(InputGenGPUFactoryHeader);
+  return sliceOffset(Config, numGPUThreads(Config)) - sliceOffset(Config, 0);
 }
 
 Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
@@ -176,7 +176,8 @@ bool isZero(const uint8_t *Begin, const uint8_t *End) {
 // not read is zero whoever wrote the record.
 bool isValidRecordedSlice(const FactoryConfig &Config,
                           const InputGenGPUFactorySliceHeader &Slice) {
-  if (Slice.Prepared || Slice.Error || Slice.ResultKind || Slice.ResultBits ||
+  if (Slice.Prepared || Slice.Error || Slice.ResultKind ||
+      Slice.ResultBits[0] || Slice.ResultBits[1] ||
       !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
     return false;
   const uint8_t *Start = reinterpret_cast<const uint8_t *>(&Slice);
@@ -204,6 +205,24 @@ bool isValidRecordedSlice(const FactoryConfig &Config,
       return false;
   }
   return true;
+}
+
+// Whether a device result is in the slice header's canonical form for its
+// kind. User code shares this memory, so the kind may be anything.
+bool isCanonicalResult(uint32_t Kind, const uint64_t Bits[2]) {
+  uint64_t Low = Bits[0], High = Bits[1];
+  switch (Kind) {
+  case 0:
+    return !Low && !High;
+  case INPUTGEN_GPU_VALUE_INTEGER:
+    return High == (int64_t(Low) < 0 ? UINT64_MAX : 0);
+  case INPUTGEN_GPU_VALUE_FLOAT:
+    return !High && Low <= UINT32_MAX;
+  case INPUTGEN_GPU_VALUE_DOUBLE:
+    return !High;
+  default:
+    return false;
+  }
 }
 
 Error invalidSlice(uint32_t ThreadIndex) {
@@ -255,7 +274,7 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   if (Buffer.size() - sizeof(Header) != allSlicesBytes(Config))
     return Invalid;
   Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY);
-  std::memcpy(Value.data() + sizeof(InputGenGPUFactoryHeader),
+  std::memcpy(Value.data() + sliceOffset(Config, 0),
               Buffer.data() + sizeof(Header), allSlicesBytes(Config));
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex)
@@ -322,7 +341,7 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
       return Error("generated an invalid InputGen record");
 
     uint8_t *RecordedStart = Body.data() + sliceOffset(Config, ThreadIndex) -
-                             sizeof(InputGenGPUFactoryHeader);
+                             sliceOffset(Config, 0);
     auto *Recorded =
         reinterpret_cast<InputGenGPUFactorySliceHeader *>(RecordedStart);
     Recorded->ObjectCount = Slice.ObjectCount;
@@ -381,11 +400,11 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
     auto &Slice = sliceAt(Value, ThreadIndex);
-    // User code shares this memory, so the kind may be anything.
-    if (!Slice.Prepared || Slice.ResultKind > INPUTGEN_GPU_VALUE_DOUBLE)
+    if (!Slice.Prepared || !isCanonicalResult(Slice.ResultKind, Slice.ResultBits))
       return invalidSlice(ThreadIndex);
-    Results.push_back(
-        {Slice.Error, ResultKind(Slice.ResultKind), Slice.ResultBits});
+    Results.push_back({Slice.Error,
+                       ResultKind(Slice.ResultKind),
+                       {Slice.ResultBits[0], Slice.ResultBits[1]}});
   }
   return Results;
 }

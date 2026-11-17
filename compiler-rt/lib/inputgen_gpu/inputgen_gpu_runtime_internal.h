@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 13u
+#define INPUTGEN_GPU_FACTORY_VERSION 14u
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -93,11 +93,15 @@ typedef struct InputGenGPUFactorySliceHeader {
   uint32_t Error;
   // Includes object zero. Each later object has one relation.
   uint32_t ObjectCount;
-  // The return value's INPUTGEN_GPU_VALUE_* kind, or 0 for void. Integers are
-  // already extended to 64 bits, so the kind is all a reader needs.
+  // The return value's INPUTGEN_GPU_VALUE_* kind, or 0 for void.
   uint32_t ResultKind;
   uint64_t ArgumentBytes;
-  uint64_t ResultBits;
+  // The return value's 128 bits, low word first, in one canonical form per
+  // kind: void has both words zero; an integer of up to 64 bits is extended
+  // to 64 bits and its high word is the sign of the low word; a float, double
+  // or half has its bits in the low word and nothing else; a 128-bit integer
+  // fills both. A record holds zero here.
+  uint64_t ResultBits[2];
 } InputGenGPUFactorySliceHeader;
 
 // The single definition of the factory's byte layout.  A factory is its header,
@@ -108,16 +112,21 @@ typedef struct InputGenGPUFactorySliceHeader {
 // and each object slot is three equal-sized regions: data | mask | input, where
 // input holds the value each input byte had when it was first read.  So the
 // mask of the data byte at P is at P + ObjectBytes, and its input at P + 2 *
-// ObjectBytes.  The headers contain a uint64_t and ObjectBytes is a multiple of
-// eight, so every region is 8-byte aligned.  The layout depends only on
-// ObjectsPerThread and ObjectBytes, which the host validates before using
-// these.
+// ObjectBytes.  Slices and object storage start at multiples of 16 bytes from
+// the factory, zero-padded, and ObjectBytes is a multiple of 16, so every
+// region is 16-byte aligned, as a 128-bit access needs.  The layout depends
+// only on ObjectsPerThread and ObjectBytes, which the host validates before
+// using these.
+static inline uint64_t inputgenGPUAlign16(uint64_t Bytes) {
+  return (Bytes + 15) & ~(uint64_t)15;
+}
+
 static inline uint64_t inputgenGPUObjectOffset(uint32_t ObjectsPerThread,
                                                uint64_t ObjectBytes,
                                                uint32_t ObjectIndex) {
-  return sizeof(InputGenGPUFactorySliceHeader) +
-         (uint64_t)(ObjectsPerThread - 1) *
-             sizeof(InputGenGPUFactoryPointerRelation) +
+  return inputgenGPUAlign16(sizeof(InputGenGPUFactorySliceHeader) +
+                            (uint64_t)(ObjectsPerThread - 1) *
+                                sizeof(InputGenGPUFactoryPointerRelation)) +
          (uint64_t)ObjectIndex * 3 * ObjectBytes;
 }
 
@@ -128,10 +137,12 @@ static inline uint64_t inputgenGPUSliceBytes(uint32_t ObjectsPerThread,
                                  ObjectsPerThread);
 }
 
+// Slice ThreadIndex's offset in the factory. Slice 0 starts right after the
+// factory header, padded; a record holds the slices from there.
 static inline uint64_t inputgenGPUSliceOffset(uint32_t ObjectsPerThread,
                                               uint64_t ObjectBytes,
                                               uint32_t ThreadIndex) {
-  return sizeof(InputGenGPUFactoryHeader) +
+  return inputgenGPUAlign16(sizeof(InputGenGPUFactoryHeader)) +
          (uint64_t)ThreadIndex *
              inputgenGPUSliceBytes(ObjectsPerThread, ObjectBytes);
 }
@@ -228,8 +239,9 @@ extern "C" {
 // Initializes or validates this GPU thread's slice and returns object zero.
 void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes);
 // Records one non-void user-function result, of kind INPUTGEN_GPU_VALUE_*, in
-// the current slice header.
-void __ig_store_result(uint64_t Bits, uint32_t Kind);
+// the current slice header, as its low and high words in the slice header's
+// canonical form.
+void __ig_store_result(uint64_t Low, uint64_t High, uint32_t Kind);
 // Reports whether the current GPU thread has recorded a callback error.
 int32_t __ig_error_pending(void);
 // The replay image's kernels call the next three and no other function.
@@ -242,7 +254,8 @@ void __ig_write_pointer_fields(void *Context);
 // *Slice, or returns null.
 void *__ig_prepare_replay(void *Context, uint64_t ArgumentBytes, void **Slice);
 // Stores the program's result in the slice __ig_prepare_replay gave.
-void __ig_store_replay_result(void *Slice, uint64_t Bits, uint32_t Kind);
+void __ig_store_replay_result(void *Slice, uint64_t Low, uint64_t High,
+                              uint32_t Kind);
 // The memory callbacks take the generic address of the access and, as
 // PointerAS, the address space the program accessed it through. The pass calls
 // them only for generic and global memory, so the address alone decides what is

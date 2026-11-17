@@ -88,13 +88,15 @@ Result<Factory> createReplayFactory(const std::string &Filename);
 Error checkNativeReplay(const Factory &Value);
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
 
-// What a thread's ResultBits hold. An integer is already extended to 64 bits.
+// What a thread's ResultBits hold, low word first. An integer of up to 64 bits
+// is extended to 64 bits in the low word, and the high word is its sign; a
+// floating-point value has its bits in the low word.
 enum class ResultKind : uint32_t { None, Integer, Float, Double };
 
 struct ThreadResult {
   uint32_t ErrorCode = 0;
   ResultKind Kind = ResultKind::None;
-  uint64_t ResultBits = 0;
+  uint64_t ResultBits[2] = {0, 0};
 };
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value);

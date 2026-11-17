@@ -60,7 +60,7 @@ static void launch(Factory &F, const std::vector<unsigned> &Unprepared,
       assert(F.Bytes == Before);
     } else {
       assert(__ig_prepare_thread(F.data(), 8));
-      __ig_store_result(100 + I, INPUTGEN_GPU_VALUE_INTEGER);
+      __ig_store_result(100 + I, 0, INPUTGEN_GPU_VALUE_INTEGER);
       assert(!__ig_error_pending());
     }
   }
@@ -133,5 +133,5 @@ int main(int, char **Argv) {
   auto Results = inspectThreadResults(Replay);
   assert(Results && Results.value().size() == Total);
   for (unsigned I = 0; I < Total; ++I)
-    assert(Results.value()[I].ResultBits == 100 + I);
+    assert(Results.value()[I].ResultBits[0] == 100 + I);
 }

@@ -41,7 +41,7 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.many.generate --objects-per-thread=5 --inputgen-data=%t.many.record | FileCheck %s --check-prefix=FOUR
 // RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.far.generate --inputgen-data=%t.no-far 2>&1 | FileCheck %s --check-prefix=BOUNDS
 // RUN: not test -e %t.no-far
-// RUN: %inputgen-gpu generate --seed=0 %t.far.generate --object-bytes=1032 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
+// RUN: %inputgen-gpu generate --seed=0 %t.far.generate --object-bytes=1040 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
 // With seed 0: fits() reads 0 + 15 + 0, too_many() 12 + 15 + 0 + 7, and

@@ -64,7 +64,7 @@ cl::opt<std::string>
     NumThreadsOpt("num-threads",
                   cl::desc("Threads per team when generating, as X[,Y[,Z]]"));
 cl::opt<uint64_t> ObjectBytesOpt("object-bytes",
-                                 cl::desc("Capacity of each object"),
+                                 cl::desc("Capacity of each object, a multiple of 16"),
                                  cl::init(1024));
 cl::opt<uint32_t> ObjectsPerThreadOpt(
     "objects-per-thread",
@@ -297,11 +297,11 @@ int runInputGenGPU() {
            << "] = ";
     // Each floating-point format is the shortest that reads back exactly.
     if (Result.Kind == inputgen_gpu::ResultKind::Float)
-      outs() << format("%.9g", bit_cast<float>(uint32_t(Result.ResultBits)));
+      outs() << format("%.9g", bit_cast<float>(uint32_t(Result.ResultBits[0])));
     else if (Result.Kind == inputgen_gpu::ResultKind::Double)
-      outs() << format("%.17g", bit_cast<double>(Result.ResultBits));
+      outs() << format("%.17g", bit_cast<double>(Result.ResultBits[0]));
     else
-      outs() << int64_t(Result.ResultBits);
+      outs() << int64_t(Result.ResultBits[0]);
     outs() << "\n";
   }
   return 0;

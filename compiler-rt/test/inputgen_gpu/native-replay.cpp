@@ -29,10 +29,11 @@ extern "C" unsigned inputgen_test_thread() { return Thread; }
 
 // One team of two threads, seven 64-byte objects each.
 static constexpr uint64_t ObjectBytes = 64, Slots = 7, Threads = 2;
-static constexpr uint64_t HeaderBytes = 88, SliceHeaderBytes = 32,
+// The factory header (88 bytes) and object storage are padded to 16 bytes.
+static constexpr uint64_t HeaderBytes = 96, SliceHeaderBytes = 40,
                           RelationBytes = 24;
 static constexpr uint64_t ObjectsAt =
-    SliceHeaderBytes + RelationBytes * (Slots - 1);
+    (SliceHeaderBytes + RelationBytes * (Slots - 1) + 15) & ~uint64_t(15);
 static constexpr uint64_t SliceBytes = ObjectsAt + 3 * ObjectBytes * Slots;
 
 static uint64_t objectAt(unsigned ThreadIndex, unsigned Object) {
@@ -175,6 +176,7 @@ int main(int, char **Argv) {
   std::memset(Device, 0xff, HeaderBytes);
   for (Thread = 0; Thread < Threads; ++Thread)
     __ig_store_replay_result(Slices[Thread], uint64_t(Results[Thread]),
+                             Results[Thread] < 0 ? UINT64_MAX : 0,
                              INPUTGEN_GPU_VALUE_INTEGER);
   std::memcpy(Replay.data(), Device, Replay.size());
   auto Inspected = inspectThreadResults(Replay);
@@ -182,7 +184,7 @@ int main(int, char **Argv) {
   for (unsigned I = 0; I < Threads; ++I)
     assert(Inspected.value()[I].ErrorCode == 0 &&
            Inspected.value()[I].Kind == ResultKind::Integer &&
-           int64_t(Inspected.value()[I].ResultBits) == Expected[I]);
+           int64_t(Inspected.value()[I].ResultBits[0]) == Expected[I]);
 
   // A relation's target offset is honoured.
   Thread = 0;

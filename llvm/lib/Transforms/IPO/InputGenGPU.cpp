@@ -801,14 +801,22 @@ void returnIfUnprepared(IRBuilder<> &IRB, Value *ArgumentData) {
   IRB.SetInsertPoint(ContinueBB);
 }
 
+// The result of the entry function as the two words the runtime stores: its
+// low and high 64 bits in the slice header's canonical form for its kind.
+struct ResultWords {
+  Value *Low;
+  Value *High;
+};
+
 // Load the arguments from object zero and call the entry function. Gives the
-// call, and in Bits the 64 bits of its result the launcher prints from the
-// kind alone, or null for void. IR integers have no sign: extend as the return
-// attribute says, and a bool to 0 or 1, else as signed. A floating-point value
-// keeps its bits.
+// call, and in Result the words of its result the launcher prints from the
+// kind alone, or nulls for void. IR integers have no sign: an integer of up to
+// 64 bits is extended to 64 bits as the return attribute says, and a bool to 0
+// or 1, else as signed; its high word is then the sign of that. A
+// floating-point value keeps its bits, with a zero high word.
 CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
                             const EntryCall &Entry, Value *ArgumentData,
-                            Value *&Bits) {
+                            ResultWords &Result) {
   Function *EntryFn = Entry.EntryFn;
   SmallVector<Value *> CallArguments;
   for (auto [Arg, Offset] : zip(EntryFn->args(), Entry.ArgumentOffsets)) {
@@ -822,17 +830,21 @@ CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
       IRB.CreateCall(EntryFn->getFunctionType(), EntryFn, CallArguments);
   Call->setCallingConv(EntryFn->getCallingConv());
   Type *RetTy = EntryFn->getReturnType();
-  Bits = nullptr;
+  Result = {nullptr, nullptr};
   if (RetTy->isVoidTy())
     return Call;
-  if (RetTy->isFloatingPointTy())
-    Bits = IRB.CreateZExt(
+  if (RetTy->isFloatingPointTy()) {
+    Result.Low = IRB.CreateZExt(
         IRB.CreateBitCast(Call, IRB.getIntNTy(RetTy->getPrimitiveSizeInBits())),
         IIRB.Int64Ty);
-  else if (RetTy->isIntegerTy(1) || EntryFn->hasRetAttribute(Attribute::ZExt))
-    Bits = IRB.CreateZExtOrTrunc(Call, IIRB.Int64Ty);
+    Result.High = ConstantInt::get(IIRB.Int64Ty, 0);
+    return Call;
+  }
+  if (RetTy->isIntegerTy(1) || EntryFn->hasRetAttribute(Attribute::ZExt))
+    Result.Low = IRB.CreateZExtOrTrunc(Call, IIRB.Int64Ty);
   else
-    Bits = IRB.CreateSExtOrTrunc(Call, IIRB.Int64Ty);
+    Result.Low = IRB.CreateSExtOrTrunc(Call, IIRB.Int64Ty);
+  Result.High = IRB.CreateAShr(Result.Low, 63);
   return Call;
 }
 
@@ -861,14 +873,15 @@ void createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
 
   // The arguments are ordinary loads, so that they are instrumented like any
   // other.
-  Value *Bits;
-  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Bits);
-  if (Bits) {
-    FunctionCallee StoreResult = M.getOrInsertFunction(
-        "__ig_store_result", IIRB.VoidTy, IIRB.Int64Ty, IIRB.Int32Ty);
+  ResultWords Result;
+  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Result);
+  if (Result.Low) {
+    FunctionCallee StoreResult =
+        M.getOrInsertFunction("__ig_store_result", IIRB.VoidTy, IIRB.Int64Ty,
+                              IIRB.Int64Ty, IIRB.Int32Ty);
     IRB.CreateCall(
         StoreResult,
-        {Bits, ConstantInt::get(IIRB.Int32Ty,
+        {Result.Low, Result.High, ConstantInt::get(IIRB.Int32Ty,
                                 valueKind(Entry.EntryFn->getReturnType()))});
   }
   IRB.CreateRetVoid();
@@ -884,8 +897,9 @@ FunctionType *replayRuntimeType(InstrumentorIRBuilderTy &IIRB, StringRef Name) {
     return FunctionType::get(IIRB.PtrTy, {IIRB.PtrTy, IIRB.Int64Ty, IIRB.PtrTy},
                              false);
   assert(Name == StoreReplayResultName && "not a replay runtime function");
-  return FunctionType::get(IIRB.VoidTy,
-                           {IIRB.PtrTy, IIRB.Int64Ty, IIRB.Int32Ty}, false);
+  return FunctionType::get(
+      IIRB.VoidTy, {IIRB.PtrTy, IIRB.Int64Ty, IIRB.Int64Ty, IIRB.Int32Ty},
+      false);
 }
 
 FunctionCallee replayRuntimeFunction(Module &M, InstrumentorIRBuilderTy &IIRB,
@@ -921,13 +935,13 @@ void createReplayKernels(Module &M, InstrumentorIRBuilderTy &IIRB,
 
   // Keep the program's function as it is: a later optimization must not merge
   // it into the kernel.
-  Value *Bits;
-  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Bits)
+  ResultWords Result;
+  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Result)
       ->addFnAttr(Attribute::NoInline);
-  if (Bits) {
+  if (Result.Low) {
     IRB.CreateCall(
         replayRuntimeFunction(M, IIRB, StoreReplayResultName),
-        {IRB.CreateLoad(IIRB.PtrTy, SliceSlot), Bits,
+        {IRB.CreateLoad(IIRB.PtrTy, SliceSlot), Result.Low, Result.High,
          ConstantInt::get(IIRB.Int32Ty,
                           valueKind(Entry.EntryFn->getReturnType()))});
   }

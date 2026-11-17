@@ -17,7 +17,7 @@
 ; COPIED: define protected void @__ig_write_pointer_fields(ptr %context)
 ; COPIED: define ptx_kernel void @__ig_replay_entry(ptr %context)
 ; COPIED: define protected ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes, ptr %slice)
-; COPIED: define protected void @__ig_store_replay_result(ptr %slice, i64 %bits, i32 %kind)
+; COPIED: define protected void @__ig_store_replay_result(ptr %slice, i64 %bits, i64 %high, i32 %kind)
 ; COPIED: define internal ptr @find_slice(ptr %context)
 ; COPIED-NOT: define
 ;
@@ -121,7 +121,7 @@ define ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes, ptr %slice) {
   ret ptr %context
 }
 
-define void @__ig_store_replay_result(ptr %slice, i64 %bits, i32 %kind) {
+define void @__ig_store_replay_result(ptr %slice, i64 %bits, i64 %high, i32 %kind) {
   ret void
 }
 
@@ -137,7 +137,7 @@ define ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes, ptr %slice) {
   ret ptr %context
 }
 
-define void @__ig_store_replay_result(ptr %slice, i64 %bits, i32 %kind) {
+define void @__ig_store_replay_result(ptr %slice, i64 %bits, i64 %high, i32 %kind) {
   ret void
 }
 
@@ -150,7 +150,7 @@ define ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes) {
   ret ptr %context
 }
 
-define void @__ig_store_replay_result(ptr %slice, i64 %bits, i32 %kind) {
+define void @__ig_store_replay_result(ptr %slice, i64 %bits, i64 %high, i32 %kind) {
   ret void
 }
 
@@ -165,6 +165,6 @@ define ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes, ptr %slice) {
   ret ptr %context
 }
 
-define void @__ig_store_replay_result(ptr %slice, i64 %bits, i32 %kind) {
+define void @__ig_store_replay_result(ptr %slice, i64 %bits, i64 %high, i32 %kind) {
   ret void
 }

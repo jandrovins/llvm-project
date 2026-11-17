@@ -32,7 +32,7 @@ static void checkResults(const Factory &F) {
   for (unsigned I = 0; I != 2; ++I) {
     assert(Results.value()[I].ErrorCode == 0);
     assert(Results.value()[I].Kind == ResultKind::Integer);
-    assert(Results.value()[I].ResultBits == 100 + I);
+    assert(Results.value()[I].ResultBits[0] == 100 + I);
   }
 }
 
@@ -49,7 +49,7 @@ int main(int, char **Argv) {
     assert(*static_cast<int *>(__ig_pre_load(P, 0, 4, 4,
                                              INPUTGEN_GPU_VALUE_INTEGER,
                                              INT64_MIN, INT64_MAX)) == 7);
-    __ig_store_result(100 + I, INPUTGEN_GPU_VALUE_INTEGER);
+    __ig_store_result(100 + I, 0, INPUTGEN_GPU_VALUE_INTEGER);
     assert(!__ig_error_pending());
   }
   checkResults(F);
@@ -76,7 +76,7 @@ int main(int, char **Argv) {
       assert(*static_cast<int *>(__ig_pre_load(P, 0, 4, 4,
                                                INPUTGEN_GPU_VALUE_INTEGER,
                                                INT64_MIN, INT64_MAX)) == 7);
-      __ig_store_result(100 + I, INPUTGEN_GPU_VALUE_INTEGER);
+      __ig_store_result(100 + I, 0, INPUTGEN_GPU_VALUE_INTEGER);
       assert(!__ig_error_pending());
     }
     std::memset(Replay.data(), Byte, sizeof(InputGenGPUFactoryHeader));

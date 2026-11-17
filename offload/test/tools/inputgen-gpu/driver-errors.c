@@ -1,11 +1,12 @@
 // The driver's option handling, and a failed generate keeping any old record.
 //
 // RUN: %inputgen-gpu-build read -O0 %s %t
-// RUN: %inputgen-gpu-build two_arguments -O0 %s %t.two
+// RUN: %inputgen-gpu-build three_arguments -O0 %s %t.three
 //
 // RUN: %not %inputgen-gpu record %t.generate 2>&1 | FileCheck --check-prefix=MODE %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.no-such-image 2>&1 | FileCheck --check-prefix=IMAGE %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=24 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
 //
 // Invalid value ranges are rejected before the image is even read.
@@ -26,8 +27,8 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --num-threads=1,x 2>&1 | FileCheck --check-prefix=THREADS %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-teams=3 2>&1 | FileCheck --check-prefix=REPEATED %s
 //
-// Arguments larger than an object.
-// RUN: %not %inputgen-gpu generate --seed=0 %t.two.generate --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
+// Arguments larger than an object: 24 bytes of arguments, 16-byte objects.
+// RUN: %not %inputgen-gpu generate --seed=0 %t.three.generate --inputgen-data %t.small --object-bytes=16 2>&1 | FileCheck --check-prefix=SMALL %s
 // RUN: not test -e %t.small
 //
 // Running out of objects: no record, and an existing one is kept.
@@ -57,4 +58,4 @@
 
 int read(int *P) { return *P; }
 
-long two_arguments(long A, long B) { return A + B; }
+long three_arguments(long A, long B, long C) { return A + B + C; }

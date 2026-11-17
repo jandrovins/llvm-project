@@ -162,8 +162,9 @@ attributes #2 = { "frame-pointer"="none" }
 ; REPLAY-NEXT: %scale = load float, ptr [[A2]], align 4
 ; REPLAY-NEXT: [[R:%.*]] = call i32 @vvv_foo(ptr %in, ptr %out, float %scale) [[NOINLINE:#[0-9]+]]
 ; REPLAY-NEXT: [[BITS:%.*]] = sext i32 [[R]] to i64
+; REPLAY-NEXT: [[HIGH:%.*]] = ashr i64 [[BITS]], 63
 ; REPLAY-NEXT: [[SLICE:%.*]] = load ptr, ptr{{.*}} %inputgen.slice, align 8
-; REPLAY-NEXT: call void @__ig_store_replay_result(ptr [[SLICE]], i64 [[BITS]], i32 1)
+; REPLAY-NEXT: call void @__ig_store_replay_result(ptr [[SLICE]], i64 [[BITS]], i64 [[HIGH]], i32 1)
 ; REPLAY-NEXT: ret void
 ; A name the module does not use; NVPTX names have no dot.
 ; REPLAY: define internal ptr @find_slice{{[.]?}}1(ptr %context) {

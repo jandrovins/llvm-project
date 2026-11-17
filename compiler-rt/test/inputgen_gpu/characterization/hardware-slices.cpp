@@ -50,7 +50,7 @@ int main(int, char **Argv) {
     char *P = pointer(Arguments[I]);
     assert(read(P) == Generated[I]);
     *static_cast<unsigned *>(__ig_pre_store(P, 0, 4, 4, 1)) = 100 + I;
-    __ig_store_result(100 + I, INPUTGEN_GPU_VALUE_INTEGER);
+    __ig_store_result(100 + I, 0, INPUTGEN_GPU_VALUE_INTEGER);
   }
   // Revisit earlier threads after every slice has been written. Reading the
   // pointer field again must reach that thread's own object and stored value.
@@ -64,7 +64,7 @@ int main(int, char **Argv) {
   for (unsigned I = 0; I < 6; ++I) {
     assert(Results.value()[I].ErrorCode == 0);
     assert(Results.value()[I].Kind == ResultKind::Integer);
-    assert(Results.value()[I].ResultBits == 100 + I);
+    assert(Results.value()[I].ResultBits[0] == 100 + I);
   }
   // Wrong hardware IDs cannot prepare a slice or modify another thread's
   // slice. In particular, thread 3 of team 0 must not become team 1/thread 0.

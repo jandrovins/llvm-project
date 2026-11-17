@@ -215,7 +215,7 @@ int main() {
   // A minimum above the maximum is rejected before anything is generated.
   // The geometry is valid, so the range is what is rejected.
   FactoryConfig Inverted = withRange(5, 4);
-  Inverted.ObjectBytes = 8;
+  Inverted.ObjectBytes = 16;
   auto G = createGenerationFactory(Inverted);
   assert(!G && G.error().message() ==
                    "invalid integer range: minimum 5 is above maximum 4");
@@ -225,7 +225,7 @@ int main() {
        {withFloats(1, 0), withFloats(0, 1e39), withFloats(-INFINITY, 0),
         withFloats(NAN, 0), withFloats(0.1, 0.1), withFloats(1e-50, 1e-50),
         withFloats(0, 1 << 21)}) {
-    Bad.ObjectBytes = 8;
+    Bad.ObjectBytes = 16;
     G = createGenerationFactory(Bad);
     assert(!G && G.error().message().find("invalid floating-point range") == 0);
   }

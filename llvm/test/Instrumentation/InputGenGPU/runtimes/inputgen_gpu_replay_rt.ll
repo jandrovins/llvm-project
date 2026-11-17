@@ -28,7 +28,7 @@ define protected ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes, ptr
   ret ptr %found
 }
 
-define protected void @__ig_store_replay_result(ptr %slice, i64 %bits, i32 %kind) {
+define protected void @__ig_store_replay_result(ptr %slice, i64 %bits, i64 %high, i32 %kind) {
   store i64 %bits, ptr %slice, align 8
   ret void
 }

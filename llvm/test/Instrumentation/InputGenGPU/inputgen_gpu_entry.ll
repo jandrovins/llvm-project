@@ -27,5 +27,6 @@ entry:
 ; COMMON: [[RESULT_VAL:%.*]] = call i32 @vvv_foo(ptr [[ARG]])
 ; COMMON: call i32 @__ig_error_pending()
 ; COMMON: [[RESULT_BITS:%.*]] = sext i32 [[RESULT_VAL]] to i64
-; COMMON: call void @__ig_store_result(i64 [[RESULT_BITS]], i32 1)
+; COMMON: [[RESULT_HIGH:%.*]] = ashr i64 [[RESULT_BITS]], 63
+; COMMON: call void @__ig_store_result(i64 [[RESULT_BITS]], i64 [[RESULT_HIGH]], i32 1)
 ; COMMON: ret void

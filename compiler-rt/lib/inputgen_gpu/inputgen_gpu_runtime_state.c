@@ -135,10 +135,11 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   return prepareSlice(Factory, Slice, ArgumentBytes);
 }
 
-void __ig_store_result(uint64_t Bits, uint32_t Kind) {
+void __ig_store_result(uint64_t Low, uint64_t High, uint32_t Kind) {
   // Keep each user-function return value in its owning GPU thread's slice.
   InputGenGPUFactorySliceHeader *Slice = currentSlice(currentFactory());
-  Slice->ResultBits = Bits;
+  Slice->ResultBits[0] = Low;
+  Slice->ResultBits[1] = High;
   Slice->ResultKind = Kind;
 }
 
@@ -205,10 +206,12 @@ void *__ig_prepare_replay(void *Context, uint64_t ArgumentBytes, void **Slice) {
 
 // The program ran unchecked since __ig_prepare_replay and may have overwritten
 // the factory header, so use nothing but the slice found before it ran.
-void __ig_store_replay_result(void *Slice, uint64_t Bits, uint32_t Kind) {
+void __ig_store_replay_result(void *Slice, uint64_t Low, uint64_t High,
+                              uint32_t Kind) {
   InputGenGPUFactorySliceHeader *Header =
       (InputGenGPUFactorySliceHeader *)Slice;
-  Header->ResultBits = Bits;
+  Header->ResultBits[0] = Low;
+  Header->ResultBits[1] = High;
   Header->ResultKind = Kind;
 }
 

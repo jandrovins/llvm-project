@@ -22,23 +22,28 @@ static void checkSlices(Factory &F) {
   const auto &C = F.Config;
   const uint64_t RelationsBytes =
       (C.ObjectsPerThread - 1) * sizeof(InputGenGPUFactoryPointerRelation);
+  // Object storage and slices start 16-byte aligned (version 14).
   const uint64_t DataAt =
-      sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes;
+      (sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes + 15) & ~15ull;
+  const uint64_t SlicesAt = (sizeof(InputGenGPUFactoryHeader) + 15) & ~15ull;
   const uint64_t SliceBytes = DataAt + 3 * C.ObjectBytes * C.ObjectsPerThread;
   const unsigned Count = C.NumTeamsX * C.NumThreadsX;
-  assert(F.size() == sizeof(InputGenGPUFactoryHeader) + Count * SliceBytes);
+  assert(F.size() == SlicesAt + Count * SliceBytes);
   std::vector<uint8_t *> LastBytes;
   for (unsigned I = 0; I < Count; ++I) {
     Team = I / C.NumThreadsX;
     Thread = I % C.NumThreadsX;
     uint8_t *Start =
-        F.data() + sizeof(InputGenGPUFactoryHeader) + I * SliceBytes;
+        F.data() + SlicesAt + I * SliceBytes;
     // Preparing this slice cannot clobber the header or an earlier slice.
     const std::vector<uint8_t> Before(F.data(), Start);
     auto *Object = static_cast<uint8_t *>(__ig_prepare_thread(F.data(), 8));
     assert(Object == Start + DataAt);
-    assert(Start + sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes ==
-           Object);
+    assert(Start + sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes <=
+               Object &&
+           Object - Start < sizeof(InputGenGPUFactorySliceHeader) +
+                                RelationsBytes + 16 &&
+           (uintptr_t)(Object - F.data()) % 16 == 0);
     for (unsigned J = 1; J < C.ObjectsPerThread; ++J) {
       auto *Next = *static_cast<uint8_t **>(__ig_pre_load(
           Object, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
@@ -77,7 +82,7 @@ static void checkSlices(Factory &F) {
 int main(int, char **Argv) {
   for (unsigned Teams : {1, 2, 3})
     for (unsigned Threads : {1, 3})
-      for (uint64_t ObjectBytes : {8, 24, 128})
+      for (uint64_t ObjectBytes : {16, 48, 128})
         for (unsigned Slots : {1, 2, 5}) {
           auto G = createGenerationFactory(
               {Teams, Threads, ObjectBytes, Slots, /*Seed=*/0});

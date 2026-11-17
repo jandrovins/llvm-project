@@ -13,22 +13,23 @@
 using namespace inputgen_gpu;
 
 int main(int, char **Argv) {
-  // Header: 88 bytes. Slice header: 32 bytes. Relation: 24 bytes.
+  // Header: 88 bytes, padded to 96. Slice header: 40 bytes. Relation: 24
+  // bytes; object storage starts at a multiple of 16 (version 14).
   // Each object slot has three ObjectBytes regions, including unused ones.
-  for (uint64_t ObjectBytes : {8, 24, 128}) {
+  for (uint64_t ObjectBytes : {16, 48, 128}) {
     for (uint32_t Slots : {1, 2, 5}) {
-      uint64_t SliceBytes = 32 + 24 * (Slots - 1) + 3 * ObjectBytes * Slots;
+      uint64_t ObjectsAt = (40 + 24 * (Slots - 1) + 15) & ~uint64_t(15);
+      uint64_t SliceBytes = ObjectsAt + 3 * ObjectBytes * Slots;
       auto Multi =
           createGenerationFactory({3, 2, ObjectBytes, Slots, /*Seed=*/0});
-      assert(Multi && Multi.value().size() == 88 + 6 * SliceBytes);
+      assert(Multi && Multi.value().size() == 96 + 6 * SliceBytes);
 
       auto G = createGenerationFactory({1, 1, ObjectBytes, Slots, /*Seed=*/0});
       assert(G);
       Factory F = std::move(G).value();
-      assert(F.size() == 88 + SliceBytes);
+      assert(F.size() == 96 + SliceBytes);
       char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-      assert(A ==
-             reinterpret_cast<char *>(F.data()) + 88 + 32 + 24 * (Slots - 1));
+      assert(A == reinterpret_cast<char *>(F.data()) + 96 + ObjectsAt);
       char *Object = A;
       for (uint32_t I = 1; I < Slots; ++I) {
         char *Target = *static_cast<char **>(
@@ -42,12 +43,13 @@ int main(int, char **Argv) {
       unsigned char Value = *static_cast<unsigned char *>(
           __ig_pre_load(Last, 0, 1, 1, 1, INT64_MIN, INT64_MAX));
       assert(Value <= 16);
-      __ig_store_result(0xfedcba9876543210ULL, INPUTGEN_GPU_VALUE_INTEGER);
+      __ig_store_result(0xfedcba9876543210ULL, UINT64_MAX,
+                        INPUTGEN_GPU_VALUE_INTEGER);
       auto Results = inspectThreadResults(F);
       assert(Results && Results.value().size() == 1);
       assert(Results.value()[0].ErrorCode == 0);
       assert(Results.value()[0].Kind == ResultKind::Integer);
-      assert(Results.value()[0].ResultBits == 0xfedcba9876543210ULL);
+      assert(Results.value()[0].ResultBits[0] == 0xfedcba9876543210ULL);
       assert(!writeGenerationRecord(Argv[1], F));
       auto R = createReplayFactory(Argv[1]);
       assert(R && R.value().size() == F.size());
