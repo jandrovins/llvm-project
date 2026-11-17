@@ -1,12 +1,15 @@
 ; The value kinds the pass passes to the runtime are plain numbers, because LLVM
 ; cannot include the runtime's header. compiler-rt/test/inputgen_gpu/value-kinds.cpp
 ; pins the same numbers in INPUTGEN_GPU_VALUE_*: change both tests together or
-; neither. Integer 1, float 2, double 3, pointer 4, global (AS1) pointer 5, and
-; the ascending flag 0x100 added to the integer kind (257).
+; neither. Integer 1, float 2, double 3, pointer 4, global (AS1) pointer 5,
+; 128-bit integer 7, and the ascending flag 0x100 added to the integer kind
+; (257).
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %s | FileCheck %s --check-prefix=ACCESS
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_i32 -S %s | FileCheck %s --check-prefix=RET-I32
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_float -S %s | FileCheck %s --check-prefix=RET-FLOAT
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ascending -S %s | FileCheck %s --check-prefix=ASCENDING
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=wide -S %s | FileCheck %s --check-prefix=WIDE
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=wide -S %s | FileCheck %s --check-prefix=WIDE
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %s | FileCheck %s --check-prefix=ACCESS
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_double -S %s | FileCheck %s --check-prefix=RET-DOUBLE
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=ascending -S %s | FileCheck %s --check-prefix=ASCENDING
@@ -38,19 +41,30 @@ define void @access(ptr %i, ptr %f, ptr %d, ptr %p, ptr addrspace(1) %q) {
 }
 
 ; The entry kernel passes the result's kind to __ig_store_result.
-; RET-I32: call void @__ig_store_result(i64 {{%.*}}, i32 1)
+; RET-I32: call void @__ig_store_result(i64 {{%[0-9a-z.]+}}, i64 {{%[0-9a-z.]+}}, i32 1)
 define i32 @ret_i32() {
   ret i32 0
 }
 
-; RET-FLOAT: call void @__ig_store_result(i64 {{%.*}}, i32 2)
+; RET-FLOAT: call void @__ig_store_result(i64 {{%[0-9a-z.]+}}, i64 0, i32 2)
 define float @ret_float() {
   ret float 0.0
 }
 
-; RET-DOUBLE: call void @__ig_store_result(i64 {{%.*}}, i32 3)
+; RET-DOUBLE: call void @__ig_store_result(i64 {{%[0-9a-z.]+}}, i64 0, i32 3)
 define double @ret_double() {
   ret double 0.0
+}
+
+; A 128-bit integer has kind 7, as an access and as a result.
+; WIDE-LABEL: define {{.*}} @wide(
+; WIDE: call ptr @__ig_pre_load(ptr %w, i32 0, i64 16, i64 16, i32 7,
+; WIDE: call ptr @__ig_pre_store(ptr %w, i32 0, i64 16, i64 16, i32 7)
+; WIDE: call void @__ig_store_result(i64 {{%[0-9a-z.]+}}, i64 {{%[0-9a-z.]+}}, i32 7)
+define i128 @wide(ptr %w) {
+  %v = load i128, ptr %w, align 16
+  store i128 %v, ptr %w, align 16
+  ret i128 %v
 }
 
 ; Two bounds read from consecutive elements of one array add the ascending flag

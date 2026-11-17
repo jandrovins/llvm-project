@@ -21,7 +21,9 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/bit.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Format.h"
@@ -300,6 +302,9 @@ int runInputGenGPU() {
       outs() << format("%.9g", bit_cast<float>(uint32_t(Result.ResultBits[0])));
     else if (Result.Kind == inputgen_gpu::ResultKind::Double)
       outs() << format("%.17g", bit_cast<double>(Result.ResultBits[0]));
+    else if (Result.Kind == inputgen_gpu::ResultKind::Integer128)
+      outs() << toString(APInt(128, {Result.ResultBits[0], Result.ResultBits[1]}),
+                         10, /*Signed=*/true);
     else
       outs() << int64_t(Result.ResultBits[0]);
     outs() << "\n";

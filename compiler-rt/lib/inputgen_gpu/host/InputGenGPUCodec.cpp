@@ -21,7 +21,9 @@ namespace inputgen_gpu {
 
 static_assert(uint32_t(ResultKind::Integer) == INPUTGEN_GPU_VALUE_INTEGER &&
                   uint32_t(ResultKind::Float) == INPUTGEN_GPU_VALUE_FLOAT &&
-                  uint32_t(ResultKind::Double) == INPUTGEN_GPU_VALUE_DOUBLE,
+                  uint32_t(ResultKind::Double) == INPUTGEN_GPU_VALUE_DOUBLE &&
+                  uint32_t(ResultKind::Integer128) ==
+                      INPUTGEN_GPU_VALUE_INTEGER128,
               "result kinds are the device's value kinds");
 
 namespace {
@@ -220,6 +222,8 @@ bool isCanonicalResult(uint32_t Kind, const uint64_t Bits[2]) {
     return !High && Low <= UINT32_MAX;
   case INPUTGEN_GPU_VALUE_DOUBLE:
     return !High;
+  case INPUTGEN_GPU_VALUE_INTEGER128:
+    return true;
   default:
     return false;
   }

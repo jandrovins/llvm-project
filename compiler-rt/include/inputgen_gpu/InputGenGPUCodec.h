@@ -90,8 +90,15 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
 
 // What a thread's ResultBits hold, low word first. An integer of up to 64 bits
 // is extended to 64 bits in the low word, and the high word is its sign; a
-// floating-point value has its bits in the low word.
-enum class ResultKind : uint32_t { None, Integer, Float, Double };
+// 128-bit integer fills both; a floating-point value has its bits in the low
+// word.
+enum class ResultKind : uint32_t {
+  None = 0,
+  Integer = 1,
+  Float = 2,
+  Double = 3,
+  Integer128 = 7,
+};
 
 struct ThreadResult {
   uint32_t ErrorCode = 0;

@@ -90,12 +90,20 @@ bool warn(LLVMContext &Ctx, const Twine &Message) {
   return false;
 }
 
-// The scalar types whose generated value the runtime can fabricate.
-bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
+// The scalar types of at most 64 bits whose generated value the runtime can
+// fabricate: the ones atomics may have.
+bool isNarrowScalarType(Type *Ty, const DataLayout &DL) {
   if (!(Ty->isIntegerTy() || Ty->isFloatTy() || Ty->isDoubleTy()))
     return false;
   uint64_t Size = DL.getTypeStoreSize(Ty).getFixedValue();
   return Size == 1 || Size == 2 || Size == 4 || Size == 8;
+}
+
+// The scalar types whose generated value the runtime can fabricate, for loads,
+// stores, arguments and results: the narrow ones and i128. No other wide
+// integer, such as i127, which has the same store size.
+bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
+  return isNarrowScalarType(Ty, DL) || Ty->isIntegerTy(128);
 }
 
 // The kind of an accessed value or a result, rather than llvm::Type::TypeID,
@@ -106,10 +114,13 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
 // INPUTGEN_GPU_FACTORY_ERROR_TYPE or a wrongly printed result in the end-to-end
 // tests.
 // A pointer of the global address space has its own kind, 5, so that the
-// runtime writes a new pointer in the form such a pointer holds.
+// runtime writes a new pointer in the form such a pointer holds. An i128 has
+// kind 7.
 uint32_t valueKind(Type *Ty) {
   if (Ty->isPointerTy())
     return Ty->getPointerAddressSpace() == 1 ? 5 : 4;
+  if (Ty->isIntegerTy(128))
+    return 7;
   return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : 3;
 }
 
@@ -199,11 +210,17 @@ Type *accessedType(Instruction &I) {
 // Whether the callbacks handle an access of this type: a pointer, or a scalar
 // whose value the runtime can fabricate. Atomic and volatile accesses are
 // handled like the others: an object belongs to one GPU thread, so there is
-// nothing to synchronize with, and the access itself keeps its ordering.
+// nothing to synchronize with, and the access itself keeps its ordering. An
+// atomic access of a wider scalar (an atomic load or store, atomicrmw or
+// cmpxchg) has no test that it works, so it stays rejected.
 bool hasCallbackType(Instruction &I) {
   Type *ValueTy = accessedType(I);
-  return ValueTy->isPointerTy() ||
-         isSupportedScalarType(ValueTy, I.getDataLayout());
+  if (ValueTy->isPointerTy())
+    return true;
+  const DataLayout &DL = I.getDataLayout();
+  if (I.isAtomic())
+    return isNarrowScalarType(ValueTy, DL);
+  return isSupportedScalarType(ValueTy, DL);
 }
 
 // What an address space means for InputGen. Objects live in the factory, which
@@ -812,8 +829,8 @@ struct ResultWords {
 // call, and in Result the words of its result the launcher prints from the
 // kind alone, or nulls for void. IR integers have no sign: an integer of up to
 // 64 bits is extended to 64 bits as the return attribute says, and a bool to 0
-// or 1, else as signed; its high word is then the sign of that. A
-// floating-point value keeps its bits, with a zero high word.
+// or 1, else as signed; its high word is then the sign of that. An i128 gives
+// its two halves. A floating-point value keeps its bits, with a zero high word.
 CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
                             const EntryCall &Entry, Value *ArgumentData,
                             ResultWords &Result) {
@@ -838,6 +855,11 @@ CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
         IRB.CreateBitCast(Call, IRB.getIntNTy(RetTy->getPrimitiveSizeInBits())),
         IIRB.Int64Ty);
     Result.High = ConstantInt::get(IIRB.Int64Ty, 0);
+    return Call;
+  }
+  if (RetTy->isIntegerTy(128)) {
+    Result.Low = IRB.CreateTrunc(Call, IIRB.Int64Ty);
+    Result.High = IRB.CreateTrunc(IRB.CreateLShr(Call, 64), IIRB.Int64Ty);
     return Call;
   }
   if (RetTy->isIntegerTy(1) || EntryFn->hasRetAttribute(Attribute::ZExt))

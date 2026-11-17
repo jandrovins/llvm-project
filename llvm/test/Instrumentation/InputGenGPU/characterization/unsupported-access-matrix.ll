@@ -28,7 +28,7 @@ define void @vector_store(ptr %p) {
 }
 
 define void @wide_store(ptr %p) {
-  store i128 0, ptr %p, align 16
+  store i256 0, ptr %p, align 16
   ret void
 }
 

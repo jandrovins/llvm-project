@@ -225,6 +225,8 @@ enum {
   // runtime writes such a pointer in the global form, which only NVPTX
   // distinguishes from the generic one.
   INPUTGEN_GPU_VALUE_GLOBAL_POINTER = 5,
+  // A 128-bit integer, generated from the integer range and sign-extended.
+  INPUTGEN_GPU_VALUE_INTEGER128 = 7,
   // Added to INPUTGEN_GPU_VALUE_INTEGER on a load the pass found reading one
   // of two consecutive elements bounding a loop, such as CSR row offsets
   // A[i] and A[i + 1]: generation makes such an array ascending. Only for

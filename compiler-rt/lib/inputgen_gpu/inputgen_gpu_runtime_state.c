@@ -311,8 +311,8 @@ static void sixteenths(double Min, double Max, int64_t *First, int64_t *Last) {
   *Last -= *Last > Highest;
 }
 
-// Fabricate the value of an unseen input in Bits, and return whether there is
-// one. It depends only on the thread's seed and the accessed field, not on the
+// Fabricate the value of an unseen input in Bits, low word first, and return
+// whether there is one. It depends only on the thread's seed and the accessed field, not on the
 // order of loads. Integers are from IntMin to IntMax, so the user can keep
 // sizes and indices small and positive, and keep to what the access holds as a
 // signed integer, so they read back unchanged; there is none when no value of
@@ -329,15 +329,27 @@ static void sixteenths(double Min, double Max, int64_t *First, int64_t *Last) {
 // the number of elements the pass expects, and at least 1. Consecutive
 // elements then differ by D minus one step plus the next, never less than 0,
 // whatever the order of the loads, and every value stays in the range.
+//
+// A 128-bit integer is an integer of the range, as it would be at 64 bits,
+// sign-extended. It takes no hint.
 static int generatedBits(const InputGenGPUFactoryHeader *Factory,
                          const ObjectAccess *Access, int64_t Size,
                          int32_t ValueKind, int64_t HintMin, int64_t HintMax,
-                         uint64_t *Bits) {
+                         uint64_t Bits[2]) {
   uint64_t Seed = Factory->Seed + threadIndex(Factory);
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
   uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
   int Ascending = (ValueKind & INPUTGEN_GPU_VALUE_ASCENDING) != 0;
   ValueKind &= ~INPUTGEN_GPU_VALUE_ASCENDING;
+  Bits[1] = 0;
+  if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER128) {
+    int64_t Min = Factory->IntMin, Max = Factory->IntMax;
+    uint64_t Span = (uint64_t)Max - (uint64_t)Min;
+    Bits[0] =
+        (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
+    Bits[1] = (int64_t)Bits[0] < 0 ? UINT64_MAX : 0;
+    return 1;
+  }
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
     int64_t Min = Factory->IntMin, Max = Factory->IntMax;
     if (Size < 8) {
@@ -358,7 +370,7 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
       uint64_t Extra = Random % (Step + 1);
       uint64_t Above = Element > Span / Step ? Span : Element * Step;
       Above = Span - Above < Extra ? Span : Above + Extra;
-      *Bits = (uint64_t)Lo + Above;
+      Bits[0] = (uint64_t)Lo + Above;
       return 1;
     }
     if (HintMin <= HintMax && HintMin <= Max && HintMax >= Min) {
@@ -368,7 +380,8 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
     // The span of a full int64_t range does not fit, so use the bits as they
     // are.
     uint64_t Span = (uint64_t)Max - (uint64_t)Min;
-    *Bits = (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
+    Bits[0] =
+        (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
     return 1;
   }
   // The sixteenths of the range, or of its hinted part if it has one. They are
@@ -398,10 +411,10 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
   } Value;
   if (ValueKind == INPUTGEN_GPU_VALUE_FLOAT) {
     Value.Float = (float)Point;
-    *Bits = Value.FloatBits;
+    Bits[0] = Value.FloatBits;
   } else {
     Value.Double = Point;
-    *Bits = Value.DoubleBits;
+    Bits[0] = Value.DoubleBits;
   }
   return 1;
 }
@@ -452,7 +465,8 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       ValueKind !=
           (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) &&
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
-      ValueKind != INPUTGEN_GPU_VALUE_DOUBLE)
+      ValueKind != INPUTGEN_GPU_VALUE_DOUBLE &&
+      !(ValueKind == INPUTGEN_GPU_VALUE_INTEGER128 && ValueSize == 16))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   // Only unseen bytes take a generated value, so generate only when there is
   // one, and never on replay, whose input is all in the record.
@@ -464,15 +478,15 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return Pointer;
   if (Factory->Mode == INPUTGEN_MODE_REPLAY)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
-  uint64_t Bits = 0;
+  uint64_t Bits[2] = {0, 0};
   // No value of the integer range fits this access.
   if (!generatedBits(Factory, &Access, ValueSize, ValueKind, HintMin, HintMax,
-                     &Bits))
+                     Bits))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I) {
     if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
       continue;
-    Access.Data[I] = Access.Input[I] = (char)(Bits >> (I * 8));
+    Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
     Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
   return Pointer;
