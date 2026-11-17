@@ -197,12 +197,12 @@ static int findObject(const InputGenGPUFactoryHeader *Factory,
 }
 
 // The relation of the pointer field being accessed. Generation creates it on
-// the field's first touch, a load, reserving the next object; replay requires
-// it. Returns null
-// after recording an error.
+// the field's first touch, a load of a pointer of kind ValueKind, reserving the
+// next object; replay requires it. Returns null after recording an error.
 static InputGenGPUFactoryPointerRelation *
 relationFor(const InputGenGPUFactoryHeader *Factory,
-            InputGenGPUFactorySliceHeader *Slice, const ObjectAccess *Access) {
+            InputGenGPUFactorySliceHeader *Slice, const ObjectAccess *Access,
+            int32_t ValueKind) {
   InputGenGPUFactoryPointerRelation *Relations = inputgenGPURelations(Slice);
   for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
     if (Relations[I].OwnerObject == Access->Object &&
@@ -218,6 +218,8 @@ relationFor(const InputGenGPUFactoryHeader *Factory,
   Relation->FieldOffset = Access->Offset;
   Relation->TargetObject = Slice->ObjectCount++;
   Relation->TargetOffset = 0;
+  Relation->ValueKind = (uint32_t)ValueKind;
+  Relation->Reserved = 0;
   return Relation;
 }
 
@@ -375,7 +377,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     if (Unseen != (uint32_t)ValueSize)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
     InputGenGPUFactoryPointerRelation *Relation =
-        relationFor(Factory, Slice, &Access);
+        relationFor(Factory, Slice, &Access, ValueKind);
     if (!Relation)
       return Pointer;
     writePointer(Pointer,

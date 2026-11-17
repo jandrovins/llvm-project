@@ -146,7 +146,10 @@ bool hasValidRelations(const FactoryConfig &Config,
   for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
     const InputGenGPUFactoryPointerRelation &Relation = Relations[I];
     if (Relation.OwnerObject >= Slice.ObjectCount ||
-        Relation.TargetObject >= Slice.ObjectCount)
+        Relation.TargetObject >= Slice.ObjectCount ||
+        (Relation.ValueKind != INPUTGEN_GPU_VALUE_POINTER &&
+         Relation.ValueKind != INPUTGEN_GPU_VALUE_GLOBAL_POINTER) ||
+        Relation.Reserved)
       return false;
     uint64_t OwnerCapacity = inputgenGPUObjectCapacity(
         &Slice, Config.ObjectBytes, Relation.OwnerObject);
@@ -160,24 +163,45 @@ bool hasValidRelations(const FactoryConfig &Config,
   return true;
 }
 
+bool isZero(const uint8_t *Begin, const uint8_t *End) {
+  for (; Begin != End; ++Begin)
+    if (*Begin)
+      return false;
+  return true;
+}
+
 // Whether a slice read from a record is one replay can start from: no thread
-// has run in it yet, and its live masks mark only input the object can hold.
+// has run in it yet, its live masks mark only input the object can hold, and
+// everything the writer leaves zero is zero, so that a byte the recording did
+// not read is zero whoever wrote the record.
 bool isValidRecordedSlice(const FactoryConfig &Config,
                           const InputGenGPUFactorySliceHeader &Slice) {
   if (Slice.Prepared || Slice.Error || Slice.ResultKind || Slice.ResultBits ||
       !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
     return false;
+  const uint8_t *Start = reinterpret_cast<const uint8_t *>(&Slice);
+  // The relation entries and object slots that are not live.
+  if (!isZero(reinterpret_cast<const uint8_t *>(inputgenGPURelations(&Slice) +
+                                                Slice.ObjectCount - 1),
+              Start + objectOffset(Config, 0)) ||
+      !isZero(Start + objectOffset(Config, Slice.ObjectCount),
+              Start + objectOffset(Config, Config.ObjectsPerThread)))
+    return false;
   for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
        ++ObjectIndex) {
-    const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
-                          objectOffset(Config, ObjectIndex) +
-                          Config.ObjectBytes;
+    const uint8_t *Data = Start + objectOffset(Config, ObjectIndex);
+    const uint8_t *Mask = Data + Config.ObjectBytes;
     uint64_t Capacity =
         inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
-    for (uint64_t Offset = 0; Offset < Config.ObjectBytes; ++Offset)
-      if (Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN &&
-          (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT || Offset >= Capacity))
+    for (uint64_t Offset = 0; Offset < Config.ObjectBytes; ++Offset) {
+      bool IsInput = Mask[Offset] == INPUTGEN_GPU_BYTE_INPUT;
+      if (IsInput ? Offset >= Capacity
+                  : Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN || Data[Offset])
         return false;
+    }
+    // The input region.
+    if (!isZero(Mask + Config.ObjectBytes, Mask + 2 * Config.ObjectBytes))
+      return false;
   }
   return true;
 }
@@ -238,6 +262,36 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
     if (!isValidRecordedSlice(Config, sliceAt(Value, ThreadIndex)))
       return Invalid;
   return Value;
+}
+
+Error checkNativeReplay(const Factory &Value) {
+  const FactoryConfig &Config = Value.Config;
+  for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
+       ++ThreadIndex) {
+    auto &Slice = sliceAt(Value, ThreadIndex);
+    if (!hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
+      return invalidSlice(ThreadIndex);
+    auto *Relations = inputgenGPURelations(&Slice);
+    for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
+      const InputGenGPUFactoryPointerRelation &Field = Relations[I];
+      const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
+                            objectOffset(Config, Field.OwnerObject) +
+                            Config.ObjectBytes + Field.FieldOffset;
+      bool Usable = true;
+      for (uint64_t Byte = 0; Byte < sizeof(uint64_t); ++Byte)
+        Usable &= Mask[Byte] == INPUTGEN_GPU_BYTE_UNSEEN;
+      for (uint32_t J = 0; J < I; ++J)
+        Usable &=
+            Relations[J].OwnerObject != Field.OwnerObject ||
+            Relations[J].FieldOffset + sizeof(uint64_t) <= Field.FieldOffset ||
+            Field.FieldOffset + sizeof(uint64_t) <= Relations[J].FieldOffset;
+      if (!Usable)
+        return Error("device GPU thread " + std::to_string(ThreadIndex) +
+                     " has a recorded pointer field that is also scalar input "
+                     "or overlaps another, which only checked replay accepts");
+    }
+  }
+  return Error();
 }
 
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {

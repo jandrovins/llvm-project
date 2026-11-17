@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 12u
+#define INPUTGEN_GPU_FACTORY_VERSION 13u
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -61,12 +61,19 @@ typedef struct InputGenGPUFactoryHeader {
 } InputGenGPUFactoryHeader;
 
 // Connects one pointer field, the pointer-sized bytes at FieldOffset in the
-// owner object's data, to a target object without recording an address.
+// owner object's data, to a target object without recording an address. It
+// describes the field's first value: ValueKind is the kind of pointer the field
+// was first read as, INPUTGEN_GPU_VALUE_POINTER or
+// INPUTGEN_GPU_VALUE_GLOBAL_POINTER, and so the form its address is written in
+// when replay sets the field up before the program runs. Reserved is zero, and
+// keeps every region after the relation table 8-byte aligned.
 typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t OwnerObject;
   uint32_t FieldOffset;
   uint32_t TargetObject;
   uint32_t TargetOffset;
+  uint32_t ValueKind;
+  uint32_t Reserved;
 } InputGenGPUFactoryPointerRelation;
 
 enum {

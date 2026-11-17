@@ -17,4 +17,10 @@ static_assert(INPUTGEN_GPU_VALUE_GLOBAL_POINTER == 5,
 static_assert(INPUTGEN_GPU_VALUE_ASCENDING == 0x100,
               "pass: ascending flag, added to the integer kind (257)");
 
+// A relation records which of the two pointer kinds its field was first read
+// as, so records hold these numbers: changing one also changes the format.
+static_assert(sizeof(InputGenGPUFactoryPointerRelation) == 24 &&
+                  sizeof(InputGenGPUFactoryPointerRelation::ValueKind) == 4,
+              "record: a relation is six 32-bit words, its kind the fifth");
+
 int main() {}

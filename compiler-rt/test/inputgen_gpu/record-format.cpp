@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 11 record, strict parsing of malformed
+// Pin the exact bytes of a version 13 record, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -62,7 +62,7 @@ static Bytes expectedRecord() {
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
   // Version, teams in X, Y and Z, threads in X, Y and Z, slots.
-  for (uint32_t V : {12, 1, 1, 1, 2, 1, 1, 3})
+  for (uint32_t V : {13, 1, 1, 1, 2, 1, 1, 3})
     put(B, V, 4);
   put(B, 5, 8);                  // Seed.
   put(B, uint64_t(-3), 8);       // IntMin.
@@ -70,9 +70,10 @@ static Bytes expectedRecord() {
   put(B, 0xc030000000000000, 8); // FloatMin, -16.0.
   put(B, 0x4030000000000000, 8); // FloatMax, 16.0.
   // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
-  // offset 0}. The table's other entry is unused.
+  // offset 0}, first read as a generic pointer (kind 4), and a zero reserved
+  // word. The table's other entry is unused.
   putSliceHeader(B, 2);
-  for (uint32_t V : {0, 0, 1, 0, 0, 0, 0, 0})
+  for (uint32_t V : {0, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0})
     put(B, V, 4);
   // Object 0: the pointer field at 0 is excluded, and 8..14 is input.
   // Seed 5 and integers -3 to 20 give thread 0 the values 0 and 14 here, 13 at
@@ -85,7 +86,7 @@ static Bytes expectedRecord() {
   putObject(B, {}); // Never allocated.
   // Thread 1: one object, so no relations, and one input byte.
   putSliceHeader(B, 1);
-  B += Bytes(32, '\0');
+  B += Bytes(48, '\0');
   putObject(B, {{0, Bytes("\x2a", 1)}});
   putObject(B, {});
   putObject(B, {});
@@ -112,11 +113,17 @@ enum : size_t {
   FieldAt = OwnerAt + 4,
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
-  Object0At = OwnerAt + 2 * 16,
+  KindAt = OwnerAt + 16,
+  ReservedAt = OwnerAt + 20,
+  Relation1At = OwnerAt + 24,
+  Object0At = OwnerAt + 2 * 24,
   Object0MaskAt = Object0At + ObjectSize,
+  Object0InputAt = Object0At + 2 * ObjectSize,
+  Object1At = Object0At + 3 * ObjectSize,
+  Object2At = Object0At + 2 * 3 * ObjectSize,
   Slice1At = Object0At + 3 * 3 * ObjectSize,
   Thread1ObjectCountAt = Slice1At + 8,
-  RecordSize = Slice1At + 64 + 3 * 3 * ObjectSize,
+  RecordSize = Slice1At + 80 + 3 * 3 * ObjectSize,
 };
 
 static std::string Path;
@@ -219,6 +226,8 @@ static void checkReplayFactory() {
       Base + sizeof(InputGenGPUFactorySliceHeader));
   assert(Relation->OwnerObject == 0 && Relation->FieldOffset == 0);
   assert(Relation->TargetObject == 1 && Relation->TargetOffset == 0);
+  assert(Relation->ValueKind == INPUTGEN_GPU_VALUE_POINTER &&
+         Relation->Reserved == 0);
 
   const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
                                                        Layout->ObjectBytes, 0);
@@ -373,6 +382,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 9), Invalid);
   rejects(with32(Good, VersionAt, 10), Invalid);
   rejects(with32(Good, VersionAt, 11), Invalid);
+  rejects(with32(Good, VersionAt, 12), Invalid);
   // An integer range whose minimum is above its maximum.
   rejects(with64(Good, IntMinAt, 21), Invalid);
   rejects(with64(Good, IntMaxAt, -4), Invalid);
@@ -423,6 +433,28 @@ static void checkMalformed(const Bytes &Good) {
   assert(createReplayFactory(Name));
   writeFile(Name, with32(Good, TargetOffsetAt, 64));
   assert(createReplayFactory(Name));
+  // A relation's kind is one of the two pointer kinds, and its reserved word is
+  // zero.
+  for (uint32_t Kind : {0, 1, 3, 6, 0x104})
+    rejects(with32(Good, KindAt, Kind), Invalid);
+  rejects(with32(Good, ReservedAt, 1), Invalid);
+  writeFile(Name, with32(Good, KindAt, 5));
+  assert(createReplayFactory(Name));
+
+  // Whatever the writer leaves zero is zero: a data byte that is not input, in
+  // the arguments and past them, the saved input region, a relation entry and
+  // an object slot that are not live (its data, mask and input region), and
+  // the same in the second thread.
+  for (size_t At :
+       {size_t(Object0At + 14), size_t(Object0At + 16), size_t(Object0InputAt),
+        size_t(Object0InputAt + 63), size_t(Object1At + 8), size_t(Relation1At),
+        size_t(Relation1At + 20), size_t(Object2At),
+        size_t(Object2At + ObjectSize), size_t(Object2At + 3 * ObjectSize - 1),
+        size_t(Slice1At + 32 + 47)}) {
+    Bytes Stray = Good;
+    Stray[At] = 1;
+    rejects(Stray, Invalid);
+  }
 
   // Every truncation is an error, wherever it falls.
   for (size_t Size = 0; Size < Good.size(); ++Size) {
@@ -441,6 +473,78 @@ static void checkMalformed(const Bytes &Good) {
   uint64_t HugeObject = 0xfffffff8;
   std::memcpy(&Huge[ObjectBytesAt], &HugeObject, 8);
   rejects(Huge, Invalid);
+}
+
+// What the program's own code can start from, with no callbacks to check it:
+// every recorded pointer field unseen and apart from the others. Checked replay
+// takes the other records too, and reports error 5 on the device.
+static void checkNativeRecords(const Bytes &Good) {
+  std::string Name = Path + ".native";
+  auto Native = [&](const Bytes &B) {
+    writeFile(Name, B);
+    auto R = createReplayFactory(Name);
+    assert(R);
+    Error Failure = checkNativeReplay(R.value());
+    if (Failure)
+      assert(Failure.message().find("device GPU thread 0 has a recorded "
+                                    "pointer field") != std::string::npos);
+    return !Failure;
+  };
+  assert(Native(Good));
+  // The field covers the six input bytes at 8, wholly or in part.
+  assert(!Native(with32(Good, FieldAt, 8)));
+  assert(!Native(with32(Good, FieldAt, 1)));
+
+  // Thread 0 with a third object, whose relation's field is in object 1, and
+  // the first relation's field moved there too: its bytes from 24 on are
+  // unseen. The second field was first read as a global pointer.
+  auto Pair = [&](uint32_t First, uint32_t Second) {
+    Bytes B = with32(with32(Good, ObjectCountAt, 3), OwnerAt, 1);
+    B = with32(B, FieldAt, First);
+    const uint32_t Relation[] = {1, Second, 2, 0, 5, 0};
+    for (size_t I = 0; I < 6; ++I)
+      B = with32(B, Relation1At + 4 * I, Relation[I]);
+    return B;
+  };
+  assert(Native(Pair(24, 32)));
+  assert(Native(Pair(32, 24)));
+  // The same field twice, and fields that share bytes, either way round.
+  assert(!Native(Pair(24, 24)));
+  assert(!Native(Pair(24, 28)));
+  assert(!Native(Pair(31, 24)));
+  // Fields of different owners do not overlap at equal offsets.
+  assert(Native(with32(Pair(24, 24), Relation1At, 2)));
+}
+
+// Both pointer kinds are recorded, for an odd and an even number of relations:
+// every object stays 8-byte aligned, and the record's size is the layout's.
+static void checkPointerKinds() {
+  for (uint32_t Slots : {3, 4}) {
+    auto G = createGenerationFactory({1, 1, 8, Slots});
+    assert(G);
+    Factory F = std::move(G).value();
+    char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+    assert((A - reinterpret_cast<char *>(F.data())) % 8 == 0);
+    auto Load = [](void *P, int Kind) {
+      return *static_cast<char **>(
+          __ig_pre_load(P, 0, 8, 8, Kind, INT64_MIN, INT64_MAX));
+    };
+    char *First = Load(A, INPUTGEN_GPU_VALUE_GLOBAL_POINTER);
+    char *Second = Load(First, INPUTGEN_GPU_VALUE_POINTER);
+    // A later load of another kind reads the field and changes no relation.
+    assert(Load(A, INPUTGEN_GPU_VALUE_POINTER) == First);
+    assert(First == A + 3 * 8 && Second == A + 6 * 8 && !__ig_error_pending());
+    std::string Name = Path + ".kinds";
+    assert(!writeGenerationRecord(Name, F));
+    Bytes Record = readFile(Name);
+    assert(Record.size() == 88 + 32 + 24 * (Slots - 1) + 3 * 8 * Slots);
+    uint32_t Kinds[2];
+    std::memcpy(&Kinds[0], &Record[KindAt], 4);
+    std::memcpy(&Kinds[1], &Record[Relation1At + 16], 4);
+    assert(Kinds[0] == 5 && Kinds[1] == 4);
+    auto R = createReplayFactory(Name);
+    assert(R && !checkNativeReplay(R.value()));
+  }
 }
 
 // A rejected generation neither replaces an existing record nor creates one.
@@ -492,6 +596,16 @@ static void checkRejectedWrites() {
             ->TargetObject = 2;
       },
       "generated an invalid InputGen record");
+  // So would a relation of no pointer kind, or with its reserved word set.
+  auto Relation0 = [](Factory &F) {
+    return reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
+        reinterpret_cast<char *>(sliceHeader(F, 0)) +
+        sizeof(InputGenGPUFactorySliceHeader));
+  };
+  rejectedWrite([&](Factory &F) { Relation0(F)->ValueKind = 1; },
+                "generated an invalid InputGen record");
+  rejectedWrite([&](Factory &F) { Relation0(F)->Reserved = 1; },
+                "generated an invalid InputGen record");
 }
 
 int main(int, char **Argv) {
@@ -502,6 +616,8 @@ int main(int, char **Argv) {
   checkReplayMismatches();
   checkInputKept();
   checkMalformed(Expected);
+  checkNativeRecords(Expected);
+  checkPointerKinds();
   checkRejectedWrites();
   return 0;
 }

@@ -81,6 +81,11 @@ struct Factory {
 
 Result<Factory> createGenerationFactory(const FactoryConfig &Config);
 Result<Factory> createReplayFactory(const std::string &Filename);
+// Whether the program's own code can run on a replay factory without the
+// callbacks. The device then writes every recorded pointer field before the
+// program starts, so each must be unseen, not scalar input, and overlap no
+// other. Checked replay needs no such thing: its callbacks report error 5.
+Error checkNativeReplay(const Factory &Value);
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
 
 // What a thread's ResultBits hold. An integer is already extended to 64 bits.
