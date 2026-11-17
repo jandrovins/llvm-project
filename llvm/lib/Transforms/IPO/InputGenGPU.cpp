@@ -778,7 +778,7 @@ class ReplayRuntime {
 public:
   // Read the runtime and find the functions. False, after a diagnostic, if the
   // file cannot be read or holds something that cannot be copied.
-  bool load(Module &M, InstrumentorIRBuilderTy &IIRB) {
+  bool load(Module &M, InstrumentorIRBuilderTy &IIRB, bool StoresResult) {
     if (InputGenGPURuntimeBitcode.empty())
       return true;
     SMDiagnostic Err;
@@ -803,8 +803,11 @@ public:
         return error(M, "runtime bitcode file '" + InputGenGPURuntimeBitcode +
                             "' does not define '" + Name +
                             "' as the replay image calls it");
-      Functions.insert(Root);
+      // A program without a result has no call that stores one.
+      if (Name != StoreReplayResultName || StoresResult)
+        Functions.insert(Root);
     }
+    NumCalled = Functions.size();
     // The set grows during this walk, so index it rather than iterate.
     for (size_t Index = 0; Index < Functions.size(); ++Index) {
       SmallVector<const Value *> Worklist;
@@ -846,14 +849,15 @@ public:
                                               Intrinsic->getFunctionType(),
                                               Intrinsic->getAttributes())
                             .getCallee();
-    // The three the kernels declared come first. Any other is a helper only
-    // they reach: it becomes internal, under a name the module does not use.
+    // Those the kernels call, and so declared, come first. Any other is a
+    // helper only they reach: it becomes internal, under a name the module does
+    // not use.
     for (auto [Index, Fn] : enumerate(Functions))
-      VMap[Fn] = Index < 3 ? M.getFunction(Fn->getName())
-                           : Function::Create(Fn->getFunctionType(),
-                                              GlobalValue::InternalLinkage,
-                                              Fn->getAddressSpace(),
-                                              Fn->getName(), &M);
+      VMap[Fn] = Index < NumCalled
+                     ? M.getFunction(Fn->getName())
+                     : Function::Create(
+                           Fn->getFunctionType(), GlobalValue::InternalLinkage,
+                           Fn->getAddressSpace(), Fn->getName(), &M);
     for (Function *Fn : Functions) {
       Function *Copy = cast<Function>(VMap[Fn]);
       for (auto [Arg, CopyArg] : zip(Fn->args(), Copy->args())) {
@@ -881,6 +885,7 @@ private:
 
   std::unique_ptr<Module> Runtime;
   SetVector<Function *> Functions;
+  size_t NumCalled = 0;
   SmallSetVector<const Function *, 8> Intrinsics;
 };
 
@@ -1140,7 +1145,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   // functions they call. Everything below is for the generate image.
   if (InputGenGPUImage == ImageKind::Replay) {
     ReplayRuntime Runtime;
-    if (!Runtime.load(M, IIRB))
+    if (!Runtime.load(M, IIRB, !Entry->EntryFn->getReturnType()->isVoidTy()))
       return PreservedAnalyses::all();
     createReplayKernels(M, IIRB, *Entry);
     Runtime.copyInto(M);

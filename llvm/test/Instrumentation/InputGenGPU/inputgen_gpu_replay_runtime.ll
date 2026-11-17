@@ -21,6 +21,14 @@
 ; COPIED: define internal ptr @find_slice(ptr %context)
 ; COPIED-NOT: define
 ;
+; A program without a result stores none, so that function stays out.
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%S/runtimes/inputgen_gpu_replay_rt.ll -inputgen-gpu-entry-function=nothing -S %t/program.ll | FileCheck %s --check-prefix=VOID
+; VOID-NOT: __ig_store_replay_result
+; VOID: define ptx_kernel void @__ig_replay_entry(ptr %context)
+; VOID: call void @nothing(ptr %p) #
+; VOID-NEXT: ret void
+; VOID-NOT: __ig_store_replay_result
+;
 ; A runtime function of the replay image may use neither a global variable,
 ; which every thread of the launch would share, nor a function from outside.
 ; RUN: not opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%t/global.ll -inputgen-gpu-entry-function=entry -S %t/program.ll 2>&1 | FileCheck %s --check-prefix=GLOBAL
@@ -73,6 +81,11 @@ declare ptr @__ig_pre_load(ptr, i32, i64, i64, i32, i64, i64)
 define i32 @entry(ptr %p) {
   %v = load i32, ptr %p, align 4
   ret i32 %v
+}
+
+define void @nothing(ptr %p) {
+  store i32 1, ptr %p, align 4
+  ret void
 }
 
 ;--- taken.ll
