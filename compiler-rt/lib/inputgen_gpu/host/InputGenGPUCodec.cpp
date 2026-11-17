@@ -9,11 +9,13 @@
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
 #include "../inputgen_gpu_runtime_internal.h"
+#include "../inputgen_gpu_value_draw.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -414,6 +416,191 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
                        {Slice.ResultBits[0], Slice.ResultBits[1]}});
   }
   return Results;
+}
+
+namespace {
+
+// Bounds on a layout, which comes from an image: a global may be large, but a
+// layout this big is a broken one.
+constexpr uint64_t MaxGlobalBytes = uint64_t(1) << 30;
+constexpr uint32_t MaxNameBytes = 4096;
+constexpr uint32_t MaxRunsPerGlobal = 1 << 16;
+constexpr uint64_t MaxElements = uint64_t(1) << 26;
+
+// Reads fixed-size records from the front of a layout.
+class LayoutReader {
+public:
+  explicit LayoutReader(const std::vector<uint8_t> &Bytes) : Bytes(Bytes) {}
+
+  template <class T> bool read(T &Value) {
+    if (Bytes.size() - Offset < sizeof(T))
+      return false;
+    std::memcpy(&Value, Bytes.data() + Offset, sizeof(T));
+    Offset += sizeof(T);
+    return true;
+  }
+  // A name of Length bytes, then zeros up to a multiple of 8.
+  bool readName(uint32_t Length, std::string &Name) {
+    uint64_t Padded = (uint64_t(Length) + 7) & ~uint64_t(7);
+    if (Bytes.size() - Offset < Padded)
+      return false;
+    Name.assign(reinterpret_cast<const char *>(Bytes.data() + Offset), Length);
+    for (uint64_t I = Length; I < Padded; ++I)
+      if (Bytes[Offset + I])
+        return false;
+    Offset += Padded;
+    return Name.find('\0') == std::string::npos;
+  }
+  bool atEnd() const { return Offset == Bytes.size(); }
+
+private:
+  const std::vector<uint8_t> &Bytes;
+  size_t Offset = 0;
+};
+
+// The element sizes each kind may have.
+bool isValidElement(uint32_t Kind, uint32_t Size) {
+  switch (Kind) {
+  case INPUTGEN_GPU_VALUE_INTEGER:
+    return Size == 1 || Size == 2 || Size == 4 || Size == 8;
+  case INPUTGEN_GPU_VALUE_FLOAT:
+    return Size == 4;
+  case INPUTGEN_GPU_VALUE_DOUBLE:
+    return Size == 8;
+  case INPUTGEN_GPU_VALUE_POINTER:
+    return Size == 4 || Size == 8;
+  case INPUTGEN_GPU_VALUE_HALF:
+    return Size == 2;
+  case INPUTGEN_GPU_VALUE_INTEGER128:
+    return Size == 16;
+  default:
+    return false;
+  }
+}
+
+Error invalidLayout(const std::string &Why) {
+  return Error("invalid input global layout: " + Why);
+}
+
+// Checks one run against its global, and marks the bytes it covers in Covered,
+// which must not be covered yet.
+Error checkRun(const InputGenGPUGlobalLayoutRun &Run, uint64_t GlobalBytes,
+               std::vector<bool> &Covered, uint64_t &Elements) {
+  if (!Run.Count || Run.Reserved || !isValidElement(Run.Kind, Run.Size))
+    return invalidLayout("a run has no elements or an invalid kind or size");
+  if (Run.RangeMin > Run.RangeMax ||
+      (Run.Kind != INPUTGEN_GPU_VALUE_INTEGER &&
+       (Run.RangeMin != INT64_MIN || Run.RangeMax != INT64_MAX)))
+    return invalidLayout("a run has an invalid range");
+  if (Run.Count > 1 && Run.Stride < Run.Size)
+    return invalidLayout("a run's elements overlap");
+  Elements += Run.Count;
+  if (Elements > MaxElements)
+    return invalidLayout("too many elements");
+  // The last element ends within the global; no product overflows, since
+  // Count is bounded and Stride is checked first.
+  if (Run.Offset > GlobalBytes ||
+      (Run.Count > 1 && Run.Stride > GlobalBytes / (Run.Count - 1)))
+    return invalidLayout("a run lies outside its global");
+  uint64_t Last = Run.Offset + Run.Stride * (Run.Count - 1);
+  if (Last > GlobalBytes || Run.Size > GlobalBytes - Last)
+    return invalidLayout("a run lies outside its global");
+  for (uint64_t I = 0; I < Run.Count; ++I)
+    for (uint64_t B = 0; B < Run.Size; ++B) {
+      uint64_t At = Run.Offset + I * Run.Stride + B;
+      if (Covered[At])
+        return invalidLayout("runs overlap");
+      Covered[At] = true;
+    }
+  return Error();
+}
+
+// The random word of the element at Offset of the global with NameHash. It
+// depends on the launch's seed, not the thread's, so every thread reads the
+// same value.
+uint64_t globalRandom(uint64_t Seed, uint64_t NameHash, uint64_t Offset) {
+  return inputgenGPUMix(inputgenGPUMix(Seed + 0x9e3779b97f4a7c15ULL) ^
+                        inputgenGPUMix(NameHash ^ inputgenGPUMix(Offset)));
+}
+
+// Draws every element of Run into Bytes; pointer elements stay zero.
+Error generateRun(const InputGenGPUGlobalLayoutRun &Run,
+                  const FactoryConfig &Config, const InputGlobal &Global,
+                  std::vector<uint8_t> &Bytes) {
+  if (Run.Kind == INPUTGEN_GPU_VALUE_POINTER)
+    return Error();
+  InputGenGPUValueRanges Ranges = {Config.IntMin, Config.IntMax,
+                                   Config.FloatMin, Config.FloatMax};
+  // A !range is exact: values come from where it meets the integer range, and
+  // from the !range alone when they do not meet.
+  bool HasRange = Run.RangeMin != INT64_MIN || Run.RangeMax != INT64_MAX;
+  int32_t Kind = int32_t(Run.Kind);
+  if (HasRange)
+    Kind |= INPUTGEN_GPU_VALUE_EXACT_HINT;
+  for (uint64_t I = 0; I < Run.Count; ++I) {
+    uint64_t Offset = Run.Offset + I * Run.Stride;
+    uint64_t Bits[2] = {0, 0};
+    if (!inputgenGPUDrawValue(
+            &Ranges, globalRandom(Config.Seed, Global.NameHash, Offset), Offset,
+            Run.Size, Kind, Run.RangeMin, Run.RangeMax, nullptr, 0, Bits))
+      return Error("no value of the ranges fits the " +
+                   std::to_string(Run.Size) + "-byte field at offset " +
+                   std::to_string(Offset) + " of input global '" + Global.Name +
+                   "'");
+    for (uint32_t B = 0; B < Run.Size; ++B)
+      Bytes[Offset + B] = uint8_t(Bits[B / 8] >> (B % 8 * 8));
+  }
+  return Error();
+}
+
+} // namespace
+
+Result<std::vector<InputGlobal>>
+generateInputGlobals(const std::vector<uint8_t> &Layout,
+                     const FactoryConfig &Config) {
+  LayoutReader Reader(Layout);
+  InputGenGPUGlobalLayoutHeader Header;
+  if (!Reader.read(Header) ||
+      Header.Magic != INPUTGEN_GPU_GLOBAL_LAYOUT_MAGIC ||
+      Header.Version != INPUTGEN_GPU_GLOBAL_LAYOUT_VERSION || Header.Reserved)
+    return invalidLayout("bad header");
+  std::vector<InputGlobal> Globals;
+  std::set<std::string> Names;
+  std::set<uint64_t> Hashes;
+  uint64_t Elements = 0;
+  for (uint32_t G = 0; G < Header.GlobalCount; ++G) {
+    InputGenGPUGlobalLayoutEntry Entry;
+    InputGlobal Global;
+    if (!Reader.read(Entry) || !Entry.Size || Entry.Size > MaxGlobalBytes ||
+        !Entry.NameBytes || Entry.NameBytes > MaxNameBytes ||
+        Entry.RunCount > MaxRunsPerGlobal || Entry.Reserved ||
+        (Entry.AddressSpace != 0 && Entry.AddressSpace != 1 &&
+         Entry.AddressSpace != 4) ||
+        !Reader.readName(Entry.NameBytes, Global.Name))
+      return invalidLayout("bad global entry");
+    Global.AddressSpace = Entry.AddressSpace;
+    Global.NameHash =
+        inputgenGPUNameHash(Global.Name.data(), Global.Name.size());
+    if (!Names.insert(Global.Name).second ||
+        !Hashes.insert(Global.NameHash).second)
+      return invalidLayout("two globals share the name or name hash of '" +
+                           Global.Name + "'");
+    Global.Bytes.assign(Entry.Size, 0);
+    std::vector<bool> Covered(Entry.Size);
+    for (uint32_t R = 0; R < Entry.RunCount; ++R) {
+      InputGenGPUGlobalLayoutRun Run;
+      if (!Reader.read(Run))
+        return invalidLayout("truncated");
+      if (Error E = checkRun(Run, Entry.Size, Covered, Elements))
+        return E;
+      if (Error E = generateRun(Run, Config, Global, Global.Bytes))
+        return E;
+    }
+    Globals.push_back(std::move(Global));
+  }
+  if (!Reader.atEnd())
+    return invalidLayout("stray bytes after the last global");
+  return Globals;
 }
 
 } // namespace inputgen_gpu

@@ -242,6 +242,63 @@ enum {
   INPUTGEN_GPU_VALUE_EXACT_HINT = 0x200,
 };
 
+// Input globals. A global the program may read as input, one clang marked
+// externally_initialized (CUDA's __device__ and __constant__) whose initializer
+// is all zeros and that no code the entry reaches may write, is generated on
+// the host before the launch and written into the real global, in every mode.
+// The pass describes each one in the generate image as the byte array named
+// INPUTGEN_GPU_GLOBAL_LAYOUT_NAME: a layout header, then per global an entry,
+// its name padded with zeros to a multiple of 8 bytes, and its runs. LLVM
+// cannot include this header, so inputgen_gpu_globals.ll pins the pass's bytes
+// and global-generation.cpp this format: change both together.
+#define INPUTGEN_GPU_GLOBAL_LAYOUT_NAME "__ig_global_layout"
+#define INPUTGEN_GPU_GLOBAL_LAYOUT_MAGIC 0x4C47474Cu /* "LGGL" */
+#define INPUTGEN_GPU_GLOBAL_LAYOUT_VERSION 1u
+
+typedef struct InputGenGPUGlobalLayoutHeader {
+  uint32_t Magic;
+  uint32_t Version;
+  uint32_t GlobalCount;
+  uint32_t Reserved;
+} InputGenGPUGlobalLayoutHeader;
+
+typedef struct InputGenGPUGlobalLayoutEntry {
+  // The global's size in bytes, its name's length, and its address space.
+  uint64_t Size;
+  uint32_t NameBytes;
+  uint32_t AddressSpace;
+  uint32_t RunCount;
+  uint32_t Reserved;
+} InputGenGPUGlobalLayoutEntry;
+
+// Count elements of Size bytes and kind Kind (INPUTGEN_GPU_VALUE_*: integer,
+// float, double, pointer, half or 128-bit integer) at Offset, Offset + Stride,
+// and so on. An integer element is also kept from RangeMin to RangeMax, both
+// inclusive, which the pass takes from the !range metadata of the field's
+// loads: a value outside would make such a load poison. INT64_MIN to INT64_MAX
+// is no range. Bytes no run covers, and pointer elements, are zero.
+typedef struct InputGenGPUGlobalLayoutRun {
+  uint64_t Offset;
+  uint64_t Stride;
+  uint32_t Count;
+  uint32_t Kind;
+  uint32_t Size;
+  uint32_t Reserved;
+  int64_t RangeMin;
+  int64_t RangeMax;
+} InputGenGPUGlobalLayoutRun;
+
+// The 64-bit FNV-1a hash of a global's name, which identifies it on the device,
+// where the replay setup compares it with the hash the pass compiled in.
+static inline uint64_t inputgenGPUNameHash(const char *Name, uint64_t Bytes) {
+  uint64_t Hash = 0xcbf29ce484222325ULL;
+  for (uint64_t I = 0; I < Bytes; ++I) {
+    Hash ^= (unsigned char)Name[I];
+    Hash *= 0x100000001b3ULL;
+  }
+  return Hash;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

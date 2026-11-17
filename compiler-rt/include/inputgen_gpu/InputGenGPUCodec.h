@@ -109,6 +109,24 @@ struct ThreadResult {
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value);
 
+// An input global: its name, address space and the bytes it starts with.
+struct InputGlobal {
+  std::string Name;
+  uint32_t AddressSpace = 0;
+  uint64_t NameHash = 0;
+  std::vector<uint8_t> Bytes;
+};
+
+// Generates the input globals a generate image's layout describes (the bytes
+// of its __ig_global_layout), from Config's seed and ranges. Every thread reads
+// the same values: they depend on the seed, the global's name and the field's
+// offset, as an unhinted argument scalar of that kind and width would. Fails on
+// a malformed layout, or naming the global when no value of the ranges fits a
+// field.
+Result<std::vector<InputGlobal>>
+generateInputGlobals(const std::vector<uint8_t> &Layout,
+                     const FactoryConfig &Config);
+
 } // namespace inputgen_gpu
 
 #endif // COMPILER_RT_INPUTGEN_GPU_CODEC_H
