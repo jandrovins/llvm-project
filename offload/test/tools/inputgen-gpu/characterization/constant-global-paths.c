@@ -1,0 +1,54 @@
+// Constant global data and function tables stay program supplied. Exercise an
+// interior address through a helper and printf, plus local pointer fields.
+// RUN: %inputgen-gpu-build constant_paths -O0 %s %t.o0
+// RUN: %inputgen-gpu generate %t.o0.generate --num-teams=2 --num-threads=3 --objects-per-thread=1 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu-build constant_paths -O2 %s %t.o2
+// RUN: %inputgen-gpu generate %t.o2.generate --num-teams=2 --num-threads=3 --objects-per-thread=1 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
+// REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
+// GEN-COUNT-6: {{^}}constant=ok{{$}}
+// GEN: {{^}}result[0] = 90{{$}}
+// GEN-NEXT: {{^}}result[1] = 90{{$}}
+// GEN-NEXT: {{^}}result[2] = 90{{$}}
+// GEN-NEXT: {{^}}result[3] = 90{{$}}
+// GEN-NEXT: {{^}}result[4] = 90{{$}}
+// GEN-NEXT: {{^}}result[5] = 90{{$}}
+// GEN-NOT: result[6]
+// REP-COUNT-6: {{^}}constant=ok{{$}}
+// REP: {{^}}replay result[0] = 90{{$}}
+// REP-NEXT: {{^}}replay result[1] = 90{{$}}
+// REP-NEXT: {{^}}replay result[2] = 90{{$}}
+// REP-NEXT: {{^}}replay result[3] = 90{{$}}
+// REP-NEXT: {{^}}replay result[4] = 90{{$}}
+// REP-NEXT: {{^}}replay result[5] = 90{{$}}
+// REP-NOT: result[6]
+
+int printf(const char *, ...);
+typedef int (*Fn)(int);
+static int twice(int x) { return 2 * x; }
+static int thrice(int x) { return 3 * x; }
+static Fn const Table[2] = {twice, thrice};
+static const int Values[] = {31, 47};
+static const char Text[] = "!ok";
+
+static __attribute__((noinline)) int from_slot(const int *volatile *slot) {
+  const int *p = *slot;
+  return p ? *p : 0;
+}
+
+int constant_paths(void) {
+  const int Local = 17;
+  const int *volatile Slot = &Local;
+  int Sum = from_slot(&Slot);
+  Slot = 0;
+  Sum += from_slot(&Slot);
+  Slot = Values + 1;
+  Sum += from_slot(&Slot);
+  Fn A = *(Fn const volatile *)(Table + 0);
+  Fn B = *(Fn const volatile *)(Table + 1);
+  printf("constant=%s\n", Text + 1);
+  return Sum + A(4) + B(6);
+}
