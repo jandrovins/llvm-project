@@ -24,6 +24,9 @@
 // of a launch writes the same value, so a load always sees this launch's
 // factory. Nothing else is published through this word.
 static __attribute__((address_space(1))) uint64_t FactoryContextBits;
+// The generate image's input globals, the same for every thread of a launch.
+static __attribute__((address_space(1))) uint64_t InputGlobalsBits;
+static __attribute__((address_space(1))) uint32_t InputGlobalCount;
 
 // Map this GPU thread's hardware IDs to its slice, giving NumGPUThreads or more
 // when they do not match the factory.
@@ -424,4 +427,53 @@ void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size) {
     return;
   }
   markNotInput(&Access, (int64_t)Size);
+}
+
+void __ig_set_input_globals(const void *Table, uint32_t Count) {
+  __atomic_store_n(&InputGlobalsBits, (uint64_t)(uintptr_t)Table,
+                   __ATOMIC_RELAXED);
+  __atomic_store_n(&InputGlobalCount, Count, __ATOMIC_RELAXED);
+}
+
+// Whether [Begin, Begin + Size) overlaps [Address, Address + Bytes).
+static int overlaps(uint64_t Begin, uint64_t Size, uint64_t Address,
+                    uint64_t Bytes) {
+  return Size && Bytes && Begin < Address + Bytes && Address < Begin + Size;
+}
+
+// Whether Size bytes at Begin overlap an input global, or with Fields only
+// one of its pointer fields.
+static int readsInputGlobal(uint64_t Begin, uint64_t Size, int Fields) {
+  const InputGenGPUInputGlobal *Globals =
+      (const InputGenGPUInputGlobal *)(uintptr_t)__atomic_load_n(
+          &InputGlobalsBits, __ATOMIC_RELAXED);
+  uint32_t Count = __atomic_load_n(&InputGlobalCount, __ATOMIC_RELAXED);
+  for (uint32_t G = 0; G < Count; ++G) {
+    const InputGenGPUInputGlobal *Global = &Globals[G];
+    if (!overlaps(Begin, Size, Global->Address, Global->Size))
+      continue;
+    if (!Fields)
+      return 1;
+    const InputGenGPUPointerRun *Runs =
+        (const InputGenGPUPointerRun *)(uintptr_t)Global->PointerRuns;
+    for (uint32_t R = 0; R < Global->PointerRunCount; ++R)
+      for (uint32_t E = 0; E < Runs[R].Count; ++E)
+        if (overlaps(Begin, Size,
+                     Global->Address + Runs[R].Offset + E * Runs[R].Stride,
+                     Runs[R].Size))
+          return 1;
+  }
+  return 0;
+}
+
+void __ig_check_global_pointer_load(void *Pointer, int64_t Size) {
+  if (readsInputGlobal((uint64_t)(uintptr_t)Pointer, (uint64_t)Size, 0))
+    fail(currentSlice(currentFactory()), INPUTGEN_GPU_FACTORY_ERROR_TYPE,
+         Pointer);
+}
+
+void __ig_check_global_copy(void *Source, int64_t Size, int32_t Strict) {
+  if (readsInputGlobal((uint64_t)(uintptr_t)Source, (uint64_t)Size, !Strict))
+    fail(currentSlice(currentFactory()), INPUTGEN_GPU_FACTORY_ERROR_TYPE,
+         Source);
 }

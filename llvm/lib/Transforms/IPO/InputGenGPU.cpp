@@ -1426,6 +1426,8 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
       if (isa<LoadInst, StoreInst>(I)) {
         if (isInstrumentedAccess(I, Instrumented))
           Guarded.push_back(&I);
+      } else if (isGlobalPointerCheck(I)) {
+        Guarded.push_back(I.getNextNode());
       } else if (isInstrumentedMemset(I, Instrumented) ||
                  isInstrumentedAtomic(I, Instrumented)) {
         Guarded.push_back(&I);
@@ -1498,8 +1500,12 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
     Runtime.copyInto(M);
     return PreservedAnalyses::none();
   }
+  // Before anything moves or lowers the reads they guard.
+  insertGlobalPointerChecks(M, *InputGlobals);
   createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
   emitGlobalLayout(M, *InputGlobals);
+  emitInputGlobalTable(M, *InputGlobals,
+                       *M.getFunction(InputGenGPUEntryPointName));
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.

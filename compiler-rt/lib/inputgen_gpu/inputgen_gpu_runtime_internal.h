@@ -327,6 +327,27 @@ typedef struct InputGenGPUGlobalLayoutRun {
   int64_t RangeMax;
 } InputGenGPUGlobalLayoutRun;
 
+// What the generate image tells the runtime about its input globals, so that a
+// pointer read from one is error 5 (TYPE): a generated global holds no pointer.
+// The pass emits a table of these in global memory and passes it to
+// __ig_set_input_globals; Address is the global's generic address.
+typedef struct InputGenGPUInputGlobal {
+  uint64_t Address;
+  uint64_t Size;
+  // The global's pointer fields, as runs of PointerRunCount, or 0 and 0.
+  uint64_t PointerRuns;
+  uint32_t PointerRunCount;
+  uint32_t Reserved;
+} InputGenGPUInputGlobal;
+
+// Count pointer fields of Size bytes at Offset, Offset + Stride, and so on.
+typedef struct InputGenGPUPointerRun {
+  uint64_t Offset;
+  uint64_t Stride;
+  uint32_t Count;
+  uint32_t Size;
+} InputGenGPUPointerRun;
+
 // The 64-bit FNV-1a hash of a global's name, which identifies it on the device,
 // where the replay setup compares it with the hash the pass compiled in.
 static inline uint64_t inputgenGPUNameHash(const char *Name, uint64_t Bytes) {
@@ -348,6 +369,16 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes);
 // the current slice header, as its low and high words in the slice header's
 // canonical form.
 void __ig_store_result(uint64_t Low, uint64_t High, uint32_t Kind);
+// Gives the runtime the generate image's input globals, Count entries at
+// Table. The entry kernel calls it first; every thread passes the same.
+void __ig_set_input_globals(const void *Table, uint32_t Count);
+// Error 5 when the Size bytes at Pointer, about to be read as a pointer,
+// overlap an input global.
+void __ig_check_global_pointer_load(void *Pointer, int64_t Size);
+// Error 5 when the Size bytes at Source, about to be copied, overlap an input
+// global: any of its bytes when Strict, as when the copy may be read as a
+// pointer, and otherwise one of its pointer fields.
+void __ig_check_global_copy(void *Source, int64_t Size, int32_t Strict);
 // Reports whether the current GPU thread has recorded a callback error.
 int32_t __ig_error_pending(void);
 // The replay image's kernels call the next three and no other function.

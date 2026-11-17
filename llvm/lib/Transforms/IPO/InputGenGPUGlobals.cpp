@@ -10,12 +10,15 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
@@ -48,6 +51,19 @@ constexpr uint64_t MaxGlobalBytes = uint64_t(1) << 30;
 // written.
 constexpr unsigned WalkBudget = 4096;
 
+// Whether a value of this type holds a pointer.
+bool containsPointer(Type *Ty) {
+  if (Ty->isPointerTy())
+    return true;
+  if (auto *VTy = dyn_cast<VectorType>(Ty))
+    return VTy->getElementType()->isPointerTy();
+  if (auto *ATy = dyn_cast<ArrayType>(Ty))
+    return containsPointer(ATy->getElementType());
+  if (auto *STy = dyn_cast<StructType>(Ty))
+    return any_of(STy->elements(), containsPointer);
+  return false;
+}
+
 bool warn(LLVMContext &Ctx, const Twine &Message) {
   Ctx.diagnose(DiagnosticInfoInstrumentation(Message, DS_Warning));
   return false;
@@ -79,8 +95,10 @@ public:
       : GV(GV), Reached(Reached), DL(GV.getDataLayout()) {}
 
   // Whether code the entry reaches may write the global, collecting the
-  // ranges of the loads that may read it.
-  bool mayBeWritten(SmallVectorImpl<RangedLoad> &Ranges) {
+  // ranges of the loads that may read it, and its pointer reads.
+  bool mayBeWritten(SmallVectorImpl<RangedLoad> &Ranges,
+                    SmallVectorImpl<Instruction *> &PointerReads) {
+    this->PointerReads = &PointerReads;
     push(&GV, Holds::Candidate, {true, 0, 0});
     while (!Worklist.empty()) {
       auto [V, Kind, Where] = Worklist.pop_back_val();
@@ -203,6 +221,8 @@ private:
     if (!isReached(*I))
       return false;
     if (auto *Load = dyn_cast<LoadInst>(I)) {
+      if (containsPointer(Load->getType()))
+        PointerReads->push_back(const_cast<LoadInst *>(Load));
       if (auto *Range = Load->getMetadata(LLVMContext::MD_range);
           Range && Load->getType()->isIntegerTy() &&
           Load->getType()->getIntegerBitWidth() <= 64) {
@@ -241,9 +261,13 @@ private:
       push(Slot, Holds::Holder, {});
       return false;
     }
-    if (auto *Transfer = dyn_cast<MemTransferInst>(I))
+    if (auto *Transfer = dyn_cast<MemTransferInst>(I)) {
       // Reading the global's bytes; writing into it is a write.
-      return U.getOperandNo() != 1 || Transfer->getRawDest() == U.get();
+      if (U.getOperandNo() != 1 || Transfer->getRawDest() == U.get())
+        return true;
+      PointerReads->push_back(const_cast<MemTransferInst *>(Transfer));
+      return false;
+    }
     if (auto *Call = dyn_cast<CallBase>(I)) {
       Function *Callee = Call->getCalledFunction();
       if (!Callee || Callee->isDeclaration() || !Reached.contains(Callee) ||
@@ -299,6 +323,7 @@ private:
   SmallVector<Item, 16> Worklist;
   DenseSet<std::pair<const Value *, unsigned>> Seen;
   unsigned Visited = 0;
+  SmallVectorImpl<Instruction *> *PointerReads = nullptr;
 };
 
 // Appends the runs of a value of type Ty at Base. False for a type the host
@@ -446,9 +471,13 @@ inputgengpu::findInputGlobals(Module &M, const FunctionSet &Reached,
     if (!isInputCandidate(GV))
       continue;
     SmallVector<RangedLoad, 4> Ranges;
-    if (WriteAnalysis(GV, Reached).mayBeWritten(Ranges))
+    SmallVector<Instruction *, 4> PointerReads;
+    if (WriteAnalysis(GV, Reached).mayBeWritten(Ranges, PointerReads))
       continue;
-    InputGlobal Global{&GV, DL.getTypeAllocSize(GV.getValueType()), {}};
+    InputGlobal Global{&GV,
+                       DL.getTypeAllocSize(GV.getValueType()),
+                       {},
+                       std::move(PointerReads)};
     uint64_t Elements = 0;
     bool Described = Global.Size && Global.Size <= MaxGlobalBytes &&
                      describeType(GV.getValueType(), 0, DL, Global.Runs);
@@ -514,4 +543,186 @@ void inputgengpu::emitGlobalLayout(Module &M, ArrayRef<InputGlobal> Globals) {
   // Exported, so that the host finds it by name on every target.
   Layout->setVisibility(GlobalValue::ProtectedVisibility);
   Layout->setAlignment(Align(8));
+}
+
+namespace {
+
+constexpr StringLiteral CheckPointerLoadName = "__ig_check_global_pointer_load";
+constexpr StringLiteral CheckCopyName = "__ig_check_global_copy";
+
+// The offsets and sizes of the pointers a value of type Ty holds at Base.
+void pointerElements(Type *Ty, uint64_t Base, const DataLayout &DL,
+                     SmallVectorImpl<std::pair<uint64_t, uint64_t>> &Out) {
+  if (Ty->isPointerTy()) {
+    Out.push_back({Base, DL.getTypeStoreSize(Ty)});
+    return;
+  }
+  if (auto *VTy = dyn_cast<FixedVectorType>(Ty)) {
+    uint64_t Size = DL.getTypeStoreSize(VTy->getElementType());
+    if (VTy->getElementType()->isPointerTy())
+      for (unsigned I = 0; I < VTy->getNumElements(); ++I)
+        Out.push_back({Base + I * Size, Size});
+    return;
+  }
+  if (auto *ATy = dyn_cast<ArrayType>(Ty)) {
+    uint64_t Stride = DL.getTypeAllocSize(ATy->getElementType());
+    for (uint64_t I = 0; I < ATy->getNumElements(); ++I)
+      pointerElements(ATy->getElementType(), Base + I * Stride, DL, Out);
+    return;
+  }
+  if (auto *STy = dyn_cast<StructType>(Ty)) {
+    const StructLayout *Layout = DL.getStructLayout(STy);
+    for (unsigned I = 0; I < STy->getNumElements(); ++I)
+      pointerElements(STy->getElementType(I),
+                      Base + Layout->getElementOffset(I), DL, Out);
+  }
+}
+
+// Whether the memory a copy writes may later be read as a pointer: unless it
+// is a local whose every use, through GEPs and casts, is a store into it, a
+// lifetime marker, a load of a type without pointers, or a copy out of it into
+// memory of which the same holds, within a few copies.
+bool mayBeReadAsPointer(const Value *Dest, unsigned Depth = 4) {
+  SmallVector<const Value *> Objects;
+  getUnderlyingObjects(Dest, Objects);
+  for (const Value *Object : Objects) {
+    if (!isa<AllocaInst>(Object))
+      return true;
+    SmallVector<const Value *> Worklist = {Object};
+    SmallPtrSet<const Value *, 8> Visited = {Object};
+    while (!Worklist.empty()) {
+      const Value *Address = Worklist.pop_back_val();
+      for (const Use &U : Address->uses()) {
+        const User *R = U.getUser();
+        if (auto *Load = dyn_cast<LoadInst>(R)) {
+          if (containsPointer(Load->getType()))
+            return true;
+          continue;
+        }
+        if (isa<StoreInst>(R)) {
+          if (U.getOperandNo() != StoreInst::getPointerOperandIndex())
+            return true;
+          continue;
+        }
+        if (isa<LifetimeIntrinsic>(R))
+          continue;
+        if (auto *Transfer = dyn_cast<MemTransferInst>(R)) {
+          if (U.getOperandNo() == 0)
+            continue;
+          if (!Depth || mayBeReadAsPointer(Transfer->getRawDest(), Depth - 1))
+            return true;
+          continue;
+        }
+        if (isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst>(R)) {
+          if (Visited.insert(R).second)
+            Worklist.push_back(R);
+          continue;
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Value *genericAddress(IRBuilder<> &IRB, Value *Pointer) {
+  return IRB.CreatePointerBitCastOrAddrSpaceCast(Pointer, IRB.getPtrTy());
+}
+
+} // namespace
+
+void inputgengpu::insertGlobalPointerChecks(Module &M,
+                                            ArrayRef<InputGlobal> Globals) {
+  LLVMContext &Ctx = M.getContext();
+  const DataLayout &DL = M.getDataLayout();
+  Type *PtrTy = PointerType::get(Ctx, 0);
+  Type *Int64Ty = Type::getInt64Ty(Ctx);
+  FunctionCallee CheckLoad = M.getOrInsertFunction(
+      CheckPointerLoadName, Type::getVoidTy(Ctx), PtrTy, Int64Ty);
+  FunctionCallee CheckCopy =
+      M.getOrInsertFunction(CheckCopyName, Type::getVoidTy(Ctx), PtrTy, Int64Ty,
+                            Type::getInt32Ty(Ctx));
+  SmallPtrSet<Instruction *, 8> Done;
+  for (const InputGlobal &Global : Globals)
+    for (Instruction *Read : Global.PointerReads) {
+      if (!Done.insert(Read).second)
+        continue;
+      IRBuilder<> IRB(Read);
+      if (auto *Load = dyn_cast<LoadInst>(Read)) {
+        SmallVector<std::pair<uint64_t, uint64_t>, 4> Pointers;
+        pointerElements(Load->getType(), 0, DL, Pointers);
+        Value *Base = genericAddress(IRB, Load->getPointerOperand());
+        for (auto [Offset, Size] : Pointers)
+          IRB.CreateCall(CheckLoad, {IRB.CreateConstInBoundsGEP1_64(
+                                         IRB.getInt8Ty(), Base, Offset),
+                                     IRB.getInt64(Size)});
+        continue;
+      }
+      auto *Transfer = cast<MemTransferInst>(Read);
+      IRB.CreateCall(
+          CheckCopy,
+          {genericAddress(IRB, Transfer->getRawSource()),
+           IRB.CreateZExtOrTrunc(Transfer->getLength(), Int64Ty),
+           IRB.getInt32(mayBeReadAsPointer(Transfer->getRawDest()))});
+    }
+}
+
+void inputgengpu::emitInputGlobalTable(Module &M, ArrayRef<InputGlobal> Globals,
+                                       Function &EntryPoint) {
+  LLVMContext &Ctx = M.getContext();
+  Type *PtrTy = PointerType::get(Ctx, 0);
+  Type *Int64Ty = Type::getInt64Ty(Ctx);
+  Type *Int32Ty = Type::getInt32Ty(Ctx);
+  // InputGenGPUInputGlobal and InputGenGPUPointerRun.
+  auto *EntryTy =
+      StructType::get(Ctx, {PtrTy, Int64Ty, PtrTy, Int32Ty, Int32Ty});
+  auto *RunTy = StructType::get(Ctx, {Int64Ty, Int64Ty, Int32Ty, Int32Ty});
+  // In global memory, as the hint candidates are.
+  auto Emit = [&](Constant *Init, StringRef Name) -> Constant * {
+    auto *Global = new GlobalVariable(
+        M, Init->getType(), /*isConstant=*/true, GlobalValue::PrivateLinkage,
+        Init, Name, nullptr, GlobalValue::NotThreadLocal, /*AddressSpace=*/1);
+    Global->setAlignment(Align(8));
+    return ConstantExpr::getAddrSpaceCast(Global, PtrTy);
+  };
+  SmallVector<Constant *> Entries;
+  for (const InputGlobal &Global : Globals) {
+    SmallVector<Constant *> Runs;
+    for (const GlobalRun &Run : Global.Runs)
+      if (Run.Kind == PointerKind)
+        Runs.push_back(
+            ConstantStruct::get(RunTy, {ConstantInt::get(Int64Ty, Run.Offset),
+                                        ConstantInt::get(Int64Ty, Run.Stride),
+                                        ConstantInt::get(Int32Ty, Run.Count),
+                                        ConstantInt::get(Int32Ty, Run.Size)}));
+    Constant *RunTable =
+        Runs.empty()
+            ? Constant::getNullValue(PtrTy)
+            : Emit(ConstantArray::get(ArrayType::get(RunTy, Runs.size()), Runs),
+                   "inputgen.pointer_runs");
+    Entries.push_back(ConstantStruct::get(
+        EntryTy,
+        {ConstantExpr::getPointerBitCastOrAddrSpaceCast(Global.Global, PtrTy),
+         ConstantInt::get(Int64Ty, Global.Size), RunTable,
+         ConstantInt::get(Int32Ty, Runs.size()),
+         ConstantInt::get(Int32Ty, 0)}));
+  }
+  Constant *Table =
+      Entries.empty()
+          ? Constant::getNullValue(PtrTy)
+          : Emit(ConstantArray::get(ArrayType::get(EntryTy, Entries.size()),
+                                    Entries),
+                 "inputgen.input_globals");
+  FunctionCallee SetInputGlobals = M.getOrInsertFunction(
+      "__ig_set_input_globals", Type::getVoidTy(Ctx), PtrTy, Int32Ty);
+  IRBuilder<> IRB(&*EntryPoint.getEntryBlock().getFirstInsertionPt());
+  IRB.CreateCall(SetInputGlobals,
+                 {Table, ConstantInt::get(Int32Ty, Globals.size())});
+}
+
+bool inputgengpu::isGlobalPointerCheck(const Instruction &I) {
+  auto *Call = dyn_cast<CallInst>(&I);
+  Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+  return Callee && (Callee->getName() == CheckPointerLoadName ||
+                    Callee->getName() == CheckCopyName);
 }

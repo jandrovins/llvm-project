@@ -33,7 +33,9 @@
 
 namespace llvm {
 
+class Function;
 class GlobalVariable;
+class Instruction;
 class Module;
 
 namespace inputgengpu {
@@ -56,6 +58,10 @@ struct InputGlobal {
   GlobalVariable *Global;
   uint64_t Size;
   SmallVector<GlobalRun, 4> Runs;
+  // The loads of a type holding a pointer, and the copies, that may read the
+  // global's bytes, in the functions the entry reaches. A generated global
+  // holds no pointer, so each gets a run-time check.
+  SmallVector<Instruction *, 4> PointerReads;
 };
 
 // The input globals of the module, in module order, given the functions the
@@ -71,6 +77,22 @@ uint64_t globalNameHash(StringRef Name);
 // constant byte array __ig_global_layout, which the host reads by name. Emitted
 // even when there is no input global, so that the host always finds it.
 void emitGlobalLayout(Module &M, ArrayRef<InputGlobal> Globals);
+
+// Puts a check before each pointer read of an input global, in the generate
+// image: __ig_check_global_pointer_load for each pointer a load reads, and
+// __ig_check_global_copy for a copy, strict when what it writes may be read as
+// a pointer. Each is error 5 when it reads an input global's bytes as a
+// pointer. Before the instrumentation, so the checks see the program's own
+// addresses.
+void insertGlobalPointerChecks(Module &M, ArrayRef<InputGlobal> Globals);
+
+// Emits the table of the input globals and their pointer fields that the
+// checks read, and passes it to the runtime first thing in the entry kernel.
+void emitInputGlobalTable(Module &M, ArrayRef<InputGlobal> Globals,
+                          Function &EntryPoint);
+
+// Whether a call is one of the checks above, after which an error check goes.
+bool isGlobalPointerCheck(const Instruction &I);
 
 } // end namespace inputgengpu
 } // end namespace llvm
