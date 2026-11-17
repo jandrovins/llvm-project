@@ -69,12 +69,14 @@ bool warn(LLVMContext &Ctx, const Twine &Message) {
   return false;
 }
 
-// One signed interval inside a !range, so that every value of it satisfies
-// the metadata: a !range may list several pieces, and the hull of two would
-// hold the gap between them. The piece holding 0, else the lowest. A piece
+// Signed intervals, ascending and disjoint, a value must lie in one of.
+using IntervalSet = SmallVector<std::pair<int64_t, int64_t>, 2>;
+
+// The values a !range allows, as signed intervals: the metadata may list
+// several pieces, and the hull of two would hold the gap between them. A piece
 // that wraps around the signed limits counts as its two halves.
-std::pair<int64_t, int64_t> rangeInterval(const MDNode &Range) {
-  SmallVector<std::pair<int64_t, int64_t>, 4> Pieces;
+IntervalSet rangePieces(const MDNode &Range) {
+  IntervalSet Pieces;
   for (unsigned I = 0; I + 1 < Range.getNumOperands(); I += 2) {
     ConstantRange Piece(
         mdconst::extract<ConstantInt>(Range.getOperand(I))->getValue(),
@@ -91,11 +93,28 @@ std::pair<int64_t, int64_t> rangeInterval(const MDNode &Range) {
     Pieces.push_back({APInt::getSignedMinValue(Bits).getSExtValue(),
                       (Piece.getUpper() - 1).getSExtValue()});
   }
-  assert(!Pieces.empty() && "the verifier requires a piece");
-  for (auto Piece : Pieces)
+  sort(Pieces);
+  return Pieces;
+}
+
+// The values both sets allow.
+IntervalSet intersect(const IntervalSet &A, const IntervalSet &B) {
+  IntervalSet Both;
+  for (auto [ALo, AHi] : A)
+    for (auto [BLo, BHi] : B)
+      if (std::max(ALo, BLo) <= std::min(AHi, BHi))
+        Both.push_back({std::max(ALo, BLo), std::min(AHi, BHi)});
+  sort(Both);
+  return Both;
+}
+
+// The one interval of a nonempty set a run keeps to: the piece holding 0, else
+// the lowest. Every value of it satisfies every load's !range.
+std::pair<int64_t, int64_t> chooseInterval(const IntervalSet &Set) {
+  for (auto Piece : Set)
     if (Piece.first <= 0 && 0 <= Piece.second)
       return Piece;
-  return *min_element(Pieces);
+  return Set.front();
 }
 
 // Where a value that holds an address into the global may point: at a known
@@ -110,7 +129,7 @@ struct OffsetInfo {
 struct RangedLoad {
   OffsetInfo Where;
   uint64_t Size;
-  int64_t Min, Max;
+  IntervalSet Allowed;
 };
 
 // What a value in the walk holds: an address into the candidate global, or
@@ -255,9 +274,8 @@ private:
       if (auto *Range = Load->getMetadata(LLVMContext::MD_range);
           Range && Load->getType()->isIntegerTy() &&
           Load->getType()->getIntegerBitWidth() <= 64) {
-        auto [Min, Max] = rangeInterval(*Range);
         Ranges.push_back(
-            {Where, DL.getTypeStoreSize(Load->getType()), Min, Max});
+            {Where, DL.getTypeStoreSize(Load->getType()), rangePieces(*Range)});
       }
       return false;
     }
@@ -475,15 +493,20 @@ bool applyRanges(const GlobalRun &Run, ArrayRef<RangedLoad> Ranges,
     Out.push_back(Run);
     return true;
   }
-  auto Narrow = [](int64_t &Min, int64_t &Max, const RangedLoad &Load) {
-    Min = std::max(Min, Load.Min);
-    Max = std::min(Max, Load.Max);
+  // The values every given load allows, and the interval chosen from them,
+  // or false when no value satisfies them all.
+  auto Keep = [](GlobalRun &Target, ArrayRef<const RangedLoad *> From) {
+    IntervalSet Allowed = From.front()->Allowed;
+    for (const RangedLoad *Load : From.drop_front())
+      Allowed = intersect(Allowed, Load->Allowed);
+    if (Allowed.empty())
+      return false;
+    std::tie(Target.RangeMin, Target.RangeMax) = chooseInterval(Allowed);
+    return true;
   };
-  // Usually every range meets every other: then the whole run keeps to them.
+  // Usually some value satisfies every load: then the whole run keeps to it.
   GlobalRun Whole = Run;
-  for (const RangedLoad *Load : Loads)
-    Narrow(Whole.RangeMin, Whole.RangeMax, *Load);
-  if (Whole.RangeMin <= Whole.RangeMax) {
+  if (Keep(Whole, Loads)) {
     Out.push_back(Whole);
     return true;
   }
@@ -496,10 +519,11 @@ bool applyRanges(const GlobalRun &Run, ArrayRef<RangedLoad> Ranges,
     GlobalRun Element = Run;
     Element.Offset = Run.Offset + E * Run.Stride;
     Element.Count = 1;
+    SmallVector<const RangedLoad *, 4> Reading;
     for (const RangedLoad *Load : Loads)
       if (mayRead(Load->Where, Element.Offset))
-        Narrow(Element.RangeMin, Element.RangeMax, *Load);
-    if (Element.RangeMin > Element.RangeMax)
+        Reading.push_back(Load);
+    if (!Reading.empty() && !Keep(Element, Reading))
       return false;
     if (Out.size() > First) {
       GlobalRun &Last = Out.back();
