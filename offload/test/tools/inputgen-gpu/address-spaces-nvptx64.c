@@ -11,15 +11,31 @@
 //
 // RUN: %inputgen-gpu-build global_access -O2 %s %t
 // RUN: %inputgen-gpu generate %t.generate --int-min=7 --int-max=7 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.generate --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build global_access -O0 %s %t.o0
 // RUN: %inputgen-gpu generate %t.o0.generate --int-min=7 --int-max=7 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu generate %t.generate --seed=3 --num-threads=4 --inputgen-data=%t.seeded > %t.seeded.generate
-// RUN: %inputgen-gpu replay %t.generate --inputgen-data=%t.seeded > %t.seeded.replay
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data=%t.seeded > %t.seeded.replay
 // RUN: sed -e '/^serialized input = /d' %t.seeded.generate > %t.seeded.generate.results
 // RUN: sed -e 's/^replay //' %t.seeded.replay > %t.seeded.replay.results
 // RUN: cmp %t.seeded.generate.results %t.seeded.replay.results
+//
+// The replay image is the program's own code, so it keeps the non-coherent
+// load clang emits for __ldg, which the generate image had to give up.
+// RUN: grep -q 'ld.global.nc' %t.replay.ptx
+// RUN: not grep 'ld.global.nc' %t.generate.ptx
+//
+// A pointer field the program reads through such a load must be in place
+// before the launch that runs the program, which the replay image's setup
+// kernel sees to in a launch of its own: 7 + 10 * 7.
+// RUN: %inputgen-gpu-build invariant_field -O0 %S/Inputs/invariant-pointer-field.ll %t.field
+// RUN: grep -q 'ld.global.nc.b64' %t.field.replay.ptx
+// RUN: %inputgen-gpu generate %t.field.generate --int-min=7 --int-max=7 | FileCheck %s --check-prefix=FIELD-GEN
+// RUN: %inputgen-gpu replay %t.field.replay | FileCheck %s --check-prefix=FIELD-REP
+// RUN: %inputgen-gpu replay-checked %t.field.generate | FileCheck %s --check-prefix=FIELD-REP
 //
 // RUN: %inputgen-gpu-build overrun -O2 %s %t.overrun
 // RUN: %not %inputgen-gpu generate %t.overrun.generate --inputgen-data=%t.overrun.record 2>&1 | FileCheck %s --check-prefix=PAST-OBJECT
@@ -27,6 +43,8 @@
 //
 // GEN: {{^}}result[0] = 1000521{{$}}
 // REP: {{^}}replay result[0] = 1000521{{$}}
+// FIELD-GEN: {{^}}result[0] = 77{{$}}
+// FIELD-REP: {{^}}replay result[0] = 77{{$}}
 // PAST-OBJECT: device GPU thread 0 reported InputGen factory error 3
 
 typedef __attribute__((address_space(1))) int GlobalInt;

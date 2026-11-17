@@ -5,7 +5,7 @@
 //
 // RUN: %inputgen-gpu-build histogram -O0 %s %t
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-threads=4 --object-bytes=2048 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=4 --object-bytes=2048
 // RUN: cmp %t.inputgen %t.again
 //

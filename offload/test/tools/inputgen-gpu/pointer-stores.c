@@ -4,12 +4,14 @@
 // initial relation of the field cannot give.
 // RUN: %inputgen-gpu-build pointer_stores -O0 %s %t.o0
 // RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --objects-per-thread=6 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --objects-per-thread=6 --inputgen-data=%t.o0.again
 // RUN: cmp %t.o0.record %t.o0.again
 // RUN: %inputgen-gpu-build pointer_stores -O2 %s %t.o2
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --objects-per-thread=6 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 //
 // A field only partly written has no pointer value: error 5 in generate, and
 // in replay of a record from an entry with the same arguments.
@@ -17,7 +19,7 @@
 // RUN: %inputgen-gpu-build half_written -O0 %s %t.half
 // RUN: %inputgen-gpu generate --seed=0 %t.record.generate --inputgen-data=%t.half.record | FileCheck %s --check-prefix=RECORD
 // RUN: %not %inputgen-gpu generate --seed=0 %t.half.generate --inputgen-data=%t.unused 2>&1 | FileCheck %s --check-prefix=TYPE
-// RUN: %not %inputgen-gpu replay %t.half.generate --inputgen-data=%t.half.record 2>&1 | FileCheck %s --check-prefix=TYPE
+// RUN: %not %inputgen-gpu replay-checked %t.half.generate --inputgen-data=%t.half.record 2>&1 | FileCheck %s --check-prefix=TYPE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 31{{$}}
 // REP: {{^}}replay result[0] = 31{{$}}

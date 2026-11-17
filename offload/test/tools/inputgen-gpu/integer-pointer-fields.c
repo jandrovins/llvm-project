@@ -5,22 +5,22 @@
 // so a later pointer load of it is error 5.
 // RUN: %inputgen-gpu-build integer_pointer_fields -O0 %s %t.o0
 // RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build integer_pointer_fields -O2 %s %t.o2
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 //
 // At -O2 the copy of a struct holding one pointer is a 64-bit integer load and
 // store tagged as a pointer; the load gives the field its object.
 // RUN: %inputgen-gpu-build copied_pointer -O2 %s %t.copy
 // RUN: %inputgen-gpu generate --seed=0 %t.copy.generate --inputgen-data=%t.copy.record | FileCheck %s --check-prefix=COPY
-// RUN: %inputgen-gpu replay %t.copy.generate --inputgen-data=%t.copy.record | FileCheck %s --check-prefix=COPY-REP
+// RUN: %inputgen-gpu replay %t.copy.replay --inputgen-data=%t.copy.record | FileCheck %s --check-prefix=COPY-REP
 //
 // RUN: %inputgen-gpu-build integer_then_pointer_record -O0 %s %t.record
 // RUN: %inputgen-gpu-build integer_then_pointer -O0 %s %t.type
 // RUN: %inputgen-gpu generate --seed=0 %t.record.generate --inputgen-data=%t.type.record | FileCheck %s --check-prefix=RECORD
 // RUN: %not %inputgen-gpu generate --seed=0 %t.type.generate --inputgen-data=%t.unused 2>&1 | FileCheck %s --check-prefix=TYPE
-// RUN: %not %inputgen-gpu replay %t.type.generate --inputgen-data=%t.type.record 2>&1 | FileCheck %s --check-prefix=TYPE
+// RUN: %not %inputgen-gpu replay-checked %t.type.generate --inputgen-data=%t.type.record 2>&1 | FileCheck %s --check-prefix=TYPE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 7{{$}}
 // REP: {{^}}replay result[0] = 7{{$}}

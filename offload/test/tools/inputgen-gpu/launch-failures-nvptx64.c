@@ -48,9 +48,9 @@
 //
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 //
-// FAULT: {{^}}llvm-inputgen-gpu: error: failed to launch entry kernel '__ig_entry': {{.*}}illegal memory access
+// FAULT: {{^}}llvm-inputgen-gpu: error: failed to launch kernel '__ig_entry': {{.*}}illegal memory access
 // NO-ENTRY: {{^}}llvm-inputgen-gpu: error: failed to find kernel '__ig_entry' in image '{{.*}}.no-entry.image': {{.*}}named symbol not found
-// REJECTED: {{^}}llvm-inputgen-gpu: error: failed to launch entry kernel '__ig_entry': {{.*}}invalid argument
+// REJECTED: {{^}}llvm-inputgen-gpu: error: failed to launch kernel '__ig_entry': {{.*}}invalid argument
 // NO-DEVICE: {{^}}llvm-inputgen-gpu: error: no device is compatible with image
 
 int fault(int *P) { return *(volatile int *)0x10 + *P; }

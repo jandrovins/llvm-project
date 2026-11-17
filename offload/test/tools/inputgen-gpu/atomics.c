@@ -15,18 +15,20 @@
 //
 // RUN: %inputgen-gpu-build atomics -O2 %s %t
 // RUN: %inputgen-gpu generate %t.generate --int-min=7 --int-max=7 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.generate --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build atomics -O0 %s %t.o0
 // RUN: %inputgen-gpu generate %t.o0.generate --int-min=7 --int-max=7 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu generate %t.generate --seed=5 --num-threads=4 --inputgen-data=%t.seeded > %t.seeded.generate
-// RUN: %inputgen-gpu replay %t.generate --inputgen-data=%t.seeded > %t.seeded.replay
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data=%t.seeded > %t.seeded.replay
 // RUN: sed -e '/^serialized input = /d' %t.seeded.generate > %t.seeded.generate.results
 // RUN: sed -e 's/^replay //' %t.seeded.replay > %t.seeded.replay.results
 // RUN: cmp %t.seeded.generate.results %t.seeded.replay.results
 //
 // RUN: %inputgen-gpu-build atomics_more -O2 %s %t.more
-// RUN: %not %inputgen-gpu replay %t.more.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=UNRECORDED
+// RUN: %not %inputgen-gpu replay-checked %t.more.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=UNRECORDED
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
 // GEN: {{^}}result[0] = 71001200007070405{{$}}

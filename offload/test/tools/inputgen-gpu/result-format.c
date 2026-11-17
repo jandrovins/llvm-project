@@ -5,22 +5,22 @@
 // Seed 0 gives every argument the integer 5 or the floating-point 7.6875.
 // RUN: %inputgen-gpu-build negative -O0 %s %t.negative
 // RUN: %inputgen-gpu generate --seed=0 %t.negative.generate --inputgen-data=%t.negative.record | FileCheck %s --check-prefix=NEGATIVE-GEN
-// RUN: %inputgen-gpu replay %t.negative.generate --inputgen-data=%t.negative.record | FileCheck %s --check-prefix=NEGATIVE-REP
+// RUN: %inputgen-gpu replay %t.negative.replay --inputgen-data=%t.negative.record | FileCheck %s --check-prefix=NEGATIVE-REP
 // RUN: %inputgen-gpu-build wrapped -O0 %s %t.wrapped
 // RUN: %inputgen-gpu generate --seed=0 %t.wrapped.generate --inputgen-data=%t.wrapped.record | FileCheck %s --check-prefix=WRAPPED-GEN
-// RUN: %inputgen-gpu replay %t.wrapped.generate --inputgen-data=%t.wrapped.record | FileCheck %s --check-prefix=WRAPPED-REP
+// RUN: %inputgen-gpu replay %t.wrapped.replay --inputgen-data=%t.wrapped.record | FileCheck %s --check-prefix=WRAPPED-REP
 // RUN: %inputgen-gpu-build narrow -O0 %s %t.narrow
 // RUN: %inputgen-gpu generate --seed=0 %t.narrow.generate --inputgen-data=%t.narrow.record | FileCheck %s --check-prefix=NARROW-GEN
-// RUN: %inputgen-gpu replay %t.narrow.generate --inputgen-data=%t.narrow.record | FileCheck %s --check-prefix=NARROW-REP
+// RUN: %inputgen-gpu replay %t.narrow.replay --inputgen-data=%t.narrow.record | FileCheck %s --check-prefix=NARROW-REP
 // RUN: %inputgen-gpu-build small -O0 %s %t.small
 // RUN: %inputgen-gpu generate --seed=0 %t.small.generate --inputgen-data=%t.small.record | FileCheck %s --check-prefix=SMALL-GEN
-// RUN: %inputgen-gpu replay %t.small.generate --inputgen-data=%t.small.record | FileCheck %s --check-prefix=SMALL-REP
+// RUN: %inputgen-gpu replay %t.small.replay --inputgen-data=%t.small.record | FileCheck %s --check-prefix=SMALL-REP
 // RUN: %inputgen-gpu-build tenth -O0 %s %t.tenth
 // RUN: %inputgen-gpu generate --seed=0 %t.tenth.generate --inputgen-data=%t.tenth.record | FileCheck %s --check-prefix=TENTH-GEN
-// RUN: %inputgen-gpu replay %t.tenth.generate --inputgen-data=%t.tenth.record | FileCheck %s --check-prefix=TENTH-REP
+// RUN: %inputgen-gpu replay %t.tenth.replay --inputgen-data=%t.tenth.record | FileCheck %s --check-prefix=TENTH-REP
 // RUN: %inputgen-gpu-build precise -O0 %s %t.precise
 // RUN: %inputgen-gpu generate --seed=0 %t.precise.generate --inputgen-data=%t.precise.record | FileCheck %s --check-prefix=PRECISE-GEN
-// RUN: %inputgen-gpu replay %t.precise.generate --inputgen-data=%t.precise.record | FileCheck %s --check-prefix=PRECISE-REP
+// RUN: %inputgen-gpu replay %t.precise.replay --inputgen-data=%t.precise.record | FileCheck %s --check-prefix=PRECISE-REP
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // NEGATIVE-GEN: {{^}}result[0] = -5{{$}}
 // NEGATIVE-REP: {{^}}replay result[0] = -5{{$}}

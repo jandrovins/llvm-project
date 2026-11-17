@@ -6,12 +6,14 @@
 //
 // RUN: %inputgen-gpu-build multiply -O0 %s %t
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=1 --num-threads=1 --objects-per-thread=21 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay-checked %t.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=20 2>&1 | FileCheck --check-prefix=CAPACITY %s
 //
 // RUN: %inputgen-gpu-build multiply -O2 %s %t.o2
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --num-teams=1 --num-threads=1 --objects-per-thread=21 | FileCheck --check-prefix=GENERATE-O2 %s
-// RUN: %inputgen-gpu replay %t.o2.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY-O2 %s
+// RUN: %inputgen-gpu replay %t.o2.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY-O2 %s
+// RUN: %inputgen-gpu replay-checked %t.o2.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY-O2 %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 

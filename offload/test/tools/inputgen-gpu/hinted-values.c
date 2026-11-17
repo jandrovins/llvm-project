@@ -13,7 +13,7 @@
 // RUN: FileCheck --check-prefix=HINTED %s < %t.out
 // RUN: %inputgen-gpu generate --seed=3 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=2 --object-bytes=1024 > %t.three
 // RUN: cmp %t.3 %t.again
-// RUN: %inputgen-gpu replay %t.generate --inputgen-data %t.3 >> %t.three
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data %t.3 >> %t.three
 // RUN: FileCheck --check-prefix=REPLAY %s < %t.three
 //
 // RUN: %inputgen-gpu generate --seed=0 %t.off.generate --inputgen-data %t.off.0 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF0 %s

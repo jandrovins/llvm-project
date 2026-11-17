@@ -10,6 +10,11 @@
 // compiler-rt's host codec owns the factory and input-record representations;
 // this tool owns command-line policy and the launch.
 //
+// A program has two images. The generate image is instrumented: generate
+// fabricates and records its input, and replay-checked replays a record with
+// every access checked. The replay image is the program's own code, which
+// replay runs on a record.
+//
 //===----------------------------------------------------------------------===//
 
 #include "OffloadAPI.h"
@@ -34,7 +39,11 @@ using namespace llvm;
 
 namespace {
 
+// The generate image's kernel, and the replay image's two: the first puts the
+// recorded pointers in place, the second runs the program.
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
+constexpr StringLiteral ReplaySetupName = "__ig_replay_setup";
+constexpr StringLiteral ReplayEntryPointName = "__ig_replay_entry";
 
 cl::opt<std::string> ModeArg(cl::Positional,
                              cl::desc("<generate|replay|replay-checked>"),
@@ -138,6 +147,8 @@ int runInputGenGPU() {
     return fail("invalid mode '" + ModeArg +
                 "'; expected 'generate' or 'replay'");
   bool IsGenerate = ModeArg == "generate";
+  // Replay runs the replay image; the other two run the generate image.
+  bool IsNativeReplay = ModeArg == "replay";
 
   SmallString<256> DataFilename(InputGenDataFilename);
   if (DataFilename.empty()) {
@@ -157,6 +168,12 @@ int runInputGenGPU() {
   if (!FactoryOrErr)
     return fail(FactoryOrErr.error().message());
   inputgen_gpu::Factory HostFactory = std::move(FactoryOrErr).value();
+  // Nothing checks the program's own code as it runs, so the record must be one
+  // it can start from.
+  if (IsNativeReplay)
+    if (inputgen_gpu::Error Failure =
+            inputgen_gpu::checkNativeReplay(HostFactory))
+      return fail(Failure.message());
 
   auto ImageBuffer = MemoryBuffer::getFile(ImageFilename, /*IsText=*/false,
                                            /*RequiresNullTerminator=*/false);
@@ -190,13 +207,39 @@ int runInputGenGPU() {
   if (ol_result_t Result =
           olCreateProgram(Context, Device, Image, ImageSize, &Program))
     return fail("failed to load image '" + ImageFilename + "'", Result);
-  ol_symbol_handle_t Kernel;
-  if (ol_result_t Result =
-          olGetSymbol(Program, InputGenGPUEntryPointName.data(),
-                      OL_SYMBOL_KIND_KERNEL, &Kernel))
-    return fail("failed to find kernel '" + InputGenGPUEntryPointName +
-                    "' in image '" + ImageFilename + "'",
+  // Find the kernels this mode launches before anything runs or is written, so
+  // that the wrong image of a program fails here.
+  SmallVector<StringLiteral, 2> KernelNames;
+  if (IsNativeReplay)
+    KernelNames = {ReplaySetupName, ReplayEntryPointName};
+  else
+    KernelNames = {InputGenGPUEntryPointName};
+  SmallVector<ol_symbol_handle_t, 2> Kernels;
+  for (StringLiteral Name : KernelNames) {
+    ol_symbol_handle_t Kernel;
+    ol_result_t Result =
+        olGetSymbol(Program, Name.data(), OL_SYMBOL_KIND_KERNEL, &Kernel);
+    if (!Result) {
+      Kernels.push_back(Kernel);
+      continue;
+    }
+    // Say so when the image is the program's other one.
+    ol_symbol_handle_t Other;
+    if (!olGetSymbol(
+            Program,
+            (IsNativeReplay ? InputGenGPUEntryPointName : ReplayEntryPointName)
+                .data(),
+            OL_SYMBOL_KIND_KERNEL, &Other))
+      return fail("image '" + ImageFilename + "' is a " +
+                  (IsNativeReplay ? "generate" : "replay") + " image; " +
+                  ModeArg + " needs the " +
+                  (IsNativeReplay ? "replay image, and replay-checked "
+                                    "replays with the generate image"
+                                  : "generate image"));
+    return fail("failed to find kernel '" + Name + "' in image '" +
+                    ImageFilename + "'",
                 Result);
+  }
 
   // Copy the factory to the device.
   void *DeviceFactory;
@@ -208,9 +251,11 @@ int runInputGenGPU() {
                    /*SrcDevice=*/nullptr, HostFactory.size()))
     return fail("failed to copy factory to device", Result);
 
-  // Launch the kernel. Without a queue the call returns when the kernel has
-  // finished. Each element of Args points to an argument's value, so pass the
-  // address of this host variable, which holds the device allocation.
+  // Launch the kernels in order. Without a queue the call returns when the
+  // kernel has finished, so the replay image's program starts after every
+  // write of its setup kernel. Each element of Args points to an argument's
+  // value, so pass the address of this host variable, which holds the device
+  // allocation.
   const inputgen_gpu::FactoryConfig &Launch = HostFactory.Config;
   ol_kernel_launch_size_args_t LaunchSize{};
   LaunchSize.Dimensions = 3;
@@ -219,12 +264,11 @@ int runInputGenGPU() {
                           Launch.NumThreadsZ};
   void *Args[] = {&DeviceFactory};
   size_t ArgSizes[] = {sizeof(DeviceFactory)};
-  if (ol_result_t Result =
-          olLaunchKernel(/*Queue=*/nullptr, Device, Kernel, &LaunchSize,
-                         /*Properties=*/nullptr, 1, Args, ArgSizes))
-    return fail("failed to launch entry kernel '" + InputGenGPUEntryPointName +
-                    "'",
-                Result);
+  for (auto [Kernel, Name] : zip(Kernels, KernelNames))
+    if (ol_result_t Result =
+            olLaunchKernel(/*Queue=*/nullptr, Device, Kernel, &LaunchSize,
+                           /*Properties=*/nullptr, 1, Args, ArgSizes))
+      return fail("failed to launch kernel '" + Name + "'", Result);
 
   if (ol_result_t Result =
           olMemcpy(/*Queue=*/nullptr, HostFactory.data(), /*DstDevice=*/nullptr,
@@ -267,6 +311,17 @@ int runInputGenGPU() {
 
 int main(int Argc, char **Argv) {
   cl::ParseCommandLineOptions(
-      Argc, Argv, "Launch an InputGen GPU entry kernel from a device image\n");
+      Argc, Argv,
+      "Launch an InputGen GPU kernel from a device image\n\n"
+      "  generate <image>        fabricate the input of the generate image's\n"
+      "                          program and record it\n"
+      "  replay <image>          run the replay image, the program's own "
+      "code,\n"
+      "                          on a record\n"
+      "  replay-checked <image>  replay a record with the generate image, "
+      "which\n"
+      "                          checks every access\n\n"
+      "The record is the image's name with its extension replaced by\n"
+      "'inputgen', unless --inputgen-data names it.\n");
   return runInputGenGPU();
 }

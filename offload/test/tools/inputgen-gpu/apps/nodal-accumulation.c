@@ -4,13 +4,13 @@
 //
 // RUN: %inputgen-gpu-build accumulate -O0 %s %t
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.generate --num-threads=1 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay %t.replay --num-threads=1 | FileCheck --check-prefix=REPLAY %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=3 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: %not %inputgen-gpu generate --seed=4 %t.generate --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --object-bytes=128 2>&1 | FileCheck --check-prefix=BOUNDS %s
 //
 // RUN: %inputgen-gpu-build accumulate -O2 %s %t.o2
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.o2.generate --num-threads=1 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay %t.o2.replay --num-threads=1 | FileCheck --check-prefix=REPLAY %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
