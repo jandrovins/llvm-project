@@ -7,10 +7,16 @@
 
 declare i32 @opaque_scalar(i32)
 
-; Scalar calls, including indirect calls, are currently accepted.
+; Scalar calls, including indirect calls, are currently accepted. An indirect
+; call through a function pointer that may come from input, such as the
+; helper's own %fn parameter, is rejected, so the callee comes from a constant
+; table of functions (edit approved by the user).
+@callees = internal constant [1 x ptr] [ptr @opaque_scalar]
+
 define internal i32 @called_condition(ptr %fn, i32 %x) {
   %a = call i32 @opaque_scalar(i32 %x)
-  %b = call i32 %fn(i32 %a)
+  %callee = load ptr, ptr @callees, align 8
+  %b = call i32 %callee(i32 %a)
   %c = icmp slt i32 %b, %x
   br i1 %c, label %yes, label %no
 yes:

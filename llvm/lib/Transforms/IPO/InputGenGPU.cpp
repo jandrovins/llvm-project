@@ -257,6 +257,148 @@ bool mayBeFactoryMemory(const Value *Pointer) {
   return !all_of(Objects, isNeverFactoryObject);
 }
 
+bool isNullLike(const Value *V) {
+  return isa<ConstantPointerNull, UndefValue>(V);
+}
+
+// The values a pointer may hold, through PHIs, selects, casts and aliases.
+// A GEP is not looked through: it can rebuild any address from an integer,
+// such as a null base plus an input pointer's bits. False if the walk gives
+// up.
+bool collectPointerLeaves(const Value *Pointer,
+                          SmallVectorImpl<const Value *> &Leaves) {
+  SmallPtrSet<const Value *, 8> Visited;
+  SmallVector<const Value *> Worklist = {Pointer};
+  while (!Worklist.empty()) {
+    const Value *V = Worklist.pop_back_val();
+    if (!Visited.insert(V).second)
+      continue;
+    if (Visited.size() > 64)
+      return false;
+    if (auto *Phi = dyn_cast<PHINode>(V)) {
+      append_range(Worklist, Phi->incoming_values());
+    } else if (auto *Select = dyn_cast<SelectInst>(V)) {
+      Worklist.push_back(Select->getTrueValue());
+      Worklist.push_back(Select->getFalseValue());
+    } else if (auto *Alias = dyn_cast<GlobalAlias>(V);
+               Alias && !Alias->isInterposable()) {
+      Worklist.push_back(Alias->getAliasee());
+    } else if (auto *Cast = dyn_cast<Operator>(V);
+               Cast && (Cast->getOpcode() == Instruction::BitCast ||
+                        Cast->getOpcode() == Instruction::AddrSpaceCast)) {
+      Worklist.push_back(Cast->getOperand(0));
+    } else {
+      Leaves.push_back(V);
+    }
+  }
+  return true;
+}
+
+bool isProgramCallee(const Value *Callee, SmallPtrSetImpl<const Value *> &Seen);
+
+// Whether a constant holds nothing but functions, null and plain data, as a
+// table of functions does.
+bool holdsOnlyFunctions(const Constant *C) {
+  if (isa<Function>(C) || isa<ConstantData>(C))
+    return true;
+  if (isa<ConstantAggregate>(C))
+    return all_of(C->operands(), [](const Use &Op) {
+      return holdsOnlyFunctions(cast<Constant>(Op));
+    });
+  return false;
+}
+
+// Whether a use of a global is only its listing in llvm.used or
+// llvm.compiler.used, which CUDA adds for device variables.
+bool isUsedListEntry(const User *U) {
+  return isa<ConstantAggregate>(U) && all_of(U->users(), [](const User *L) {
+           auto *List = dyn_cast<GlobalVariable>(L);
+           return List && (List->getName() == "llvm.used" ||
+                           List->getName() == "llvm.compiler.used");
+         });
+}
+
+// Whether every use of a local or global, through GEPs, casts, PHIs and
+// selects, loads it, marks its lifetime, or stores a program callee into it.
+// Anything else, such as passing it to a call that may write it, an atomic or
+// a copy into it, or storing its address, could put another value there.
+bool storesOnlyProgramCallees(const Value *Object,
+                              SmallPtrSetImpl<const Value *> &Seen) {
+  SmallPtrSet<const Value *, 8> Visited = {Object};
+  SmallVector<const Value *> Worklist = {Object};
+  while (!Worklist.empty()) {
+    const Value *Address = Worklist.pop_back_val();
+    for (const User *U : Address->users()) {
+      auto *Op = dyn_cast<Operator>(U);
+      if (isa<GEPOperator, PHINode, SelectInst>(U) ||
+          (Op && (Op->getOpcode() == Instruction::BitCast ||
+                  Op->getOpcode() == Instruction::AddrSpaceCast))) {
+        if (Visited.insert(U).second)
+          Worklist.push_back(U);
+        continue;
+      }
+      if (isa<LoadInst>(U) || isa<LifetimeIntrinsic>(U) || isUsedListEntry(U))
+        continue;
+      auto *Store = dyn_cast<StoreInst>(U);
+      if (Store && Store->getPointerOperand() == Address &&
+          Store->getValueOperand() != Address &&
+          isProgramCallee(Store->getValueOperand(), Seen))
+        continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether an object a callee is loaded from holds only program callees: a
+// constant table, or a local or a global that no code outside this module can
+// name, whose initial value and every store are program callees.
+bool isCalleeTable(const Value *Object, SmallPtrSetImpl<const Value *> &Seen) {
+  // An object reached again within one query: the query fails anyway if
+  // anything else it reaches does.
+  if (!Seen.insert(Object).second)
+    return true;
+  if (auto *Global = dyn_cast<GlobalVariable>(Object)) {
+    if (!Global->hasDefinitiveInitializer() ||
+        !holdsOnlyFunctions(Global->getInitializer()))
+      return false;
+    if (Global->isConstant())
+      return true;
+    return Global->hasLocalLinkage() && storesOnlyProgramCallees(Global, Seen);
+  }
+  return isa<AllocaInst>(Object) && storesOnlyProgramCallees(Object, Seen);
+}
+
+// Whether a function pointer is one the program made: a function, or a load
+// from a table of them. Input holds generated values, never function
+// addresses, so calling a pointer that may come from input jumps into data.
+bool isProgramCallee(const Value *Callee,
+                     SmallPtrSetImpl<const Value *> &Seen) {
+  SmallVector<const Value *> Leaves;
+  if (!collectPointerLeaves(Callee, Leaves))
+    return false;
+  for (const Value *Leaf : Leaves) {
+    if (isa<Function>(Leaf) || isNullLike(Leaf))
+      continue;
+    auto *Load = dyn_cast<LoadInst>(Leaf);
+    if (!Load)
+      return false;
+    // The table behind the load, indexing included.
+    SmallVector<const Value *> Objects;
+    getUnderlyingObjects(Load->getPointerOperand(), Objects);
+    if (!all_of(Objects, [&](const Value *Object) {
+          return isCalleeTable(Object, Seen);
+        }))
+      return false;
+  }
+  return true;
+}
+
+bool isProgramCallee(const Value *Callee) {
+  SmallPtrSet<const Value *, 8> Seen;
+  return isProgramCallee(Callee, Seen);
+}
+
 // Whether an access through a pointer gets a callback. A generic access always
 // does, and the runtime tells factory memory from the rest by its address; a
 // global one only when it may reach the factory, so global variables keep
@@ -489,6 +631,11 @@ bool collectInstrumentedFunctions(Function *EntryFn,
                     "InputGen GPU does not support passing pointer arguments "
                     "to indirect or external calls in '" +
                         EntryFn->getName() + "'");
+      } else if (!Callee && !Call->isInlineAsm() &&
+                 !isProgramCallee(Call->getCalledOperand())) {
+        return warn(IIRB.Ctx, "InputGen GPU does not support calling a "
+                              "function pointer that may come from input in '" +
+                                  EntryFn->getName() + "'");
       }
     }
   }
