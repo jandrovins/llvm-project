@@ -294,6 +294,23 @@ bool collectPointerLeaves(const Value *Pointer,
   return true;
 }
 
+// Whether a pointer passed to code the pass cannot see may point into the
+// factory: shared and private memory never does, and otherwise one of the
+// values it may be is neither null nor based on a local, a global or memory
+// the launch provides. What that memory holds is not looked at: an external
+// function may read input through a pointer stored in a local it is given.
+bool mayPointIntoFactory(const Value *Pointer) {
+  if (addressSpaceUse(Pointer->getType()->getPointerAddressSpace()) ==
+      AddressSpaceUse::Never)
+    return false;
+  SmallVector<const Value *> Leaves;
+  if (!collectPointerLeaves(Pointer, Leaves))
+    return true;
+  return any_of(Leaves, [](const Value *Leaf) {
+    return !isNullLike(Leaf) && mayBeFactoryMemory(Leaf);
+  });
+}
+
 bool isProgramCallee(const Value *Callee, SmallPtrSetImpl<const Value *> &Seen);
 
 // Whether a constant holds nothing but functions, null and plain data, as a
@@ -625,7 +642,8 @@ bool collectInstrumentedFunctions(Function *EntryFn,
       if (Callee && !Callee->isDeclaration()) {
         Instrumented.insert(Callee);
       } else if (any_of(Call->args(), [](Value *Arg) {
-                   return Arg->getType()->isPointerTy();
+                   return Arg->getType()->isPointerTy() &&
+                          mayPointIntoFactory(Arg);
                  })) {
         return warn(IIRB.Ctx,
                     "InputGen GPU does not support passing pointer arguments "

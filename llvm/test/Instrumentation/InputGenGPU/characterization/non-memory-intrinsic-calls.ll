@@ -1,16 +1,19 @@
-; Exempting memory intrinsics must preserve rejection of other pointer-taking
-; declarations and indirect calls, even when their pointer arguments are local.
+; Pointer arguments to declarations and indirect calls are accepted when they
+; cannot point into the factory: a local, or null (edit approved by the user,
+; who chose not to look at what such memory holds). An indirect call through
+; an entry argument stays rejected, for its callee.
 ; RUN: split-file %s %t
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/external-local.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/external-local.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/indirect-local.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/indirect-local.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/prefetch.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/prefetch.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/helper-external.ll 2>&1 | FileCheck %s
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/helper-external.ll 2>&1 | FileCheck %s
-; CHECK: warning: InputGen GPU does not support passing pointer arguments to indirect or external calls in 'entry'
-; CHECK-NOT: @__ig_entry
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/external-local.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED --implicit-check-not=warning:
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/external-local.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED --implicit-check-not=warning:
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/indirect-local.ll 2>&1 | FileCheck %s --check-prefix=INDIRECT
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/indirect-local.ll 2>&1 | FileCheck %s --check-prefix=INDIRECT
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/prefetch.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED --implicit-check-not=warning:
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/prefetch.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED --implicit-check-not=warning:
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/helper-external.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED --implicit-check-not=warning:
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/helper-external.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED --implicit-check-not=warning:
+; ACCEPTED: define {{(ptx_kernel|amdgpu_kernel)}} void @__ig_entry(
+; INDIRECT: warning: InputGen GPU does not support calling a function pointer that may come from input in 'entry'
+; INDIRECT-NOT: @__ig_entry
 
 ;--- external-local.ll
 declare void @external(ptr)

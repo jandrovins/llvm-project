@@ -67,6 +67,10 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/stored-into-input.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/stored-into-input.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/stored-into-input.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/functions.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/functions.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/functions.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
@@ -371,6 +375,27 @@ define internal i32 @other(i32 %x) {
 define i32 @entry(ptr %obj) {
   store ptr @known, ptr %obj, align 8
   %f = load ptr, ptr %obj, align 8
+  %r = call i32 %f(i32 1)
+  ret i32 %r
+}
+
+;--- opaque-writer.ll
+; Rejected: A local an external function may write, given the bits of an input pointer.
+define internal i32 @known(i32 %x) {
+  ret i32 %x
+}
+define internal i32 @other(i32 %x) {
+  %y = add i32 %x, 1
+  ret i32 %y
+}
+declare void @write_bits(ptr, i64)
+define i32 @entry(ptr %fn) {
+  %l.storage = alloca ptr, align 8, addrspace(5)
+  %l = addrspacecast ptr addrspace(5) %l.storage to ptr
+  store ptr @known, ptr %l, align 8
+  %bits = ptrtoint ptr %fn to i64
+  call void @write_bits(ptr %l, i64 %bits)
+  %f = load ptr, ptr %l, align 8
   %r = call i32 %f(i32 1)
   ret i32 %r
 }
