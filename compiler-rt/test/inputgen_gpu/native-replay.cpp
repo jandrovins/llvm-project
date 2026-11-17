@@ -29,7 +29,7 @@ extern "C" unsigned inputgen_test_thread() { return Thread; }
 
 // One team of two threads, seven 64-byte objects each.
 static constexpr uint64_t ObjectBytes = 64, Slots = 7, Threads = 2;
-// The factory header (88 bytes) and object storage are padded to 16 bytes.
+// The factory header (96 bytes) and object storage are padded to 16 bytes.
 static constexpr uint64_t HeaderBytes = 96, SliceHeaderBytes = 40,
                           RelationBytes = 24;
 static constexpr uint64_t ObjectsAt =

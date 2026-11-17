@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 13 record, strict parsing of malformed
+// Pin the exact bytes of a version 15 record, with and without input globals, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -63,13 +63,15 @@ static Bytes expectedRecord() {
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
   // Version, teams in X, Y and Z, threads in X, Y and Z, slots.
-  for (uint32_t V : {14, 1, 1, 1, 2, 1, 1, 3})
+  for (uint32_t V : {15, 1, 1, 1, 2, 1, 1, 3})
     put(B, V, 4);
   put(B, 5, 8);                  // Seed.
   put(B, uint64_t(-3), 8);       // IntMin.
   put(B, 20, 8);                 // IntMax.
   put(B, 0xc030000000000000, 8); // FloatMin, -16.0.
   put(B, 0x4030000000000000, 8); // FloatMax, 16.0.
+  put(B, 0, 4);                  // GlobalCount: none.
+  put(B, 0, 4);                  // Reserved.
   // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
   // offset 0}, first read as a generic pointer (kind 4), and a zero reserved
   // word. The table's other entry is unused.
@@ -107,7 +109,9 @@ enum : size_t {
   IntMaxAt = 64,
   FloatMinAt = 72,
   FloatMaxAt = 80,
-  Slice0At = 88,
+  GlobalCountAt = 88,
+  HeaderReservedAt = 92,
+  Slice0At = 96,
   ErrorAt = Slice0At + 4,
   ObjectCountAt = Slice0At + 8,
   ResultKindAt = Slice0At + 12,
@@ -433,6 +437,10 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 11), Invalid);
   rejects(with32(Good, VersionAt, 12), Invalid);
   rejects(with32(Good, VersionAt, 13), Invalid);
+  rejects(with32(Good, VersionAt, 14), Invalid);
+  // Globals the file does not hold, and a reserved word that is not zero.
+  rejects(with32(Good, GlobalCountAt, 1), Invalid);
+  rejects(with32(Good, HeaderReservedAt, 1), Invalid);
   // An integer range whose minimum is above its maximum.
   rejects(with64(Good, IntMinAt, 21), Invalid);
   rejects(with64(Good, IntMaxAt, -4), Invalid);
@@ -597,7 +605,7 @@ static void checkPointerKinds() {
     // The record header, then the slice header (40 bytes) and its relations,
     // padded to 16, then the objects.
     assert(Record.size() ==
-           88 + ((40 + 24 * (Slots - 1) + 15) & ~15u) + 3 * 16 * Slots);
+           96 + ((40 + 24 * (Slots - 1) + 15) & ~15u) + 3 * 16 * Slots);
     uint32_t Kinds[2];
     std::memcpy(&Kinds[0], &Record[KindAt], 4);
     std::memcpy(&Kinds[1], &Record[Relation1At + 16], 4);
@@ -668,6 +676,131 @@ static void checkRejectedWrites() {
                 "generated an invalid InputGen record");
 }
 
+// Input globals follow the slices in a record, each once, by name, and after
+// the slices in a factory, as a table the setup kernel reads. They change no
+// slice: relations, counts and argument bytes stay as they are.
+static void checkGlobals() {
+  auto Global = [](std::string Name, uint32_t AddressSpace, Bytes Value) {
+    InputGlobal G;
+    G.Name = Name;
+    G.AddressSpace = AddressSpace;
+    G.NameHash = inputgenGPUNameHash(Name.data(), Name.size());
+    G.Bytes.assign(Value.begin(), Value.end());
+    return G;
+  };
+  std::vector<InputGlobal> Globals = {
+      Global("A", 1, Bytes("\x01\x02\x03\x04\x05", 5)),
+      Global("Bee", 4, Bytes("abcdefghi", 9))};
+  // A pointer relation in thread 0, as in generate().
+  auto G = createGenerationFactory({1, 1, 64, 2, /*Seed=*/5}, Globals);
+  assert(G);
+  Factory F = std::move(G).value();
+  auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
+  assert(Header->GlobalCount == 2 && !Header->GlobalMismatch);
+  // The table, then each global's bytes, 16-byte aligned.
+  uint64_t Section = inputgenGPUGlobalSectionOffset(2, 64, 1);
+  // Two 40-byte entries, then 5 bytes at 80 and 9 bytes at 96, each padded.
+  assert(F.size() == Section + 112);
+  auto *Table =
+      reinterpret_cast<const InputGenGPUFactoryGlobal *>(F.data() + Section);
+  assert(Table[0].NameHash == Globals[0].NameHash && Table[0].Size == 5 &&
+         Table[0].BytesOffset == 80 && !Table[0].Address &&
+         Table[0].AddressSpace == 1 && !Table[0].Reserved);
+  assert(Table[1].NameHash == Globals[1].NameHash && Table[1].Size == 9 &&
+         Table[1].BytesOffset == 96 && Table[1].AddressSpace == 4);
+  assert(!std::memcmp(F.data() + Section + 80, "\x01\x02\x03\x04\x05", 5));
+  assert(!std::memcmp(F.data() + Section + 96, "abcdefghi", 9));
+  char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+  void *Target = *static_cast<void **>(__ig_pre_load(
+      A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
+  assert(Target);
+  std::string Name = Path + ".globals";
+  assert(!writeGenerationRecord(Name, F));
+
+  // The record: no global section changes the slices, which end where a
+  // record without globals ends, and the globals follow.
+  Bytes Record = readFile(Name);
+  size_t SlicesEnd = sizeof(InputGenGPUInputFileHeader) +
+                     inputgenGPUSliceOffset(2, 64, 1) -
+                     inputgenGPUSliceOffset(2, 64, 0);
+  Bytes Tail;
+  put(Tail, 5, 8); // Size.
+  put(Tail, 1, 4); // NameBytes.
+  put(Tail, 1, 4); // AddressSpace.
+  Tail += Bytes("A\0\0\0\0\0\0\0", 8);
+  Tail += Bytes("\x01\x02\x03\x04\x05\0\0\0", 8);
+  put(Tail, 9, 8);
+  put(Tail, 3, 4);
+  put(Tail, 4, 4);
+  Tail += Bytes("Bee\0\0\0\0\0", 8);
+  Tail += Bytes("abcdefghi\0\0\0\0\0\0\0", 16);
+  assert(Record.size() == SlicesEnd + Tail.size());
+  assert(Record.substr(SlicesEnd) == Tail);
+  assert(Record[GlobalCountAt] == 2);
+
+  // Read back: the same globals, the same relation, the same table.
+  auto R = createReplayFactory(Name);
+  assert(R);
+  Factory Replay = std::move(R).value();
+  assert(Replay.Globals.size() == 2 && Replay.Globals[0].Name == "A" &&
+         Replay.Globals[0].Bytes == Globals[0].Bytes &&
+         Replay.Globals[1].Name == "Bee" &&
+         Replay.Globals[1].AddressSpace == 4 &&
+         Replay.Globals[1].NameHash == Globals[1].NameHash);
+  assert(Replay.size() == F.size());
+  assert(!std::memcmp(Replay.data() + Section, F.data() + Section,
+                      F.size() - Section));
+  auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+      Replay.data() + inputgenGPUSliceOffset(2, 64, 0));
+  auto *Relation = inputgenGPURelations(Slice);
+  assert(Slice->ObjectCount == 2 && Slice->ArgumentBytes == 16 &&
+         Relation->OwnerObject == 0 && Relation->TargetObject == 1);
+
+  // The setup's outcome: addresses as published, or the first global the
+  // image lacks, by name, or one more global in the image.
+  auto Addresses = inspectGlobalSetup(Replay);
+  assert(Addresses && Addresses.value() == std::vector<uint64_t>({0, 0}));
+  auto *Published =
+      reinterpret_cast<InputGenGPUFactoryGlobal *>(Replay.data() + Section);
+  Published[0].Address = 0x1000;
+  Addresses = inspectGlobalSetup(Replay);
+  assert(Addresses && Addresses.value() == std::vector<uint64_t>({0x1000, 0}));
+  auto *ReplayHeader =
+      reinterpret_cast<InputGenGPUFactoryHeader *>(Replay.data());
+  ReplayHeader->GlobalMismatch = 2;
+  Addresses = inspectGlobalSetup(Replay);
+  assert(!Addresses && Addresses.error().message().find("'Bee' of 9 bytes") !=
+                           std::string::npos);
+  ReplayHeader->GlobalMismatch = 3;
+  assert(!inspectGlobalSetup(Replay));
+
+  // Malformed global sections.
+  const char *Invalid = "invalid InputGen data file";
+  size_t First = SlicesEnd;
+  rejects(Record + "x", Invalid);
+  rejects(Record.substr(0, Record.size() - 1), Invalid);
+  rejects(Record.substr(0, SlicesEnd), Invalid);      // globals missing
+  rejects(with32(Record, GlobalCountAt, 3), Invalid); // one more claimed
+  rejects(with64(Record, First, 0), Invalid);         // size 0
+  rejects(with64(Record, First, uint64_t(1) << 40), Invalid);
+  rejects(with32(Record, First + 8, 0), Invalid);               // no name
+  rejects(with32(Record, First + 12, 3), Invalid);              // AS3
+  rejects(with32(Record, First + 16 + 1, 1), Invalid);          // name padding
+  rejects(with32(Record, First + 24 + 4, 0x01000000), Invalid); // padding
+  Bytes Same = Record;
+  Same.replace(First + 32 + 16, 3, "A\0\0", 3);      // "Bee" becomes "A".
+  rejects(with32(Same, First + 32 + 8, 1), Invalid); // two globals named A
+
+  // Globals that cannot go in a factory.
+  assert(!createGenerationFactory({1, 1, 64, 2}, {Globals[0], Globals[0]}));
+  InputGlobal Empty = Globals[0];
+  Empty.Bytes.clear();
+  assert(!createGenerationFactory({1, 1, 64, 2}, {Empty}));
+  InputGlobal WrongHash = Globals[0];
+  WrongHash.NameHash ^= 1;
+  assert(!createGenerationFactory({1, 1, 64, 2}, {WrongHash}));
+}
+
 int main(int, char **Argv) {
   Path = Argv[1];
   Bytes Expected = expectedRecord();
@@ -679,5 +812,6 @@ int main(int, char **Argv) {
   checkNativeRecords(Expected);
   checkPointerKinds();
   checkRejectedWrites();
+  checkGlobals();
   return 0;
 }

@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 14u
+#define INPUTGEN_GPU_FACTORY_VERSION 15u
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -58,7 +58,28 @@ typedef struct InputGenGPUFactoryHeader {
   int64_t IntMax;
   double FloatMin;
   double FloatMax;
+  // The input globals in the global section, after the last slice. Before
+  // the program's launch the setup kernel compares them with the image's own,
+  // and stores here the index + 1 of the first that differs (GlobalCount + 1
+  // when the image has one more), or publishes their addresses.
+  uint32_t GlobalCount;
+  uint32_t GlobalMismatch;
 } InputGenGPUFactoryHeader;
+
+// One input global in a factory's global section, which follows the last
+// slice: GlobalCount of these, then each global's bytes at BytesOffset from
+// the section's start, a multiple of 16. The setup kernel fills Address with
+// the global's address in the global form, from which the host copies the
+// bytes in; it leaves 0 where a kernel cannot take that address (NVPTX
+// constant memory), and the host then writes the global by name.
+typedef struct InputGenGPUFactoryGlobal {
+  uint64_t NameHash;
+  uint64_t Size;
+  uint64_t BytesOffset;
+  uint64_t Address;
+  uint32_t AddressSpace;
+  uint32_t Reserved;
+} InputGenGPUFactoryGlobal;
 
 // Connects one pointer field, the pointer-sized bytes at FieldOffset in the
 // owner object's data, to a target object without recording an address. It
@@ -105,7 +126,7 @@ typedef struct InputGenGPUFactorySliceHeader {
 } InputGenGPUFactorySliceHeader;
 
 // The single definition of the factory's byte layout.  A factory is its header,
-// then one slice per GPU thread.  A slice is
+// then one slice per GPU thread, then the global section.  A slice is
 //
 //   slice header | relation table | object 0 | object 1 | ...
 //
@@ -145,6 +166,13 @@ static inline uint64_t inputgenGPUSliceOffset(uint32_t ObjectsPerThread,
   return inputgenGPUAlign16(sizeof(InputGenGPUFactoryHeader)) +
          (uint64_t)ThreadIndex *
              inputgenGPUSliceBytes(ObjectsPerThread, ObjectBytes);
+}
+
+// Where the global section starts: right after the last slice.
+static inline uint64_t inputgenGPUGlobalSectionOffset(uint32_t ObjectsPerThread,
+                                                      uint64_t ObjectBytes,
+                                                      uint32_t NumGPUThreads) {
+  return inputgenGPUSliceOffset(ObjectsPerThread, ObjectBytes, NumGPUThreads);
 }
 
 // The relation table comes right after the slice header. Each object after the
@@ -211,7 +239,18 @@ typedef struct InputGenGPUInputFileHeader {
   int64_t IntMax;
   double FloatMin;
   double FloatMax;
+  // The input globals, which follow the slices: each is an
+  // InputGenGPURecordGlobal, its name padded with zeros to a multiple of 8
+  // bytes, and its bytes padded the same way.
+  uint32_t GlobalCount;
+  uint32_t Reserved;
 } InputGenGPUInputFileHeader;
+
+typedef struct InputGenGPURecordGlobal {
+  uint64_t Size;
+  uint32_t NameBytes;
+  uint32_t AddressSpace;
+} InputGenGPURecordGlobal;
 
 // Stable InputGen GPU value kinds, of accessed values and of results.  Do not
 // use llvm::Type::TypeID values here: they are an implementation detail of LLVM

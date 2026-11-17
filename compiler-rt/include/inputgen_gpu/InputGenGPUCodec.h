@@ -70,8 +70,18 @@ private:
   std::variant<T, Error> Storage;
 };
 
+// An input global: its name, address space and the bytes it starts with.
+struct InputGlobal {
+  std::string Name;
+  uint32_t AddressSpace = 0;
+  uint64_t NameHash = 0;
+  std::vector<uint8_t> Bytes;
+};
+
 struct Factory {
   FactoryConfig Config;
+  // The input globals, in the order of the factory's global section.
+  std::vector<InputGlobal> Globals;
   std::vector<uint8_t> Bytes;
 
   const uint8_t *data() const { return Bytes.data(); }
@@ -79,7 +89,8 @@ struct Factory {
   size_t size() const { return Bytes.size(); }
 };
 
-Result<Factory> createGenerationFactory(const FactoryConfig &Config);
+Result<Factory> createGenerationFactory(const FactoryConfig &Config,
+                                        std::vector<InputGlobal> Globals = {});
 Result<Factory> createReplayFactory(const std::string &Filename);
 // Whether the program's own code can run on a replay factory without the
 // callbacks. The device then writes every recorded pointer field before the
@@ -87,6 +98,11 @@ Result<Factory> createReplayFactory(const std::string &Filename);
 // other. Checked replay needs no such thing: its callbacks report error 5.
 Error checkNativeReplay(const Factory &Value);
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value);
+
+// After the setup launch: the address the image's setup kernel published for
+// each input global, 0 for one the host must write by name, or an error naming
+// the first global the image does not have as an input global of that size.
+Result<std::vector<uint64_t>> inspectGlobalSetup(const Factory &Value);
 
 // What a thread's ResultBits hold, low word first. An integer of up to 64 bits
 // is extended to 64 bits in the low word, and the high word is its sign; a
@@ -109,13 +125,6 @@ struct ThreadResult {
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value);
 
-// An input global: its name, address space and the bytes it starts with.
-struct InputGlobal {
-  std::string Name;
-  uint32_t AddressSpace = 0;
-  uint64_t NameHash = 0;
-  std::vector<uint8_t> Bytes;
-};
 
 // Generates the input globals a generate image's layout describes (the bytes
 // of its __ig_global_layout), from Config's seed and ranges. Every thread reads

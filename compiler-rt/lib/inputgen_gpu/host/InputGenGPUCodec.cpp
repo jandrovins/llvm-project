@@ -31,6 +31,14 @@ static_assert(uint32_t(ResultKind::Integer) == INPUTGEN_GPU_VALUE_INTEGER &&
 
 namespace {
 
+// Bounds on input globals, which come from an image or a record: a global may
+// be large, but not this large, and names and counts this big are broken ones.
+constexpr uint64_t MaxGlobalBytes = uint64_t(1) << 30;
+constexpr uint32_t MaxNameBytes = 4096;
+constexpr uint32_t MaxGlobals = 1 << 16;
+
+uint64_t align16(uint64_t Bytes) { return (Bytes + 15) & ~uint64_t(15); }
+
 struct Extents {
   uint32_t Teams[3];
   uint32_t Threads[3];
@@ -89,7 +97,45 @@ uint64_t allSlicesBytes(const FactoryConfig &Config) {
   return sliceOffset(Config, numGPUThreads(Config)) - sliceOffset(Config, 0);
 }
 
-Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
+// The global section: its table, then each global's bytes, 16-byte aligned.
+uint64_t globalTableBytes(const std::vector<InputGlobal> &Globals) {
+  return align16(Globals.size() * sizeof(InputGenGPUFactoryGlobal));
+}
+
+uint64_t globalSectionBytes(const std::vector<InputGlobal> &Globals) {
+  uint64_t Bytes = globalTableBytes(Globals);
+  for (const InputGlobal &Global : Globals)
+    Bytes += align16(Global.Bytes.size());
+  return Bytes;
+}
+
+uint64_t globalSectionOffset(const FactoryConfig &Config) {
+  return inputgenGPUGlobalSectionOffset(
+      Config.ObjectsPerThread, Config.ObjectBytes, numGPUThreads(Config));
+}
+
+// Whether globals from an image's layout or a record can go in a factory:
+// bounded, named, of a known address space, and told apart by name and hash.
+bool areValidGlobals(const std::vector<InputGlobal> &Globals) {
+  if (Globals.size() > MaxGlobals)
+    return false;
+  std::set<std::string> Names;
+  std::set<uint64_t> Hashes;
+  for (const InputGlobal &Global : Globals)
+    if (Global.Bytes.empty() || Global.Bytes.size() > MaxGlobalBytes ||
+        Global.Name.empty() || Global.Name.size() > MaxNameBytes ||
+        (Global.AddressSpace != 0 && Global.AddressSpace != 1 &&
+         Global.AddressSpace != 4) ||
+        Global.NameHash !=
+            inputgenGPUNameHash(Global.Name.data(), Global.Name.size()) ||
+        !Names.insert(Global.Name).second ||
+        !Hashes.insert(Global.NameHash).second)
+      return false;
+  return true;
+}
+
+Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
+                    std::vector<InputGlobal> Globals) {
   Extents E = extents(Config);
   InputGenGPUFactoryHeader Header = {};
   Header.Version = INPUTGEN_GPU_FACTORY_VERSION;
@@ -104,15 +150,33 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode) {
   Header.IntMax = Config.IntMax;
   Header.FloatMin = Config.FloatMin;
   Header.FloatMax = Config.FloatMax;
-  Factory Value{
-      Config, std::vector<uint8_t>(sliceOffset(Config, numGPUThreads(Config)))};
+  Header.GlobalCount = uint32_t(Globals.size());
+  uint64_t Section = globalSectionOffset(Config);
+  uint64_t SectionBytes = globalSectionBytes(Globals);
+  Factory Value{Config, std::move(Globals),
+                std::vector<uint8_t>(Section + SectionBytes)};
   std::memcpy(Value.data(), &Header, sizeof(Header));
+  uint64_t BytesOffset = globalTableBytes(Value.Globals);
+  for (size_t I = 0; I < Value.Globals.size(); ++I) {
+    const InputGlobal &Global = Value.Globals[I];
+    InputGenGPUFactoryGlobal Entry = {};
+    Entry.NameHash = Global.NameHash;
+    Entry.Size = Global.Bytes.size();
+    Entry.BytesOffset = BytesOffset;
+    Entry.AddressSpace = Global.AddressSpace;
+    std::memcpy(Value.data() + Section + I * sizeof(Entry), &Entry,
+                sizeof(Entry));
+    std::memcpy(Value.data() + Section + BytesOffset, Global.Bytes.data(),
+                Global.Bytes.size());
+    BytesOffset += align16(Global.Bytes.size());
+  }
   return Value;
 }
 
 } // namespace
 
-Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
+Result<Factory> createGenerationFactory(const FactoryConfig &Config,
+                                        std::vector<InputGlobal> Globals) {
   if (!isValidGeometry(Config))
     return Error("invalid InputGen factory layout");
   if (Config.IntMin > Config.IntMax)
@@ -122,7 +186,9 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config) {
   if (!isValidFloatRange(Config))
     return Error("invalid floating-point range: it must lie within -1048576 "
                  "and 1048576 and include a multiple of 1/16");
-  return makeFactory(Config, INPUTGEN_MODE_GENERATE);
+  if (!areValidGlobals(Globals))
+    return Error("invalid input globals");
+  return makeFactory(Config, INPUTGEN_MODE_GENERATE, std::move(Globals));
 }
 
 namespace {
@@ -280,9 +346,46 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
 
   // Check the size before allocating, so that a corrupt record cannot claim
   // more memory than the file already holds.
-  if (Buffer.size() - sizeof(Header) != allSlicesBytes(Config))
+  if (Header.Reserved || Header.GlobalCount > MaxGlobals ||
+      Buffer.size() - sizeof(Header) < allSlicesBytes(Config))
     return Invalid;
-  Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY);
+  std::vector<InputGlobal> Globals;
+  size_t At = sizeof(Header) + allSlicesBytes(Config);
+  auto Padded = [](uint64_t Bytes) { return (Bytes + 7) & ~uint64_t(7); };
+  auto IsZero = [&](size_t From, size_t To) {
+    for (size_t I = From; I < To; ++I)
+      if (Buffer[I])
+        return false;
+    return true;
+  };
+  for (uint32_t I = 0; I < Header.GlobalCount; ++I) {
+    InputGenGPURecordGlobal Entry;
+    if (Buffer.size() - At < sizeof(Entry))
+      return Invalid;
+    std::memcpy(&Entry, Buffer.data() + At, sizeof(Entry));
+    At += sizeof(Entry);
+    if (!Entry.NameBytes || Entry.NameBytes > MaxNameBytes || !Entry.Size ||
+        Entry.Size > MaxGlobalBytes ||
+        Buffer.size() - At < Padded(Entry.NameBytes) ||
+        !IsZero(At + Entry.NameBytes, At + Padded(Entry.NameBytes)))
+      return Invalid;
+    InputGlobal Global;
+    Global.Name.assign(Buffer.data() + At, Entry.NameBytes);
+    At += Padded(Entry.NameBytes);
+    if (Global.Name.find('\0') != std::string::npos ||
+        Buffer.size() - At < Padded(Entry.Size) ||
+        !IsZero(At + Entry.Size, At + Padded(Entry.Size)))
+      return Invalid;
+    Global.AddressSpace = Entry.AddressSpace;
+    Global.NameHash =
+        inputgenGPUNameHash(Global.Name.data(), Global.Name.size());
+    Global.Bytes.assign(Buffer.data() + At, Buffer.data() + At + Entry.Size);
+    At += Padded(Entry.Size);
+    Globals.push_back(std::move(Global));
+  }
+  if (At != Buffer.size() || !areValidGlobals(Globals))
+    return Invalid;
+  Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY, std::move(Globals));
   std::memcpy(Value.data() + sliceOffset(Config, 0),
               Buffer.data() + sizeof(Header), allSlicesBytes(Config));
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
@@ -394,12 +497,51 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   Header.IntMax = Config.IntMax;
   Header.FloatMin = Config.FloatMin;
   Header.FloatMax = Config.FloatMax;
+  Header.GlobalCount = uint32_t(Value.Globals.size());
   File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
   File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
+  // The input globals, from the host's own copy: the device only reads them.
+  const char Zeros[8] = {};
+  for (const InputGlobal &Global : Value.Globals) {
+    InputGenGPURecordGlobal Entry = {
+        Global.Bytes.size(), uint32_t(Global.Name.size()), Global.AddressSpace};
+    File.write(reinterpret_cast<const char *>(&Entry), sizeof(Entry));
+    File.write(Global.Name.data(), Global.Name.size());
+    File.write(Zeros, (8 - Global.Name.size() % 8) % 8);
+    File.write(reinterpret_cast<const char *>(Global.Bytes.data()),
+               Global.Bytes.size());
+    File.write(Zeros, (8 - Global.Bytes.size() % 8) % 8);
+  }
   File.close();
   if (!File)
     return Error("failed to write InputGen data");
   return Error();
+}
+
+Result<std::vector<uint64_t>> inspectGlobalSetup(const Factory &Value) {
+  // The setup kernel wrote the header's GlobalMismatch and the table's
+  // addresses; everything else comes from the host's own copy.
+  InputGenGPUFactoryHeader Header;
+  std::memcpy(&Header, Value.data(), sizeof(Header));
+  const std::vector<InputGlobal> &Globals = Value.Globals;
+  if (Header.GlobalMismatch > Globals.size())
+    return Error("the image has an input global the record does not hold");
+  if (Header.GlobalMismatch)
+    return Error(
+        "input global '" + Globals[Header.GlobalMismatch - 1].Name + "' of " +
+        std::to_string(Globals[Header.GlobalMismatch - 1].Bytes.size()) +
+        " bytes is not an input global of the image: it is missing, "
+        "has another size, has an initializer, or the program writes "
+        "it");
+  std::vector<uint64_t> Addresses;
+  uint64_t Section = globalSectionOffset(Value.Config);
+  for (size_t I = 0; I < Globals.size(); ++I) {
+    InputGenGPUFactoryGlobal Entry;
+    std::memcpy(&Entry, Value.data() + Section + I * sizeof(Entry),
+                sizeof(Entry));
+    Addresses.push_back(Entry.Address);
+  }
+  return Addresses;
 }
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
@@ -420,10 +562,6 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
 
 namespace {
 
-// Bounds on a layout, which comes from an image: a global may be large, but a
-// layout this big is a broken one.
-constexpr uint64_t MaxGlobalBytes = uint64_t(1) << 30;
-constexpr uint32_t MaxNameBytes = 4096;
 constexpr uint32_t MaxRunsPerGlobal = 1 << 16;
 constexpr uint64_t MaxElements = uint64_t(1) << 26;
 
