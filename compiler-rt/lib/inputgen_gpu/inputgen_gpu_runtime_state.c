@@ -141,15 +141,18 @@ static int inFactory(const InputGenGPUFactoryHeader *Factory, void *Pointer) {
                                 Factory->NumGPUThreads);
 }
 
-// A target's address as a pointer of the given value kind holds it: a global
-// pointer holds the global form, which only NVPTX distinguishes.
-static void *pointerValue(void *Target, int32_t ValueKind) {
+// Write Target's address into a pointer field, as a pointer of the given value
+// kind holds it: a global pointer holds the global form, which only NVPTX
+// distinguishes. The field may be anywhere, such as in a packed struct, so its
+// bytes are copied rather than stored as a pointer.
+static void writePointer(void *Field, void *Target, int32_t ValueKind) {
 #if defined(__NVPTX__)
   if (ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER)
-    return (void *)(uintptr_t)(__attribute__((address_space(1))) char *)Target;
+    Target =
+        (void *)(uintptr_t)(__attribute__((address_space(1))) char *)Target;
 #endif
   (void)ValueKind;
-  return Target;
+  __builtin_memcpy(Field, &Target, sizeof(Target));
 }
 
 // A checked access to a live object's data: the object and offset, and where
@@ -375,10 +378,10 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
         relationFor(Factory, Slice, &Access);
     if (!Relation)
       return Pointer;
-    *(void **)Pointer =
-        pointerValue(getObject(Factory, Slice, Relation->TargetObject) +
-                         Relation->TargetOffset,
-                     ValueKind);
+    writePointer(Pointer,
+                 getObject(Factory, Slice, Relation->TargetObject) +
+                     Relation->TargetOffset,
+                 ValueKind);
     markNotInput(&Access, ValueSize);
     return Pointer;
   }
