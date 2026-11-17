@@ -12,11 +12,11 @@
 // its own recorded slice.
 //
 // RUN: %inputgen-gpu-build ids -O2 %s %t
-// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=2,3,2 --num-threads=4,2,2 --inputgen-data=%t.record > %t.generate
-// RUN: FileCheck %s --check-prefix=GEN < %t.generate
-// RUN: %inputgen-gpu replay %t.image --num-teams=1 --num-threads=1,1,1 --inputgen-data=%t.record > %t.replay
-// RUN: sed -e '/^serialized input = /d' %t.generate > %t.generate.results
-// RUN: sed -e 's/^replay //' %t.replay > %t.replay.results
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2,3,2 --num-threads=4,2,2 --inputgen-data=%t.record > %t.generate.out
+// RUN: FileCheck %s --check-prefix=GEN < %t.generate.out
+// RUN: %inputgen-gpu replay %t.generate --num-teams=1 --num-threads=1,1,1 --inputgen-data=%t.record > %t.replay.out
+// RUN: sed -e '/^serialized input = /d' %t.generate.out > %t.generate.results
+// RUN: sed -e 's/^replay //' %t.replay.out > %t.replay.results
 // RUN: cmp %t.generate.results %t.replay.results
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //

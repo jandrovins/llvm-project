@@ -7,18 +7,18 @@
 // RUN: %clang -std=c11 -D__NVPTX__ -include %S/../../../../../compiler-rt/test/inputgen_gpu/characterization/Inputs/hardware-ids.h -I%S/../../../../../compiler-rt/lib/inputgen_gpu -c %S/../../../../../compiler-rt/lib/inputgen_gpu/inputgen_gpu_runtime_state.c -o %t.runtime.o
 // RUN: %clangxx -std=c++17 -DINPUTGEN_HOST_REFERENCE -I%S/../../../../../compiler-rt/include -I%S/../../../../../compiler-rt/lib/inputgen_gpu -x c++ %s %S/../../../../../compiler-rt/lib/inputgen_gpu/host/InputGenGPUCodec.cpp -x none %t.runtime.o -o %t.reference
 // RUN: %t.reference %t
-// RUN: %inputgen-gpu generate %t.image --seed=0 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
+// RUN: %inputgen-gpu generate %t.generate --seed=0 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
 // RUN: cmp %t.gpu %t.default.0
-// RUN: %inputgen-gpu replay %t.image --inputgen-data=%t.default.0
-// RUN: %inputgen-gpu generate %t.image --seed=18446744073709551615 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.default.0
+// RUN: %inputgen-gpu generate %t.generate --seed=18446744073709551615 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
 // RUN: cmp %t.gpu %t.default.18446744073709551615
-// RUN: %inputgen-gpu replay %t.image --inputgen-data=%t.default.18446744073709551615
-// RUN: %inputgen-gpu generate %t.image --seed=0 --int-min=1 --int-max=9 --float-min=-0.3 --float-max=0.7 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.default.18446744073709551615
+// RUN: %inputgen-gpu generate %t.generate --seed=0 --int-min=1 --int-max=9 --float-min=-0.3 --float-max=0.7 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
 // RUN: cmp %t.gpu %t.custom.0
-// RUN: %inputgen-gpu replay %t.image --inputgen-data=%t.custom.0
-// RUN: %inputgen-gpu generate %t.image --seed=18446744073709551615 --int-min=1 --int-max=9 --float-min=-0.3 --float-max=0.7 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.custom.0
+// RUN: %inputgen-gpu generate %t.generate --seed=18446744073709551615 --int-min=1 --int-max=9 --float-min=-0.3 --float-max=0.7 --num-teams=2 --num-threads=2 --object-bytes=256 --objects-per-thread=3 --inputgen-data=%t.gpu
 // RUN: cmp %t.gpu %t.custom.18446744073709551615
-// RUN: %inputgen-gpu replay %t.image --inputgen-data=%t.custom.18446744073709551615
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.custom.18446744073709551615
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
 struct Data {

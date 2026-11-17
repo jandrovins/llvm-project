@@ -5,7 +5,7 @@
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.linked.bc -o %t.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.ptx -o %t.image
 // RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=2 --num-threads=3 --objects-per-thread=4 --object-bytes=64 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.image --num-teams=1 --num-threads=1 --objects-per-thread=1 --object-bytes=8 --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.image --num-teams=1 --num-threads=1 --objects-per-thread=1 --object-bytes=8 --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 //
 // Odd IDs read an input: seed 0 gives threads 1, 3 and 5 the values 15, 11 and 15.

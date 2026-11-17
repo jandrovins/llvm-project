@@ -3,38 +3,38 @@
 // RUN: %inputgen-gpu-build read -O0 %s %t
 // RUN: %inputgen-gpu-build two_arguments -O0 %s %t.two
 //
-// RUN: %not %inputgen-gpu record %t.image 2>&1 | FileCheck --check-prefix=MODE %s
+// RUN: %not %inputgen-gpu record %t.generate 2>&1 | FileCheck --check-prefix=MODE %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.no-such-image 2>&1 | FileCheck --check-prefix=IMAGE %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
 //
 // Invalid value ranges are rejected before the image is even read.
 // RUN: %not %inputgen-gpu generate %t.no-such-image --int-min=5 --int-max=4 2>&1 | FileCheck --check-prefix=INT-RANGE %s
 // RUN: %not %inputgen-gpu generate %t.no-such-image --float-min=1 --float-max=0 2>&1 | FileCheck --check-prefix=FLOAT-RANGE %s
 // RUN: %not %inputgen-gpu generate %t.no-such-image --float-max=1e39 2>&1 | FileCheck --check-prefix=FLOAT-RANGE %s
 // An integer range need not fit a byte; an int read gets its value.
-// RUN: %inputgen-gpu generate %t.image --inputgen-data %t.thousand --int-min=1000 --int-max=1000 | FileCheck --check-prefix=THOUSAND %s
+// RUN: %inputgen-gpu generate %t.generate --inputgen-data %t.thousand --int-min=1000 --int-max=1000 | FileCheck --check-prefix=THOUSAND %s
 //
 // Zero teams and threads mean one of each.
-// RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
-// RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.zero3 --num-teams=0,0,0 --num-threads=0,0 | FileCheck --check-prefix=ONE %s
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.zero --num-teams=0 --num-threads=0 | FileCheck --check-prefix=ONE %s
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.zero3 --num-teams=0,0,0 --num-threads=0,0 | FileCheck --check-prefix=ONE %s
 // Replay ignores the geometry options, so they need not even parse.
-// RUN: %inputgen-gpu replay %t.image --inputgen-data %t.zero --num-teams=abc --num-threads=1,2,3,4 --num-threads=5 | FileCheck --check-prefix=REPLAY-ONE %s
+// RUN: %inputgen-gpu replay %t.generate --inputgen-data %t.zero --num-teams=abc --num-threads=1,2,3,4 --num-threads=5 | FileCheck --check-prefix=REPLAY-ONE %s
 //
 // A geometry is one option of at most three extents.
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-teams=1,1,1,1 2>&1 | FileCheck --check-prefix=TEAMS %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-threads=1,x 2>&1 | FileCheck --check-prefix=THREADS %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --num-teams=2 --num-teams=3 2>&1 | FileCheck --check-prefix=REPEATED %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --num-teams=1,1,1,1 2>&1 | FileCheck --check-prefix=TEAMS %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --num-threads=1,x 2>&1 | FileCheck --check-prefix=THREADS %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-teams=3 2>&1 | FileCheck --check-prefix=REPEATED %s
 //
 // Arguments larger than an object.
-// RUN: %not %inputgen-gpu generate --seed=0 %t.two.image --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.two.generate --inputgen-data %t.small --object-bytes=8 2>&1 | FileCheck --check-prefix=SMALL %s
 // RUN: not test -e %t.small
 //
 // Running out of objects: no record, and an existing one is kept.
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.none --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.none --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: not test -e %t.none
 // RUN: echo keep > %t.kept
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.kept --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.kept --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: FileCheck --check-prefix=KEPT %s < %t.kept
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher

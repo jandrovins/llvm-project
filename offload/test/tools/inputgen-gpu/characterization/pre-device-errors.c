@@ -26,11 +26,11 @@
 //
 // Replay reads and validates the record before reading the image. Generation
 // capacity options are ignored on replay, even when invalid for generation.
-// RUN: %not %inputgen-gpu replay %t.dir/missing.image --inputgen-data=%t.dir/missing.record --object-bytes=7 --objects-per-thread=0 > %t.out 2>&1
+// RUN: %not %inputgen-gpu replay-checked %t.dir/missing.image --inputgen-data=%t.dir/missing.record --object-bytes=7 --objects-per-thread=0 > %t.out 2>&1
 // RUN: FileCheck %s --check-prefix=MISSING-RECORD --implicit-check-not='{{.}}' < %t.out
-// RUN: %not %inputgen-gpu replay %t.dir/missing.image --inputgen-data=%t.dir/bad.record --object-bytes=7 --objects-per-thread=0 > %t.out 2>&1
+// RUN: %not %inputgen-gpu replay-checked %t.dir/missing.image --inputgen-data=%t.dir/bad.record --object-bytes=7 --objects-per-thread=0 > %t.out 2>&1
 // RUN: FileCheck %s --check-prefix=BAD-RECORD --implicit-check-not='{{.}}' < %t.out
-// RUN: %not %inputgen-gpu replay %t.dir/missing.image --inputgen-data=%t.dir > %t.out 2>&1
+// RUN: %not %inputgen-gpu replay-checked %t.dir/missing.image --inputgen-data=%t.dir > %t.out 2>&1
 // RUN: FileCheck %s --check-prefix=READ-RECORD --implicit-check-not='{{.}}' < %t.out
 //
 // With valid generation options, image reading precedes device discovery.

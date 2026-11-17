@@ -4,9 +4,9 @@
 // Written from scratch for this test.
 //
 // RUN: %inputgen-gpu-build spmv -O0 %s %t
-// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=2 --num-threads=4 --objects-per-thread=7 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.image --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
-// RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.again --num-teams=2 --num-threads=4 --objects-per-thread=7
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-threads=4 --objects-per-thread=7 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu replay %t.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=4 --objects-per-thread=7
 // RUN: cmp %t.inputgen %t.again
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher

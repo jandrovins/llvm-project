@@ -3,9 +3,9 @@
 // RUN: %inputgen-gpu-build read -O0 %s %t.good
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %S/Inputs/no-slice.ll -o %t.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.ptx -o %t.image
-// RUN: %inputgen-gpu generate %t.good.image --inputgen-data=%t.record
+// RUN: %inputgen-gpu generate %t.good.generate --inputgen-data=%t.record
 // RUN: cp %t.record %t.original
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu replay %t.image --inputgen-data=%t.record > %t.out 2>&1
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu replay-checked %t.image --inputgen-data=%t.record > %t.out 2>&1
 // RUN: FileCheck %s < %t.out
 // RUN: cmp %t.original %t.record
 // RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.image --inputgen-data=%t.record > %t.out 2>&1

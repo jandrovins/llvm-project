@@ -12,8 +12,8 @@
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.different.linked.bc -o %t.different.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.different.ptx -o %t.different.image
 // RUN: %inputgen-gpu generate --seed=0 %t.original.image --inputgen-data %t.record | FileCheck %s --check-prefix=GEN
-// RUN: %not %inputgen-gpu replay %t.unseen.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=UNSEEN
-// RUN: %not %inputgen-gpu replay %t.different.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=LAYOUT
+// RUN: %not %inputgen-gpu replay-checked %t.unseen.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=UNSEEN
+// RUN: %not %inputgen-gpu replay-checked %t.different.image --inputgen-data %t.record 2>&1 | FileCheck %s --check-prefix=LAYOUT
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 // GEN: result[0] = 12
 // UNSEEN: device GPU thread 0 reported InputGen factory error 4

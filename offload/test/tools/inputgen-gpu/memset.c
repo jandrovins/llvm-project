@@ -3,13 +3,13 @@
 // replay, at -O0 and -O2. A memset past its object's end is error 3, reported
 // before it runs.
 // RUN: %inputgen-gpu-build zeroed -O0 %s %t.o0
-// RUN: %inputgen-gpu generate --seed=0 %t.o0.image --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o0.image --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build zeroed -O2 %s %t.o2
-// RUN: %inputgen-gpu generate --seed=0 %t.o2.image --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.o2.image --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build overrun -O2 %s %t.overrun
-// RUN: %not %inputgen-gpu generate --seed=0 %t.overrun.image --object-bytes=1024 --inputgen-data=%t.unused 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu generate --seed=0 %t.overrun.generate --object-bytes=1024 --inputgen-data=%t.unused 2>&1 | FileCheck %s --check-prefix=ACCESS
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 15{{$}}
 // REP: {{^}}replay result[0] = 15{{$}}

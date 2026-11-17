@@ -5,12 +5,12 @@
 // RUN: %inputgen-gpu-build larger -O0 %s %t.larger
 //
 // Larger arguments that still fit an object.
-// RUN: %inputgen-gpu generate --seed=0 %t.recorded.image --inputgen-data %t.fits | FileCheck --check-prefix=GENERATE %s
-// RUN: %not %inputgen-gpu replay %t.larger.image --inputgen-data %t.fits 2>&1 | FileCheck --check-prefix=FITS %s
+// RUN: %inputgen-gpu generate --seed=0 %t.recorded.generate --inputgen-data %t.fits | FileCheck --check-prefix=GENERATE %s
+// RUN: %not %inputgen-gpu replay %t.larger.generate --inputgen-data %t.fits 2>&1 | FileCheck --check-prefix=FITS %s
 //
 // Larger arguments that do not fit.
-// RUN: %inputgen-gpu generate --seed=0 %t.recorded.image --inputgen-data %t.small --object-bytes=8 | FileCheck --check-prefix=GENERATE %s
-// RUN: %not %inputgen-gpu replay %t.larger.image --inputgen-data %t.small 2>&1 | FileCheck --check-prefix=FITS %s
+// RUN: %inputgen-gpu generate --seed=0 %t.recorded.generate --inputgen-data %t.small --object-bytes=8 | FileCheck --check-prefix=GENERATE %s
+// RUN: %not %inputgen-gpu replay %t.larger.generate --inputgen-data %t.small 2>&1 | FileCheck --check-prefix=FITS %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //

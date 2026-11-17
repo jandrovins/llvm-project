@@ -6,13 +6,13 @@
 // RUN: %inputgen-gpu-build bad_load -O0 %s %t.load
 // RUN: %inputgen-gpu-build bad_store -O0 %s %t.store
 // RUN: %inputgen-gpu-build bad_memset -O0 %s %t.memset
-// RUN: %inputgen-gpu generate %t.recorded.image --object-bytes=64 --int-min=7 --int-max=7 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate %t.recorded.generate --object-bytes=64 --int-min=7 --int-max=7 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
 // RUN: cp %t.record %t.original
-// RUN: %not %inputgen-gpu replay %t.load.image --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: %not %inputgen-gpu replay-checked %t.load.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=ERROR
 // RUN: cmp %t.original %t.record
-// RUN: %not %inputgen-gpu replay %t.store.image --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: %not %inputgen-gpu replay-checked %t.store.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=ERROR
 // RUN: cmp %t.original %t.record
-// RUN: %not %inputgen-gpu replay %t.memset.image --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: %not %inputgen-gpu replay-checked %t.memset.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=ERROR
 // RUN: cmp %t.original %t.record
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 7{{$}}

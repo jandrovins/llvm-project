@@ -5,22 +5,22 @@
 // gives each thread what it generated.
 //
 // RUN: %inputgen-gpu-build sum -O0 %s %t
-// RUN: %inputgen-gpu generate %t.image --seed=3 --num-teams=2 --num-threads=2 --inputgen-data %t.three | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.image --inputgen-data %t.three | FileCheck --check-prefix=REPLAY %s
-// RUN: %inputgen-gpu generate %t.image --seed=3 --num-teams=2 --num-threads=2 --inputgen-data %t.again
+// RUN: %inputgen-gpu generate %t.generate --seed=3 --num-teams=2 --num-threads=2 --inputgen-data %t.three | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu replay %t.generate --inputgen-data %t.three | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu generate %t.generate --seed=3 --num-teams=2 --num-threads=2 --inputgen-data %t.again
 // RUN: cmp %t.three %t.again
-// RUN: %inputgen-gpu generate %t.image --seed=4 --num-teams=2 --num-threads=2 --inputgen-data %t.four
+// RUN: %inputgen-gpu generate %t.generate --seed=4 --num-teams=2 --num-threads=2 --inputgen-data %t.four
 // RUN: not cmp -s %t.three %t.four
-// RUN: %inputgen-gpu generate %t.image --num-teams=2 --num-threads=2 --inputgen-data %t.default
-// RUN: %inputgen-gpu generate %t.image --seed=0 --num-teams=2 --num-threads=2 --inputgen-data %t.zero
+// RUN: %inputgen-gpu generate %t.generate --num-teams=2 --num-threads=2 --inputgen-data %t.default
+// RUN: %inputgen-gpu generate %t.generate --seed=0 --num-teams=2 --num-threads=2 --inputgen-data %t.zero
 // RUN: cmp %t.default %t.zero
-// RUN: %inputgen-gpu generate %t.image --seed=0 --int-min=0 --int-max=16 --float-min=-16 --float-max=16 --num-teams=2 --num-threads=2 --inputgen-data %t.explicit
+// RUN: %inputgen-gpu generate %t.generate --seed=0 --int-min=0 --int-max=16 --float-min=-16 --float-max=16 --num-teams=2 --num-threads=2 --inputgen-data %t.explicit
 // RUN: cmp %t.default %t.explicit
 //
 // A range changes the values; replay ignores the range options.
-// RUN: %inputgen-gpu generate %t.image --seed=3 --int-min=100 --int-max=100 --num-teams=2 --num-threads=2 --inputgen-data %t.hundred | FileCheck --check-prefix=HUNDRED %s
+// RUN: %inputgen-gpu generate %t.generate --seed=3 --int-min=100 --int-max=100 --num-teams=2 --num-threads=2 --inputgen-data %t.hundred | FileCheck --check-prefix=HUNDRED %s
 // RUN: not cmp -s %t.three %t.hundred
-// RUN: %inputgen-gpu replay %t.image --int-min=0 --int-max=1 --inputgen-data %t.hundred | FileCheck --check-prefix=HUNDRED %s
+// RUN: %inputgen-gpu replay %t.generate --int-min=0 --int-max=1 --inputgen-data %t.hundred | FileCheck --check-prefix=HUNDRED %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //

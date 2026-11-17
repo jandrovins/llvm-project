@@ -1,8 +1,8 @@
 // Replay takes its input from the record, even when all generation options
 // conflict with it. Compare observed results, without pinning generated values.
 // RUN: %inputgen-gpu-build mixed -O0 %s %t
-// RUN: %inputgen-gpu generate %t.image --seed=7 --num-teams=2 --num-threads=2 --inputgen-data=%t.record > %t.out
-// RUN: %inputgen-gpu replay %t.image --inputgen-data=%t.record --seed=18446744073709551615 --int-min=1000 --int-max=-1000 --float-min=10 --float-max=-10 --num-teams=1 --num-threads=1 --object-bytes=7 --objects-per-thread=0 >> %t.out
+// RUN: %inputgen-gpu generate %t.generate --seed=7 --num-teams=2 --num-threads=2 --inputgen-data=%t.record > %t.out
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.record --seed=18446744073709551615 --int-min=1000 --int-max=-1000 --float-min=10 --float-max=-10 --num-teams=1 --num-threads=1 --object-bytes=7 --objects-per-thread=0 >> %t.out
 // RUN: FileCheck %s < %t.out
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //

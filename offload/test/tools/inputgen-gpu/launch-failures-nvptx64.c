@@ -14,9 +14,9 @@
 //
 // The kernel faults.
 // RUN: cp %t.original %t.record
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.image --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=FAULT
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=FAULT
 // RUN: cmp %t.original %t.record
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.image --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=FAULT
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.generate --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=FAULT
 // RUN: not test -e %t.absent
 //
 // The image has no __ig_entry.
@@ -27,15 +27,15 @@
 //
 // The backend rejects the launch. The small capacities keep the factory small,
 // so that allocating it cannot be what fails.
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.image --num-threads=100000 --object-bytes=8 --objects-per-thread=1 --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.generate --num-threads=100000 --object-bytes=8 --objects-per-thread=1 --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=REJECTED
 // RUN: cmp %t.original %t.record
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.image --num-threads=100000 --object-bytes=8 --objects-per-thread=1 --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.generate --num-threads=100000 --object-bytes=8 --objects-per-thread=1 --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=REJECTED
 // RUN: not test -e %t.absent
 //
 // No device can run the image: there is no GPU, or the file is not an image.
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit env CUDA_VISIBLE_DEVICES=-1 %inputgen-gpu generate %t.read.image --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=NO-DEVICE
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit env CUDA_VISIBLE_DEVICES=-1 %inputgen-gpu generate %t.read.generate --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=NO-DEVICE
 // RUN: cmp %t.original %t.record
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit env CUDA_VISIBLE_DEVICES=-1 %inputgen-gpu generate %t.read.image --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=NO-DEVICE
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit env CUDA_VISIBLE_DEVICES=-1 %inputgen-gpu generate %t.read.generate --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=NO-DEVICE
 // RUN: not test -e %t.absent
 // RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.garbage.image --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=NO-DEVICE
 // RUN: cmp %t.original %t.record

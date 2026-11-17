@@ -5,20 +5,20 @@
 // RUN: %inputgen-gpu-build hinted -O0 %s %t -inputgen-gpu-hint-max=8
 // RUN: %inputgen-gpu-build hinted -O0 %s %t.off -inputgen-gpu-hints=0 -inputgen-gpu-hint-max=8
 //
-// RUN: %inputgen-gpu generate --seed=0 %t.image --inputgen-data %t.0 --num-teams=2 --num-threads=2 --object-bytes=1024 > %t.out
-// RUN: %inputgen-gpu generate --seed=1 %t.image --inputgen-data %t.1 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
-// RUN: %inputgen-gpu generate --seed=2 %t.image --inputgen-data %t.2 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
-// RUN: %inputgen-gpu generate --seed=3 %t.image --inputgen-data %t.3 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
-// RUN: %inputgen-gpu generate --seed=4 %t.image --inputgen-data %t.4 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.0 --num-teams=2 --num-threads=2 --object-bytes=1024 > %t.out
+// RUN: %inputgen-gpu generate --seed=1 %t.generate --inputgen-data %t.1 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
+// RUN: %inputgen-gpu generate --seed=2 %t.generate --inputgen-data %t.2 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
+// RUN: %inputgen-gpu generate --seed=3 %t.generate --inputgen-data %t.3 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
+// RUN: %inputgen-gpu generate --seed=4 %t.generate --inputgen-data %t.4 --num-teams=2 --num-threads=2 --object-bytes=1024 >> %t.out
 // RUN: FileCheck --check-prefix=HINTED %s < %t.out
-// RUN: %inputgen-gpu generate --seed=3 %t.image --inputgen-data %t.again --num-teams=2 --num-threads=2 --object-bytes=1024 > %t.three
+// RUN: %inputgen-gpu generate --seed=3 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=2 --object-bytes=1024 > %t.three
 // RUN: cmp %t.3 %t.again
-// RUN: %inputgen-gpu replay %t.image --inputgen-data %t.3 >> %t.three
+// RUN: %inputgen-gpu replay %t.generate --inputgen-data %t.3 >> %t.three
 // RUN: FileCheck --check-prefix=REPLAY %s < %t.three
 //
-// RUN: %inputgen-gpu generate --seed=0 %t.off.image --inputgen-data %t.off.0 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF0 %s
-// RUN: %inputgen-gpu generate --seed=4 %t.off.image --inputgen-data %t.off.4 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF4 %s
-// RUN: %not %inputgen-gpu generate --seed=1 %t.off.image --inputgen-data %t.off.1 --num-teams=1 --num-threads=1 --object-bytes=1024 2>&1 | FileCheck --check-prefix=OFF1 %s
+// RUN: %inputgen-gpu generate --seed=0 %t.off.generate --inputgen-data %t.off.0 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF0 %s
+// RUN: %inputgen-gpu generate --seed=4 %t.off.generate --inputgen-data %t.off.4 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF4 %s
+// RUN: %not %inputgen-gpu generate --seed=1 %t.off.generate --inputgen-data %t.off.1 --num-teams=1 --num-threads=1 --object-bytes=1024 2>&1 | FileCheck --check-prefix=OFF1 %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 

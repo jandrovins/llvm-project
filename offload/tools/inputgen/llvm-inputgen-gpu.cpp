@@ -36,7 +36,8 @@ namespace {
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 
-cl::opt<std::string> ModeArg(cl::Positional, cl::desc("<generate|replay>"),
+cl::opt<std::string> ModeArg(cl::Positional,
+                             cl::desc("<generate|replay|replay-checked>"),
                              cl::Required);
 cl::opt<std::string> ImageFilename(cl::Positional, cl::desc("<image>"),
                                    cl::Required);
@@ -132,7 +133,8 @@ readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
 }
 
 int runInputGenGPU() {
-  if (ModeArg != "generate" && ModeArg != "replay")
+  if (ModeArg != "generate" && ModeArg != "replay" &&
+      ModeArg != "replay-checked")
     return fail("invalid mode '" + ModeArg +
                 "'; expected 'generate' or 'replay'");
   bool IsGenerate = ModeArg == "generate";

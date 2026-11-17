@@ -7,41 +7,41 @@
 // RUN: mkdir -p %t.dir.with.dot
 //
 // An extensionless image in a dotted directory gets a .inputgen suffix.
-// RUN: cp %t.image %t.dir.with.dot/program
+// RUN: cp %t.generate %t.dir.with.dot/program
 // RUN: %inputgen-gpu generate --seed=0 %t.dir.with.dot/program > %t.out
 // RUN: FileCheck %s --check-prefix=NOEXT < %t.out
 // RUN: test -s %t.dir.with.dot/program.inputgen
-// RUN: %inputgen-gpu replay %t.dir.with.dot/program | FileCheck %s --check-prefix=REPLAY
+// RUN: %inputgen-gpu replay-checked %t.dir.with.dot/program | FileCheck %s --check-prefix=REPLAY
 //
 // Only the last extension is replaced. Default and explicit capacities produce
 // exactly the same record, including geometry and capacity metadata.
-// RUN: cp %t.image %t.dir.with.dot/program.part.image
+// RUN: cp %t.generate %t.dir.with.dot/program.part.image
 // RUN: %inputgen-gpu generate --seed=0 %t.dir.with.dot/program.part.image --num-teams=0 --num-threads=0 > %t.out
 // RUN: FileCheck %s --check-prefix=MULTI < %t.out
 // RUN: cmp %t.dir.with.dot/program.inputgen %t.dir.with.dot/program.part.inputgen
-// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=1 --num-threads=1 --object-bytes=1024 --objects-per-thread=4 --inputgen-data=%t.explicit > %t.out
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=1 --num-threads=1 --object-bytes=1024 --objects-per-thread=4 --inputgen-data=%t.explicit > %t.out
 // RUN: FileCheck %s --check-prefix=EXPLICIT < %t.out
 // RUN: cmp %t.dir.with.dot/program.inputgen %t.explicit
 // RUN: not test -e %t.inputgen
-// RUN: %inputgen-gpu replay %t.image --inputgen-data=%t.explicit --num-teams=2 --num-threads=3 --object-bytes=7 --objects-per-thread=0 | FileCheck %s --check-prefix=REPLAY
-// RUN: %not %inputgen-gpu replay %t.missing.image --inputgen-data=%t.explicit --object-bytes=7 --objects-per-thread=0 > %t.out 2>&1
+// RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.explicit --num-teams=2 --num-threads=3 --object-bytes=7 --objects-per-thread=0 | FileCheck %s --check-prefix=REPLAY
+// RUN: %not %inputgen-gpu replay-checked %t.missing.image --inputgen-data=%t.explicit --object-bytes=7 --objects-per-thread=0 > %t.out 2>&1
 // RUN: FileCheck %s --check-prefix=IMAGE --implicit-check-not='{{.}}' < %t.out
 //
 // A record write failure precedes result reporting. A successful launch alone
 // is not success when the destination cannot be opened.
-// RUN: %not %inputgen-gpu generate --seed=0 %t.image --inputgen-data=%t.dir.with.dot/missing-dir/record > %t.out 2>&1
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data=%t.dir.with.dot/missing-dir/record > %t.out 2>&1
 // RUN: FileCheck %s --check-prefix=WRITE --implicit-check-not='{{.}}' < %t.out
 //
 // One fewer slot fails; a fourth target or an int beyond 1024 bytes fails with
 // defaults. Increasing the corresponding option makes the same image succeed.
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.image --objects-per-thread=3 --inputgen-data=%t.no-slots 2>&1 | FileCheck %s --check-prefix=CAPACITY
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.generate --objects-per-thread=3 --inputgen-data=%t.no-slots 2>&1 | FileCheck %s --check-prefix=CAPACITY
 // RUN: not test -e %t.no-slots
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.many.image --inputgen-data=%t.no-many 2>&1 | FileCheck %s --check-prefix=CAPACITY
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.many.generate --inputgen-data=%t.no-many 2>&1 | FileCheck %s --check-prefix=CAPACITY
 // RUN: not test -e %t.no-many
-// RUN: %inputgen-gpu generate --seed=0 %t.many.image --objects-per-thread=5 --inputgen-data=%t.many.record | FileCheck %s --check-prefix=FOUR
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.far.image --inputgen-data=%t.no-far 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: %inputgen-gpu generate --seed=0 %t.many.generate --objects-per-thread=5 --inputgen-data=%t.many.record | FileCheck %s --check-prefix=FOUR
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.far.generate --inputgen-data=%t.no-far 2>&1 | FileCheck %s --check-prefix=BOUNDS
 // RUN: not test -e %t.no-far
-// RUN: %inputgen-gpu generate --seed=0 %t.far.image --object-bytes=1032 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
+// RUN: %inputgen-gpu generate --seed=0 %t.far.generate --object-bytes=1032 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
 // With seed 0: fits() reads 0 + 15 + 0, too_many() 12 + 15 + 0 + 7, and

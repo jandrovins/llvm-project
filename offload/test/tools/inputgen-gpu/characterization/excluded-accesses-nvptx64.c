@@ -6,7 +6,7 @@
 // RUN: llc -mtriple=nvptx64-nvidia-cuda -mcpu=%inputgen-gpu-nvptx-arch -filetype=asm %t.linked.bc -o %t.ptx
 // RUN: ptxas -arch=%inputgen-gpu-nvptx-arch %t.ptx -o %t.image
 // RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=2 --num-threads=3 --inputgen-data %t.record | FileCheck %s --check-prefix=GEN
-// RUN: %inputgen-gpu replay %t.image --num-teams=1 --num-threads=1 --object-bytes=7 --objects-per-thread=0 --inputgen-data %t.record | FileCheck %s --check-prefix=REP
+// RUN: %inputgen-gpu replay-checked %t.image --num-teams=1 --num-threads=1 --object-bytes=7 --objects-per-thread=0 --inputgen-data %t.record | FileCheck %s --check-prefix=REP
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 // GEN:      {{^}}result[0] = 75{{$}}
 // GEN-NEXT: {{^}}result[1] = 64{{$}}

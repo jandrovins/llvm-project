@@ -1,10 +1,10 @@
 // Observe the hardware launch dimensions, rather than inferring them only from
 // a count of result lines. Also check every linear thread ID exactly once.
 // RUN: %inputgen-gpu-build geometry -O2 %s %t
-// RUN: %inputgen-gpu generate --seed=0 %t.image --num-teams=3 --num-threads=4 --inputgen-data=%t.record > %t.generate
-// RUN: FileCheck %s --check-prefix=GEN < %t.generate
-// RUN: %inputgen-gpu replay %t.image --num-teams=1 --num-threads=1 --object-bytes=7 --objects-per-thread=0 --inputgen-data=%t.record > %t.replay
-// RUN: FileCheck %s --check-prefix=REP < %t.replay
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=3 --num-threads=4 --inputgen-data=%t.record > %t.generate.out
+// RUN: FileCheck %s --check-prefix=GEN < %t.generate.out
+// RUN: %inputgen-gpu replay-checked %t.generate --num-teams=1 --num-threads=1 --object-bytes=7 --objects-per-thread=0 --inputgen-data=%t.record > %t.replay.out
+// RUN: FileCheck %s --check-prefix=REP < %t.replay.out
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
 // GEN: serialized input = {{.*}}.record
