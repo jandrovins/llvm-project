@@ -74,8 +74,8 @@ findInputGlobals(Module &M, const FunctionSet &Reached, StringRef EntryName);
 uint64_t globalNameHash(StringRef Name);
 
 // Emits the layout of the input globals in the generate image, as the external
-// constant byte array __ig_global_layout, which the host reads by name. Emitted
-// even when there is no input global, so that the host always finds it.
+// constant byte array __ig_global_layout, which the host reads by name. Nothing
+// when there is no input global: the host reads a missing layout as none.
 void emitGlobalLayout(Module &M, ArrayRef<InputGlobal> Globals);
 
 // Puts a check before each pointer read of an input global, in the generate
@@ -88,6 +88,7 @@ void insertGlobalPointerChecks(Module &M, ArrayRef<InputGlobal> Globals);
 
 // Emits the table of the input globals and their pointer fields that the
 // checks read, and passes it to the runtime first thing in the entry kernel.
+// Nothing when there is no input global.
 void emitInputGlobalTable(Module &M, ArrayRef<InputGlobal> Globals,
                           Function &EntryPoint);
 

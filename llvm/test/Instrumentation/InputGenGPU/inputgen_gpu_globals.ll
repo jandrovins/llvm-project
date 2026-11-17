@@ -18,7 +18,7 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/layout.ll 2>&1 | FileCheck %s --check-prefix=LAYOUT --implicit-check-not=warning:
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/layout.ll 2>&1 | FileCheck %s --check-prefix=LAYOUT-AMDGPU --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/layout.ll 2>&1 | FileCheck %s --check-prefix=NO-LAYOUT --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/none.ll 2>&1 | FileCheck %s --check-prefix=EMPTY --implicit-check-not=warning:
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/none.ll 2>&1 | FileCheck %s --check-prefix=EMPTY --implicit-check-not=warning: --implicit-check-not=__ig_global_layout --implicit-check-not=__ig_setup --implicit-check-not=__ig_set_input_globals
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/ranges.ll 2>&1 | FileCheck %s --check-prefix=RANGES --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/unsupported.ll 2>&1 | FileCheck %s --check-prefix=BAD-TYPE --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/unsupported.ll 2>&1 | FileCheck %s --check-prefix=BAD-TYPE --implicit-check-not=define{{.*}}@__ig_
@@ -221,7 +221,9 @@ define i8 @entry() {
   ret i8 %a
 }
 
-; EMPTY: @__ig_global_layout = protected constant [16 x i8] c"LGGL\01\00\00\00\00\00\00\00\00\00\00\00", align 8
+; Without input globals, no layout, setup kernel or table: the host reads a
+; missing layout as no input globals.
+; EMPTY: define ptx_kernel void @__ig_entry(
 
 ;--- none.ll
 define i32 @entry(ptr %p) {

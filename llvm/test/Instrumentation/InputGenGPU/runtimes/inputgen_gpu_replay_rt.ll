@@ -22,6 +22,12 @@ define protected void @__ig_write_pointer_fields(ptr %context) {
   ret void
 }
 
+; Checks the image's input globals and gives their addresses; a stand-in.
+define protected void @__ig_setup_globals(ptr %context, ptr %globals, i32 %count) {
+  %slice = call ptr @find_slice(ptr %context)
+  ret void
+}
+
 define protected ptr @__ig_prepare_replay(ptr %context, i64 %argument_bytes, ptr %slice) {
   %found = call ptr @find_slice(ptr %context)
   store ptr %found, ptr %slice, align 8

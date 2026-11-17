@@ -477,3 +477,46 @@ void __ig_check_global_copy(void *Source, int64_t Size, int32_t Strict) {
     fail(currentSlice(currentFactory()), INPUTGEN_GPU_FACTORY_ERROR_TYPE,
          Source);
 }
+
+void __ig_setup_globals(void *Context, const void *Globals, uint32_t Count) {
+  InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
+  if (threadIndex(Factory) != 0)
+    return;
+  const InputGenGPUImageGlobal *Image = (const InputGenGPUImageGlobal *)Globals;
+  InputGenGPUFactoryGlobal *Table =
+      (InputGenGPUFactoryGlobal *)((char *)Factory +
+                                   inputgenGPUGlobalSectionOffset(
+                                       Factory->ObjectsPerThread,
+                                       Factory->ObjectBytes,
+                                       Factory->NumGPUThreads));
+  // Each of the factory's globals is in the image, with its size. Hashes are
+  // distinct on both sides, so equal counts then mean the same set.
+  for (uint32_t I = 0; I < Factory->GlobalCount; ++I) {
+    uint32_t Found = Count;
+    for (uint32_t J = 0; J < Count; ++J)
+      if (Image[J].NameHash == Table[I].NameHash)
+        Found = J;
+    if (Found == Count || Image[Found].Size != Table[I].Size) {
+      Factory->GlobalMismatch = I + 1;
+      return;
+    }
+  }
+  if (Count != Factory->GlobalCount) {
+    Factory->GlobalMismatch = Factory->GlobalCount + 1;
+    return;
+  }
+  Factory->GlobalMismatch = 0;
+  for (uint32_t I = 0; I < Factory->GlobalCount; ++I)
+    for (uint32_t J = 0; J < Count; ++J) {
+      if (Image[J].NameHash != Table[I].NameHash)
+        continue;
+      uint64_t Address = Image[J].Address;
+#if defined(__NVPTX__)
+      // The host writes through the global form.
+      if (Address)
+        Address = (uint64_t)(uintptr_t)(__attribute__((
+            address_space(1))) char *)(uintptr_t)Address;
+#endif
+      Table[I].Address = Address;
+    }
+}

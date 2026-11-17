@@ -13,8 +13,8 @@
 ; RUN: opt -passes='default<O2>' %t/program.ll -S -o %t/program.o2.ll
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/instrumented.bc
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.o2.ll -o %t/instrumented.o2.bc
-; RUN: llvm-extract --delete --func=__ig_entry %t/instrumented.bc -S -o - | sed -e 's/^@inputgen.input_globals = private /@inputgen.input_globals = /' > %t/functions.ll
-; RUN: llvm-extract --delete --func=__ig_entry %t/instrumented.o2.bc -S -o - | sed -e 's/^@inputgen.input_globals = private /@inputgen.input_globals = /' > %t/functions.o2.ll
+; RUN: llvm-extract --delete --func=__ig_entry --func=__ig_setup %t/instrumented.bc -S -o - | sed -e 's/^@inputgen.input_globals = private /@inputgen.input_globals = /' > %t/functions.ll
+; RUN: llvm-extract --delete --func=__ig_entry --func=__ig_setup %t/instrumented.o2.bc -S -o - | sed -e 's/^@inputgen.input_globals = private /@inputgen.input_globals = /' > %t/functions.o2.ll
 ; RUN: llvm-link %t/functions.ll %t/harness.ll -o %t/linked.bc
 ; RUN: llvm-link %t/functions.o2.ll %t/harness.ll -o %t/linked.o2.bc
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu --data-layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128" %t/linked.bc -o %t/host.bc

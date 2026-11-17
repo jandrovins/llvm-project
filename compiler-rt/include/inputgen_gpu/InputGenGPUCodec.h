@@ -89,6 +89,9 @@ struct Factory {
   size_t size() const { return Bytes.size(); }
 };
 
+// Whether a generation configuration is valid, as createGenerationFactory
+// checks it, without allocating a factory.
+Error validateGenerationConfig(const FactoryConfig &Config);
 Result<Factory> createGenerationFactory(const FactoryConfig &Config,
                                         std::vector<InputGlobal> Globals = {});
 Result<Factory> createReplayFactory(const std::string &Filename);

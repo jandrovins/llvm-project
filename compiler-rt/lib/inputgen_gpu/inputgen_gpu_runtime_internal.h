@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #define INPUTGEN_GPU_FACTORY_VERSION 15u
+#define INPUTGEN_GPU_GLOBALS_UNCHECKED 0xffffffffu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
 // Select whether callbacks fabricate input or require reconstructed input.
@@ -61,7 +62,9 @@ typedef struct InputGenGPUFactoryHeader {
   // The input globals in the global section, after the last slice. Before
   // the program's launch the setup kernel compares them with the image's own,
   // and stores here the index + 1 of the first that differs (GlobalCount + 1
-  // when the image has one more), or publishes their addresses.
+  // when the image has one more), or 0 and publishes their addresses. The host
+  // starts it at INPUTGEN_GPU_GLOBALS_UNCHECKED when there are globals, so an
+  // image that never checks them is caught.
   uint32_t GlobalCount;
   uint32_t GlobalMismatch;
 } InputGenGPUFactoryHeader;
@@ -369,6 +372,23 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes);
 // the current slice header, as its low and high words in the slice header's
 // canonical form.
 void __ig_store_result(uint64_t Low, uint64_t High, uint32_t Kind);
+// One of an image's input globals, as its setup kernel passes them to
+// __ig_setup_globals: Address is its generic address, or 0 where a kernel
+// cannot write it (NVPTX constant memory), which the host writes by name.
+typedef struct InputGenGPUImageGlobal {
+  uint64_t NameHash;
+  uint64_t Size;
+  uint64_t Address;
+} InputGenGPUImageGlobal;
+
+// The setup kernel's work, done by GPU thread 0 alone: checks that the image's
+// Count input globals are the factory's, each by name hash and size, and puts
+// each one's address, in the global form, in the factory's global table for
+// the host to write. On the first difference it stores the factory entry's
+// index + 1 in GlobalMismatch, or GlobalCount + 1 when the image has an input
+// global the factory lacks, and gives no address. Uses only Context, so the
+// replay image can call it.
+void __ig_setup_globals(void *Context, const void *Globals, uint32_t Count);
 // Gives the runtime the generate image's input globals, Count entries at
 // Table. The entry kernel calls it first; every thread passes the same.
 void __ig_set_input_globals(const void *Table, uint32_t Count);

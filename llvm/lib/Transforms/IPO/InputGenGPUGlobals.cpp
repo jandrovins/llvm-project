@@ -506,6 +506,9 @@ uint64_t inputgengpu::globalNameHash(StringRef Name) {
 }
 
 void inputgengpu::emitGlobalLayout(Module &M, ArrayRef<InputGlobal> Globals) {
+  // The host reads a missing layout as no input globals.
+  if (Globals.empty())
+    return;
   // InputGenGPUGlobalLayoutHeader, then per global an
   // InputGenGPUGlobalLayoutEntry, its name padded to 8 bytes, and its
   // InputGenGPUGlobalLayoutRun records, all little-endian as on both targets.
@@ -669,6 +672,9 @@ void inputgengpu::insertGlobalPointerChecks(Module &M,
 
 void inputgengpu::emitInputGlobalTable(Module &M, ArrayRef<InputGlobal> Globals,
                                        Function &EntryPoint) {
+  // Without input globals the runtime's table stays empty.
+  if (Globals.empty())
+    return;
   LLVMContext &Ctx = M.getContext();
   Type *PtrTy = PointerType::get(Ctx, 0);
   Type *Int64Ty = Type::getInt64Ty(Ctx);

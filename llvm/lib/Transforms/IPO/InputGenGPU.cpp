@@ -84,14 +84,19 @@ static cl::opt<ImageKind> InputGenGPUImage(
 namespace {
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
-// The replay image's kernels: one puts the recorded pointers in place, in a
-// launch of its own, and the other runs the program. They call these runtime
-// functions and no other.
+// The replay image's kernels: one checks the input globals and puts the
+// recorded pointers in place, in a launch of its own, and the other runs the
+// program. They call these runtime functions and __ig_setup_globals, and no
+// other.
 constexpr StringLiteral ReplaySetupName = "__ig_replay_setup";
 constexpr StringLiteral ReplayEntryPointName = "__ig_replay_entry";
 constexpr StringLiteral WritePointerFieldsName = "__ig_write_pointer_fields";
 constexpr StringLiteral PrepareReplayName = "__ig_prepare_replay";
 constexpr StringLiteral StoreReplayResultName = "__ig_store_replay_result";
+// The generate image's setup kernel, and the runtime function both images'
+// setup kernels call to check the input globals and give their addresses.
+constexpr StringLiteral SetupName = "__ig_setup";
+constexpr StringLiteral SetupGlobalsName = "__ig_setup_globals";
 
 bool warn(LLVMContext &Ctx, const Twine &Message) {
   Ctx.diagnose(DiagnosticInfoInstrumentation(Message, DS_Warning));
@@ -835,10 +840,12 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
 
   // The replay image may not even declare what the pass adds to it, since the
   // pass leaves everything the module has as it is.
-  ArrayRef<StringLiteral> Reserved = InputGenGPUEntryPointName;
+  static constexpr StringLiteral GenerateNames[] = {InputGenGPUEntryPointName,
+                                                    SetupName};
+  ArrayRef<StringLiteral> Reserved = GenerateNames;
   static constexpr StringLiteral ReplayNames[] = {
-      ReplaySetupName, ReplayEntryPointName, WritePointerFieldsName,
-      PrepareReplayName, StoreReplayResultName};
+      ReplaySetupName,   ReplayEntryPointName,  WritePointerFieldsName,
+      PrepareReplayName, StoreReplayResultName, SetupGlobalsName};
   if (Image == ImageKind::Replay)
     Reserved = ReplayNames;
   for (StringRef Name : Reserved)
@@ -996,6 +1003,9 @@ void createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
 FunctionType *replayRuntimeType(InstrumentorIRBuilderTy &IIRB, StringRef Name) {
   if (Name == WritePointerFieldsName)
     return FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy}, false);
+  if (Name == SetupGlobalsName)
+    return FunctionType::get(IIRB.VoidTy,
+                             {IIRB.PtrTy, IIRB.PtrTy, IIRB.Int32Ty}, false);
   if (Name == PrepareReplayName)
     return FunctionType::get(IIRB.PtrTy, {IIRB.PtrTy, IIRB.Int64Ty, IIRB.PtrTy},
                              false);
@@ -1012,10 +1022,57 @@ FunctionCallee replayRuntimeFunction(Module &M, InstrumentorIRBuilderTy &IIRB,
 
 // Build the replay image's two kernels. They are all the pass adds to the
 // program besides the runtime functions they call: nothing is instrumented.
+// Calls __ig_setup_globals with the image's input globals, built on the
+// kernel's stack, so that the replay image gains no global: each one's name
+// hash, size and generic address, or 0 for NVPTX constant memory, which a
+// kernel cannot write and the host writes by name.
+void callSetupGlobals(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
+                      FunctionCallee SetupGlobals, Value *Context,
+                      ArrayRef<InputGlobal> Globals) {
+  Module &M = *IRB.GetInsertBlock()->getModule();
+  auto *EntryTy =
+      StructType::get(IIRB.Ctx, {IIRB.Int64Ty, IIRB.Int64Ty, IIRB.PtrTy});
+  Value *Table = ConstantPointerNull::get(IIRB.PtrTy);
+  if (!Globals.empty()) {
+    auto *TableTy = ArrayType::get(EntryTy, Globals.size());
+    AllocaInst *Slot =
+        IRB.CreateAlloca(TableTy, M.getDataLayout().getAllocaAddrSpace(),
+                         nullptr, "inputgen.globals");
+    for (auto [Index, Global] : enumerate(Globals)) {
+      GlobalVariable *GV = Global.Global;
+      bool HostWrites =
+          M.getTargetTriple().isNVPTX() && GV->getAddressSpace() == 4;
+      Constant *Address =
+          HostWrites
+              ? ConstantPointerNull::get(IIRB.PtrTy)
+              : ConstantExpr::getPointerBitCastOrAddrSpaceCast(GV, IIRB.PtrTy);
+      Value *Fields[] = {
+          ConstantInt::get(IIRB.Int64Ty, globalNameHash(GV->getName())),
+          ConstantInt::get(IIRB.Int64Ty, Global.Size), Address};
+      for (unsigned Field = 0; Field < 3; ++Field)
+        IRB.CreateStore(
+            Fields[Field],
+            IRB.CreateInBoundsGEP(
+                TableTy, Slot,
+                {IRB.getInt32(0), IRB.getInt32(Index), IRB.getInt32(Field)}));
+    }
+    Table = IRB.CreateAddrSpaceCast(Slot, IIRB.PtrTy);
+  }
+  IRB.CreateCall(
+      SetupGlobals,
+      {Context, Table, ConstantInt::get(IIRB.Int32Ty, Globals.size())});
+}
+
 void createReplayKernels(Module &M, InstrumentorIRBuilderTy &IIRB,
-                         const EntryCall &Entry) {
+                         const EntryCall &Entry,
+                         ArrayRef<InputGlobal> Globals) {
   Function *Setup = createKernel(M, IIRB, ReplaySetupName, Entry);
   IRBuilder<> SetupIRB(BasicBlock::Create(IIRB.Ctx, "entry", Setup));
+  // A program without input globals has nothing to set up.
+  if (!Globals.empty())
+    callSetupGlobals(SetupIRB, IIRB,
+                     replayRuntimeFunction(M, IIRB, SetupGlobalsName),
+                     Setup->getArg(0), Globals);
   SetupIRB.CreateCall(replayRuntimeFunction(M, IIRB, WritePointerFieldsName),
                       {Setup->getArg(0)});
   SetupIRB.CreateRetVoid();
@@ -1060,7 +1117,8 @@ class ReplayRuntime {
 public:
   // Read the runtime and find the functions. False, after a diagnostic, if the
   // file cannot be read or holds something that cannot be copied.
-  bool load(Module &M, InstrumentorIRBuilderTy &IIRB, bool StoresResult) {
+  bool load(Module &M, InstrumentorIRBuilderTy &IIRB, bool StoresResult,
+            bool SetsUpGlobals) {
     if (InputGenGPURuntimeBitcode.empty())
       return true;
     SMDiagnostic Err;
@@ -1077,8 +1135,11 @@ public:
     // The program's module gets no debug info it did not have.
     StripDebugInfo(*Runtime);
 
-    for (StringRef Name :
-         {WritePointerFieldsName, PrepareReplayName, StoreReplayResultName}) {
+    for (StringRef Name : {SetupGlobalsName, WritePointerFieldsName,
+                           PrepareReplayName, StoreReplayResultName}) {
+      // A program without input globals needs no setup of them.
+      if (Name == SetupGlobalsName && !SetsUpGlobals)
+        continue;
       Function *Root = Runtime->getFunction(Name);
       if (!Root || Root->isDeclaration() ||
           Root->getFunctionType() != replayRuntimeType(IIRB, Name))
@@ -1494,9 +1555,10 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   // functions they call. Everything below is for the generate image.
   if (InputGenGPUImage == ImageKind::Replay) {
     ReplayRuntime Runtime;
-    if (!Runtime.load(M, IIRB, !Entry->EntryFn->getReturnType()->isVoidTy()))
+    if (!Runtime.load(M, IIRB, !Entry->EntryFn->getReturnType()->isVoidTy(),
+                      !InputGlobals->empty()))
       return PreservedAnalyses::all();
-    createReplayKernels(M, IIRB, *Entry);
+    createReplayKernels(M, IIRB, *Entry, *InputGlobals);
     Runtime.copyInto(M);
     return PreservedAnalyses::none();
   }
@@ -1506,6 +1568,19 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   emitGlobalLayout(M, *InputGlobals);
   emitInputGlobalTable(M, *InputGlobals,
                        *M.getFunction(InputGenGPUEntryPointName));
+  // The setup kernel, launched before __ig_entry: it checks the input globals
+  // against the factory and gives their addresses for the host to write. A
+  // program without input globals needs none, and the host launches none.
+  if (!InputGlobals->empty()) {
+    Function *Setup = createKernel(M, IIRB, SetupName, *Entry);
+    IRBuilder<> IRB(BasicBlock::Create(IIRB.Ctx, "entry", Setup));
+    callSetupGlobals(
+        IRB, IIRB,
+        M.getOrInsertFunction(SetupGlobalsName,
+                              replayRuntimeType(IIRB, SetupGlobalsName)),
+        Setup->getArg(0), *InputGlobals);
+    IRB.CreateRetVoid();
+  }
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.

@@ -151,6 +151,7 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
   Header.FloatMin = Config.FloatMin;
   Header.FloatMax = Config.FloatMax;
   Header.GlobalCount = uint32_t(Globals.size());
+  Header.GlobalMismatch = Globals.empty() ? 0 : INPUTGEN_GPU_GLOBALS_UNCHECKED;
   uint64_t Section = globalSectionOffset(Config);
   uint64_t SectionBytes = globalSectionBytes(Globals);
   Factory Value{Config, std::move(Globals),
@@ -175,8 +176,7 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
 
 } // namespace
 
-Result<Factory> createGenerationFactory(const FactoryConfig &Config,
-                                        std::vector<InputGlobal> Globals) {
+Error validateGenerationConfig(const FactoryConfig &Config) {
   if (!isValidGeometry(Config))
     return Error("invalid InputGen factory layout");
   if (Config.IntMin > Config.IntMax)
@@ -186,6 +186,13 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config,
   if (!isValidFloatRange(Config))
     return Error("invalid floating-point range: it must lie within -1048576 "
                  "and 1048576 and include a multiple of 1/16");
+  return Error();
+}
+
+Result<Factory> createGenerationFactory(const FactoryConfig &Config,
+                                        std::vector<InputGlobal> Globals) {
+  if (Error Invalid = validateGenerationConfig(Config))
+    return Invalid;
   if (!areValidGlobals(Globals))
     return Error("invalid input globals");
   return makeFactory(Config, INPUTGEN_MODE_GENERATE, std::move(Globals));
@@ -524,6 +531,10 @@ Result<std::vector<uint64_t>> inspectGlobalSetup(const Factory &Value) {
   InputGenGPUFactoryHeader Header;
   std::memcpy(&Header, Value.data(), sizeof(Header));
   const std::vector<InputGlobal> &Globals = Value.Globals;
+  if (!Globals.empty() &&
+      Header.GlobalMismatch == INPUTGEN_GPU_GLOBALS_UNCHECKED)
+    return Error("input global '" + Globals[0].Name +
+                 "' is not an input global of the image, which has none");
   if (Header.GlobalMismatch > Globals.size())
     return Error("the image has an input global the record does not hold");
   if (Header.GlobalMismatch)

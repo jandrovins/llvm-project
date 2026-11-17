@@ -42,11 +42,16 @@ using namespace llvm;
 
 namespace {
 
-// The generate image's kernel, and the replay image's two: the first puts the
-// recorded pointers in place, the second runs the program.
+// Each image has two kernels, launched in order: the first checks the image's
+// input globals against the factory and gives their addresses, and in the
+// replay image also puts the recorded pointers in place; the second runs the
+// program. Between them the host writes the input globals.
+constexpr StringLiteral SetupName = "__ig_setup";
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
 constexpr StringLiteral ReplaySetupName = "__ig_replay_setup";
 constexpr StringLiteral ReplayEntryPointName = "__ig_replay_entry";
+// The generate image's description of its input globals.
+constexpr StringLiteral GlobalLayoutName = "__ig_global_layout";
 
 cl::opt<std::string> ModeArg(cl::Positional,
                              cl::desc("<generate|replay|replay-checked>"),
@@ -121,6 +126,88 @@ bool readExtents(StringRef Option, uint32_t &X, uint32_t &Y, uint32_t &Z) {
   return true;
 }
 
+// The bytes of a global of the loaded image, found by name.
+inputgen_gpu::Result<std::vector<uint8_t>>
+readSymbol(ol_program_handle_t Program, ol_device_handle_t Device,
+           StringRef Name) {
+  ol_symbol_handle_t Symbol;
+  void *Address;
+  size_t Size;
+  if (olGetSymbol(Program, Name.data(), OL_SYMBOL_KIND_GLOBAL_VARIABLE,
+                  &Symbol) ||
+      olGetSymbolInfo(Symbol, OL_SYMBOL_INFO_GLOBAL_VARIABLE_ADDRESS,
+                      sizeof(Address), &Address) ||
+      olGetSymbolInfo(Symbol, OL_SYMBOL_INFO_GLOBAL_VARIABLE_SIZE, sizeof(Size),
+                      &Size))
+    return inputgen_gpu::Error("not found");
+  std::vector<uint8_t> Bytes(Size);
+  if (ol_result_t Result =
+          olMemcpy(/*Queue=*/nullptr, Bytes.data(),
+                   /*DstDevice=*/nullptr, Address, Device, Size))
+    return inputgen_gpu::Error(std::string("failed to read it: ") +
+                               Result->Details);
+  return Bytes;
+}
+
+// Whether the generate image's input globals are the record's: the same names
+// and sizes, in the same order. The first difference, if not.
+std::optional<std::string>
+compareInputGlobals(const std::vector<inputgen_gpu::InputGlobal> &Recorded,
+                    const std::vector<inputgen_gpu::InputGlobal> &Image) {
+  for (size_t I = 0; I < std::max(Recorded.size(), Image.size()); ++I) {
+    if (I >= Image.size())
+      return "input global '" + Recorded[I].Name +
+             "' of the record is not an input global of image '" +
+             ImageFilename + "'";
+    if (I >= Recorded.size())
+      return "image '" + ImageFilename + "' has input global '" +
+             Image[I].Name + "', which the record does not hold";
+    if (Recorded[I].Name != Image[I].Name ||
+        Recorded[I].Bytes.size() != Image[I].Bytes.size() ||
+        Recorded[I].AddressSpace != Image[I].AddressSpace)
+      return "input global '" + Recorded[I].Name + "' of the record (" +
+             std::to_string(Recorded[I].Bytes.size()) +
+             " bytes) differs from image '" + ImageFilename +
+             "', whose input global is '" + Image[I].Name + "' (" +
+             std::to_string(Image[I].Bytes.size()) + " bytes)";
+  }
+  return std::nullopt;
+}
+
+// Write each input global's bytes: at the address the setup kernel gave, or,
+// where a kernel cannot take its address (NVPTX constant memory), found by
+// name, which the image exports.
+int writeInputGlobals(ol_program_handle_t Program, ol_device_handle_t Device,
+                      const std::vector<inputgen_gpu::InputGlobal> &Globals,
+                      const std::vector<uint64_t> &Addresses) {
+  for (size_t I = 0; I < Globals.size(); ++I) {
+    const inputgen_gpu::InputGlobal &Global = Globals[I];
+    void *Address = reinterpret_cast<void *>(uintptr_t(Addresses[I]));
+    if (!Address) {
+      ol_symbol_handle_t Symbol;
+      size_t Size;
+      if (ol_result_t Result =
+              olGetSymbol(Program, Global.Name.c_str(),
+                          OL_SYMBOL_KIND_GLOBAL_VARIABLE, &Symbol))
+        return fail("failed to find input global '" + Global.Name +
+                        "' in image '" + ImageFilename + "'",
+                    Result);
+      if (olGetSymbolInfo(Symbol, OL_SYMBOL_INFO_GLOBAL_VARIABLE_ADDRESS,
+                          sizeof(Address), &Address) ||
+          olGetSymbolInfo(Symbol, OL_SYMBOL_INFO_GLOBAL_VARIABLE_SIZE,
+                          sizeof(Size), &Size) ||
+          Size != Global.Bytes.size())
+        return fail("input global '" + Global.Name + "' of image '" +
+                    ImageFilename + "' does not have the recorded size");
+    }
+    if (ol_result_t Result =
+            olMemcpy(/*Queue=*/nullptr, Address, Device, Global.Bytes.data(),
+                     /*SrcDevice=*/nullptr, Global.Bytes.size()))
+      return fail("failed to write input global '" + Global.Name + "'", Result);
+  }
+  return 0;
+}
+
 // Read the generation options into Config, or give the error.
 std::optional<std::string>
 readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
@@ -159,18 +246,24 @@ int runInputGenGPU() {
     sys::path::replace_extension(DataFilename, "inputgen");
   }
 
-  // Create the factory: from the options, or from the recording for replay,
-  // which ignores the options, so they need not even parse.
+  // Read the options, or the recording for replay, which ignores the options,
+  // so they need not even parse. Generation creates its factory once it has
+  // the image's input globals.
   inputgen_gpu::FactoryConfig Config;
-  if (IsGenerate)
+  inputgen_gpu::Factory HostFactory;
+  if (IsGenerate) {
     if (std::optional<std::string> Error = readGenerationConfig(Config))
       return fail(*Error);
-  auto FactoryOrErr =
-      IsGenerate ? inputgen_gpu::createGenerationFactory(Config)
-                 : inputgen_gpu::createReplayFactory(DataFilename.str().str());
-  if (!FactoryOrErr)
-    return fail(FactoryOrErr.error().message());
-  inputgen_gpu::Factory HostFactory = std::move(FactoryOrErr).value();
+    if (inputgen_gpu::Error Invalid =
+            inputgen_gpu::validateGenerationConfig(Config))
+      return fail(Invalid.message());
+  } else {
+    auto FactoryOrErr =
+        inputgen_gpu::createReplayFactory(DataFilename.str().str());
+    if (!FactoryOrErr)
+      return fail(FactoryOrErr.error().message());
+    HostFactory = std::move(FactoryOrErr).value();
+  }
   // Nothing checks the program's own code as it runs, so the record must be one
   // it can start from.
   if (IsNativeReplay)
@@ -216,7 +309,7 @@ int runInputGenGPU() {
   if (IsNativeReplay)
     KernelNames = {ReplaySetupName, ReplayEntryPointName};
   else
-    KernelNames = {InputGenGPUEntryPointName};
+    KernelNames = {SetupName, InputGenGPUEntryPointName};
   SmallVector<ol_symbol_handle_t, 2> Kernels;
   for (StringLiteral Name : KernelNames) {
     ol_symbol_handle_t Kernel;
@@ -224,6 +317,11 @@ int runInputGenGPU() {
         olGetSymbol(Program, Name.data(), OL_SYMBOL_KIND_KERNEL, &Kernel);
     if (!Result) {
       Kernels.push_back(Kernel);
+      continue;
+    }
+    // A generate image without input globals has no setup kernel.
+    if (Name == SetupName) {
+      Kernels.push_back(nullptr);
       continue;
     }
     // Say so when the image is the program's other one.
@@ -242,6 +340,30 @@ int runInputGenGPU() {
     return fail("failed to find kernel '" + Name + "' in image '" +
                     ImageFilename + "'",
                 Result);
+  }
+
+  // The generate image's input globals: generated for generation, and for
+  // checked replay the same globals the record holds, by name and size.
+  // An image without the layout has no input globals.
+  if (!IsNativeReplay) {
+    std::vector<inputgen_gpu::InputGlobal> Globals;
+    if (auto LayoutOrErr = readSymbol(Program, Device, GlobalLayoutName)) {
+      auto GlobalsOrErr = inputgen_gpu::generateInputGlobals(
+          LayoutOrErr.value(), IsGenerate ? Config : HostFactory.Config);
+      if (!GlobalsOrErr)
+        return fail(GlobalsOrErr.error().message());
+      Globals = std::move(GlobalsOrErr.value());
+    }
+    if (IsGenerate) {
+      auto FactoryOrErr =
+          inputgen_gpu::createGenerationFactory(Config, std::move(Globals));
+      if (!FactoryOrErr)
+        return fail(FactoryOrErr.error().message());
+      HostFactory = std::move(FactoryOrErr).value();
+    } else if (std::optional<std::string> Difference =
+                   compareInputGlobals(HostFactory.Globals, Globals)) {
+      return fail(*Difference);
+    }
   }
 
   // Copy the factory to the device.
@@ -267,11 +389,35 @@ int runInputGenGPU() {
                           Launch.NumThreadsZ};
   void *Args[] = {&DeviceFactory};
   size_t ArgSizes[] = {sizeof(DeviceFactory)};
-  for (auto [Kernel, Name] : zip(Kernels, KernelNames))
-    if (ol_result_t Result =
-            olLaunchKernel(/*Queue=*/nullptr, Device, Kernel, &LaunchSize,
-                           /*Properties=*/nullptr, 1, Args, ArgSizes))
-      return fail("failed to launch kernel '" + Name + "'", Result);
+  auto LaunchKernel = [&](size_t Index) -> int {
+    if (ol_result_t Result = olLaunchKernel(
+            /*Queue=*/nullptr, Device, Kernels[Index], &LaunchSize,
+            /*Properties=*/nullptr, 1, Args, ArgSizes))
+      return fail("failed to launch kernel '" + KernelNames[Index] + "'",
+                  Result);
+    return 0;
+  };
+  // The setup kernel checks the image's input globals and gives their
+  // addresses; write each one's bytes before the program runs. A generate
+  // image without input globals has no setup kernel, and nothing to write.
+  if (Kernels[0]) {
+    if (int Status = LaunchKernel(0))
+      return Status;
+    if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
+                                      /*DstDevice=*/nullptr, DeviceFactory,
+                                      Device, HostFactory.size()))
+      return fail("failed to copy factory from device", Result);
+    auto AddressesOrErr = inputgen_gpu::inspectGlobalSetup(HostFactory);
+    if (!AddressesOrErr)
+      return fail("image '" + ImageFilename + "' does not match the record: " +
+                  AddressesOrErr.error().message());
+    if (int Status = writeInputGlobals(Program, Device, HostFactory.Globals,
+                                       AddressesOrErr.value()))
+      return Status;
+  }
+
+  if (int Status = LaunchKernel(1))
+    return Status;
 
   if (ol_result_t Result =
           olMemcpy(/*Queue=*/nullptr, HostFactory.data(), /*DstDevice=*/nullptr,

@@ -696,7 +696,9 @@ static void checkGlobals() {
   assert(G);
   Factory F = std::move(G).value();
   auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
-  assert(Header->GlobalCount == 2 && !Header->GlobalMismatch);
+  // Unchecked until an image's setup kernel compares its globals.
+  assert(Header->GlobalCount == 2 &&
+         Header->GlobalMismatch == INPUTGEN_GPU_GLOBALS_UNCHECKED);
   // The table, then each global's bytes, 16-byte aligned.
   uint64_t Section = inputgenGPUGlobalSectionOffset(2, 64, 1);
   // Two 40-byte entries, then 5 bytes at 80 and 9 bytes at 96, each padded.
@@ -758,15 +760,20 @@ static void checkGlobals() {
 
   // The setup's outcome: addresses as published, or the first global the
   // image lacks, by name, or one more global in the image.
+  auto *ReplayHeader =
+      reinterpret_cast<InputGenGPUFactoryHeader *>(Replay.data());
+  // An image that never checked the globals.
   auto Addresses = inspectGlobalSetup(Replay);
+  assert(!Addresses &&
+         Addresses.error().message().find("'A'") != std::string::npos);
+  ReplayHeader->GlobalMismatch = 0;
+  Addresses = inspectGlobalSetup(Replay);
   assert(Addresses && Addresses.value() == std::vector<uint64_t>({0, 0}));
   auto *Published =
       reinterpret_cast<InputGenGPUFactoryGlobal *>(Replay.data() + Section);
   Published[0].Address = 0x1000;
   Addresses = inspectGlobalSetup(Replay);
   assert(Addresses && Addresses.value() == std::vector<uint64_t>({0x1000, 0}));
-  auto *ReplayHeader =
-      reinterpret_cast<InputGenGPUFactoryHeader *>(Replay.data());
   ReplayHeader->GlobalMismatch = 2;
   Addresses = inspectGlobalSetup(Replay);
   assert(!Addresses && Addresses.error().message().find("'Bee' of 9 bytes") !=
