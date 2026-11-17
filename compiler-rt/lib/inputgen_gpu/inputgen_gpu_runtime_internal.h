@@ -237,8 +237,8 @@ enum {
   INPUTGEN_GPU_VALUE_ASCENDING = 0x100,
   // Added to INPUTGEN_GPU_VALUE_INTEGER on a load whose hint comes from the
   // constants the program compares it against: generation takes the hint's
-  // values even outside the integer range. Only for loads; never together
-  // with INPUTGEN_GPU_VALUE_ASCENDING.
+  // values even outside the integer range when the hint has none inside it.
+  // Only for loads; never together with INPUTGEN_GPU_VALUE_ASCENDING.
   INPUTGEN_GPU_VALUE_EXACT_HINT = 0x200,
 };
 

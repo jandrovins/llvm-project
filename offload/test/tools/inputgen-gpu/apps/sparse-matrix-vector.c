@@ -11,7 +11,7 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=20 2>&1 | FileCheck --check-prefix=CAPACITY %s
 //
 // RUN: %inputgen-gpu-build multiply -O2 %s %t.o2
-// RUN: %inputgen-gpu generate --seed=1 %t.o2.generate --num-teams=1 --num-threads=1 --objects-per-thread=21 | FileCheck --check-prefix=GENERATE-O2 %s
+// RUN: %inputgen-gpu generate --seed=19 %t.o2.generate --num-teams=1 --num-threads=1 --objects-per-thread=21 | FileCheck --check-prefix=GENERATE-O2 %s
 // RUN: %inputgen-gpu replay %t.o2.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY-O2 %s
 // RUN: %inputgen-gpu replay-checked %t.o2.generate --objects-per-thread=2 | FileCheck --check-prefix=REPLAY-O2 %s
 //
@@ -21,14 +21,14 @@
 // With seed 0 the -O0 build's matrix has 6 rows. That needs 21 objects: the
 // arguments, 3 structs, 5 field arrays, and 2 arrays per row. A value depends
 // on the object it is in, and -O0 and -O2 first reach the objects in different
-// orders, so the two builds read different values. At -O2 the loop guards
-// compare the counts against 0 and 4, whose hints include -1, so the -O2 build
-// uses seed 1, whose matrix has rows to multiply.
+// orders, so the two builds read different values. At -O2 a guard compares
+// each row length with 0, and its hint, 0 or 1, wins over the loop's: seed 19
+// gives that build 4 rows of one entry each, where seed 0 gives one row.
 //
 // GENERATE: {{^}}result[0] = -44{{$}}
 // REPLAY: {{^}}replay result[0] = -44{{$}}
-// GENERATE-O2: {{^}}result[0] = 125{{$}}
-// REPLAY-O2: {{^}}replay result[0] = 125{{$}}
+// GENERATE-O2: {{^}}result[0] = 42{{$}}
+// REPLAY-O2: {{^}}replay result[0] = 42{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 
 struct RowMatrix {

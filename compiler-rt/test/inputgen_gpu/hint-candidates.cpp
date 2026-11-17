@@ -1,8 +1,13 @@
 // Hints from the constants a load is compared against. An exact hint
-// (INPUTGEN_GPU_VALUE_EXACT_HINT) gives values from HintMin to HintMax even
-// outside the integer range, within what the access holds; the range applies
-// only when no such value exists. A plain hint never leaves the range. Values
+// (INPUTGEN_GPU_VALUE_EXACT_HINT) that lies wholly outside the integer range
+// gives values from HintMin to HintMax within what the access holds; the range
+// applies only when no such value exists. An exact hint with a value in the
+// range keeps to the range, as a plain hint always does. Values
 // stay a function of the seed and the field.
+//
+// Candidates come first: each one the access holds is generated, and so is a
+// value equal to none of them, even when the range holds only candidates or
+// nothing at all. Candidates the access cannot hold never come out.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t
@@ -75,6 +80,15 @@ static void checkExactIntervals() {
   // Inside the range, both kinds give the hint's values.
   assert(distinct(load(range(0, 16), 4, Exact, 13, 15)) ==
          (std::set<int64_t>{13, 14, 15}));
+  // A hint partly inside the range keeps to that part: a guard n > 0, hinted
+  // -1 to 1, gives 0 or 1, and 10 to 30 gives 10 to 16.
+  assert(distinct(load(range(0, 16), 4, Exact, -1, 1)) ==
+         (std::set<int64_t>{0, 1}));
+  for (int64_t V : load(range(0, 16), 4, Exact, 10, 30))
+    assert(V >= 10 && V <= 16);
+  // 20 to 22, close together but wholly outside, are taken.
+  assert(distinct(load(range(0, 16), 4, Exact, 20, 22)) ==
+         (std::set<int64_t>{20, 21, 22}));
   // An exact hint is clipped to what the access holds: 100 fits an i8 whose
   // range, 500 to 600, it does not; the part of 120 to 200 that fits is 120 to
   // 127.
@@ -99,4 +113,59 @@ static void checkExactIntervals() {
          load(range(0, 16, 6), 4, Exact, -1000, 1000));
 }
 
-int main() { checkExactIntervals(); }
+static std::set<int64_t> candidates(const FactoryConfig &Config, int Size,
+                                    std::vector<int64_t> List) {
+  std::vector<int64_t> Values =
+      load(Config, Size, Exact, INT64_MIN, INT64_MAX, List.data(),
+           int32_t(List.size()));
+  assert(!Values.empty());
+  return distinct(Values);
+}
+
+static void checkCandidates() {
+  // Switch cases 3, 500 and 9000 with the default range: each case, and
+  // values of the range that match none.
+  std::set<int64_t> Cases = candidates(range(0, 16), 4, {3, 500, 9000});
+  for (int64_t Case : {3, 500, 9000})
+    assert(Cases.count(Case));
+  unsigned Others = 0;
+  for (int64_t V : Cases)
+    if (V != 3 && V != 500 && V != 9000) {
+      assert(V >= 0 && V <= 17);
+      ++Others;
+    }
+  assert(Others > 0);
+  // A candidate an i16 cannot hold never comes out, not even truncated.
+  std::set<int64_t> Narrow = candidates(range(0, 16), 2, {3, 100000});
+  assert(Narrow.count(3) && !Narrow.count(100000) &&
+         !Narrow.count(int16_t(100000)));
+  // A range of one candidate forces the value that matches none off it: up
+  // through the run of candidates, or down at the top of what the access holds.
+  assert(candidates(range(6, 6), 4, {5, 6, 7}) ==
+         (std::set<int64_t>{5, 6, 7, 8}));
+  assert(candidates(range(127, 127), 1, {-128, 127}) ==
+         (std::set<int64_t>{-128, 127, 126}));
+  assert(candidates(range(INT64_MAX, INT64_MAX), 8, {INT64_MIN, INT64_MAX}) ==
+         (std::set<int64_t>{INT64_MIN, INT64_MAX, INT64_MAX - 1}));
+  assert(candidates(range(-128, -128), 1, {-128, 127}) ==
+         (std::set<int64_t>{-128, 127, -127}));
+  // A range no value of the access fits: the candidates, and the value next to
+  // the least of them, rather than an error.
+  assert(candidates(range(500, 600), 1, {3, 100}) ==
+         (std::set<int64_t>{3, 100, 4}));
+  // No candidate the access holds: the range, as without a hint.
+  for (int64_t V : candidates(range(0, 16), 1, {1000, 2000}))
+    assert(V >= 0 && V <= 16);
+  // The same seed and field give the same value; another seed others.
+  std::vector<int64_t> List = {3, 500, 9000};
+  auto Again = [&](uint64_t Seed) {
+    return load(range(0, 16, Seed), 4, Exact, INT64_MIN, INT64_MAX,
+                List.data(), 3);
+  };
+  assert(Again(5) == Again(5) && Again(5) != Again(6));
+}
+
+int main() {
+  checkExactIntervals();
+  checkCandidates();
+}

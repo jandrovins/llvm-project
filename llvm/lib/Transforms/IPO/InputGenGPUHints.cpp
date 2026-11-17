@@ -44,6 +44,16 @@ static cl::opt<unsigned> InputGenGPUHintMax(
 
 namespace {
 
+// The hint preferring Min to Max.
+ValueHint interval(int64_t Min, int64_t Max, bool Bound, bool Exact) {
+  ValueHint Hint;
+  Hint.Min = Min;
+  Hint.Max = Max;
+  Hint.Bound = Bound;
+  Hint.Exact = Exact;
+  return Hint;
+}
+
 // The most work the analysis of one load does, across functions: each value
 // reached, each offset it carries, each user scanned and each switch case,
 // call argument and caller inspected costs one unit. Past it the load gets no
@@ -53,7 +63,8 @@ static cl::opt<unsigned> InputGenGPUHintBudget(
     "inputgen-gpu-hint-budget", cl::Hidden, cl::init(1024),
     cl::desc("Most work the hint analysis of one load may do"));
 
-// The widest set of comparison constants one hint covers.
+// The widest set of comparison constants one interval covers. Wider sets of at
+// most MaxCandidates constants become candidates.
 constexpr uint64_t MaxConstantSpan = 64;
 
 // Works out a load's hint from how its value is used in the instrumented
@@ -593,7 +604,8 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
   if (!IsInteger) {
     // Only the sign of a floating-point value that becomes a size or an index.
     if (Found.Index || Found.Count)
-      return ValueHint{0, std::numeric_limits<int64_t>::max()};
+      return interval(0, std::numeric_limits<int64_t>::max(), /*Bound=*/false,
+                      /*Exact=*/false);
     return std::nullopt;
   }
 
@@ -615,14 +627,27 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
     unsigned Width = Min.getBitWidth();
     APInt Span = Max.sext(Width + 1) - Min.sext(Width + 1);
     if (Span.ule(MaxConstantSpan))
-      return ValueHint{Min.getSExtValue(), Max.getSExtValue(), /*Bound=*/false,
-                       /*Ascending=*/false, /*Exact=*/true};
+      return interval(Min.getSExtValue(), Max.getSExtValue(), /*Bound=*/false,
+                      /*Exact=*/true);
+    // Too far apart for one interval, such as switch cases 3, 500 and 9000:
+    // the constants themselves, if there are few enough.
+    SmallVector<int64_t> Values;
+    for (const APInt &C : Found.Constants)
+      Values.push_back(C.getSExtValue());
+    llvm::sort(Values);
+    Values.erase(llvm::unique(Values), Values.end());
+    if (Values.size() <= MaxCandidates) {
+      ValueHint Hint;
+      Hint.Exact = true;
+      Hint.Candidates.assign(Values.begin(), Values.end());
+      return Hint;
+    }
   }
   // A size or an index from its least needed value; at least to K.
   auto From = [&](int64_t Least) {
     Least = std::max(Least, Found.MinIndexed);
-    return ValueHint{Least, std::max(Least, int64_t(Preferred)),
-                     /*Bound=*/Found.Count};
+    return interval(Least, std::max(Least, int64_t(Preferred)),
+                    /*Bound=*/Found.Count, /*Exact=*/false);
   };
   if (Found.Count)
     return From(1);

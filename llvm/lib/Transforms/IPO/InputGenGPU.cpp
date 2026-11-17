@@ -39,8 +39,10 @@
 #include "llvm/Transforms/Utils/Cloning.h"
 
 #include <limits>
+#include <map>
 #include <optional>
 #include <type_traits>
+#include <vector>
 
 using namespace llvm;
 using namespace llvm::inputgengpu;
@@ -196,7 +198,7 @@ constexpr uint32_t AscendingKind = 0x100;
 
 // Added to an integer load's kind when its hint comes from the constants it is
 // compared against: the runtime then takes the hint's values even outside the
-// integer range. It must equal INPUTGEN_GPU_VALUE_EXACT_HINT in
+// integer range, when the hint has none inside it. It must equal INPUTGEN_GPU_VALUE_EXACT_HINT in
 // inputgen_gpu_runtime_internal.h.
 constexpr uint32_t ExactHintKind = 0x200;
 
@@ -1119,6 +1121,30 @@ private:
     return Hints.lookup(dyn_cast<LoadInst>(&V));
   }
 
+  // The generic address of a constant array of the load's candidates, one per
+  // distinct list in the module, or null if it has none. The array is global
+  // (AS1) memory, which the runtime reads and the pass never instruments.
+  Constant *candidateList(LoadInst &Load, PointerType &Ty) {
+    ValueHint Hint = hintFor(Load);
+    if (Hint.Candidates.empty())
+      return ConstantPointerNull::get(&Ty);
+    std::vector<int64_t> Values(Hint.Candidates.begin(), Hint.Candidates.end());
+    Constant *&List = CandidateLists[Values];
+    if (!List) {
+      Module &M = *Load.getModule();
+      Constant *Init =
+          ConstantDataArray::get(M.getContext(), ArrayRef<int64_t>(Values));
+      auto *Global = new GlobalVariable(
+          M, Init->getType(), /*isConstant=*/true, GlobalValue::PrivateLinkage,
+          Init, "inputgen.candidates", nullptr,
+          GlobalValue::NotThreadLocal, /*AddressSpace=*/1);
+      Global->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
+      Global->setAlignment(Align(8));
+      List = ConstantExpr::getAddrSpaceCast(Global, &Ty);
+    }
+    return List;
+  }
+
   // The arguments are __ig_pre_load's and __ig_pre_store's parameters, in
   // order.
   template <typename IO> void addMemoryCallback(InstrumentorIRBuilderTy &IIRB) {
@@ -1170,16 +1196,16 @@ private:
       Callback->IRTArgs.push_back(IRTArg(
           IIRB.PtrTy, "candidates", "The values the load is compared against.",
           IRTArg::NONE,
-          [](Value &, Type &Ty, InstrumentationConfig &,
-             InstrumentorIRBuilderTy &) -> Value * {
-            return ConstantPointerNull::get(cast<PointerType>(&Ty));
+          [this](Value &V, Type &Ty, InstrumentationConfig &,
+                 InstrumentorIRBuilderTy &) -> Value * {
+            return candidateList(cast<LoadInst>(V), cast<PointerType>(Ty));
           }));
       Callback->IRTArgs.push_back(IRTArg(
           IIRB.Int32Ty, "candidate_count", "The number of candidates.",
           IRTArg::NONE,
-          [](Value &, Type &Ty, InstrumentationConfig &,
-             InstrumentorIRBuilderTy &) -> Value * {
-            return ConstantInt::get(&Ty, 0);
+          [this](Value &V, Type &Ty, InstrumentationConfig &,
+                 InstrumentorIRBuilderTy &) -> Value * {
+            return ConstantInt::get(&Ty, hintFor(V).Candidates.size());
           }));
     }
     addChoice(*Callback, IIRB.Ctx);
@@ -1187,6 +1213,7 @@ private:
 
   FunctionSet &Instrumented;
   const HintMap &Hints;
+  std::map<std::vector<int64_t>, Constant *> CandidateLists;
 };
 
 // Replace each copy of memory that may be input by one load per field from the

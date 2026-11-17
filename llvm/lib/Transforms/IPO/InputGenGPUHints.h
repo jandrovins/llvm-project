@@ -17,6 +17,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/PassManager.h"
 
 #include <cstdint>
@@ -36,8 +37,8 @@ using FunctionSet = SmallSetVector<Function *, 8>;
 
 // The values a load's uses are expected to want, as a signed interval at the
 // load's width. The default, all of int64_t, is no preference. A hint from the
-// constants a load is compared against is exact: the runtime takes its values
-// even outside the integer range the user chose.
+// constants a load is compared against is exact: when it lies wholly outside the
+// integer range the user chose, the runtime takes its values anyway.
 struct ValueHint {
   int64_t Min = std::numeric_limits<int64_t>::min();
   int64_t Max = std::numeric_limits<int64_t>::max();
@@ -50,9 +51,16 @@ struct ValueHint {
   // From the constants the load is compared against. Never with Bound, so
   // never with Ascending.
   bool Exact = false;
+  // Constants too far apart for one interval: the values the load is compared
+  // against, ascending and distinct, at most MaxCandidates of them. Exact, with
+  // Min and Max at no preference.
+  SmallVector<int64_t, 0> Candidates;
 };
 
 using HintMap = DenseMap<const LoadInst *, ValueHint>;
+
+// The most candidates one load gets; past it, its constants give no hint.
+constexpr unsigned MaxCandidates = 16;
 
 // The hints of the loads of the instrumented functions that MayReadInput
 // accepts, and which of them are ascending pairs. MayBeInputPointer says

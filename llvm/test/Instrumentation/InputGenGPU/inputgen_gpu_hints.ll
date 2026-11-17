@@ -1,7 +1,8 @@
 ; The hint each scalar argument load passes to __ig_pre_load, from how the
 ; selected function uses the argument. A hint from compared constants is exact:
 ; its load has kind 513, the integer kind plus 0x200, and the runtime takes its
-; values even outside the integer range. Size and index hints keep kind 1.
+; values even outside the integer range when none lies inside it. Size and
+; index hints keep kind 1.
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -inputgen-gpu-hints=0 -S %s | FileCheck %s --check-prefix=OFF
@@ -53,11 +54,12 @@
 ; CHECK: %sgtmin = load i32, ptr [[P_sgtmin]]
 ; CHECK: [[P_ultmax:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 -2, i64 -1, ptr null, i32 0)
 ; CHECK: %ultmax = load i32, ptr [[P_ultmax]]
-; 127, 128 and 129 unsigned are 127, -128 and -127 signed: a span over 64, so no hint.
-; CHECK: [[P_signboundary:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
+; 127, 128 and 129 unsigned are 127, -128 and -127 signed: a span over 64, so
+; no interval but the three as candidates, ascending, with no preferred range.
+; CHECK: [[P_signboundary:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 -9223372036854775808, i64 9223372036854775807, ptr addrspacecast (ptr addrspace(1) [[SIGNBOUNDARY:@inputgen.candidates[.0-9]*]] to ptr), i32 3)
 ; CHECK: %signboundary = load i8, ptr [[P_signboundary]]
-; Constants spanning more than 64.
-; CHECK: [[P_widespan:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
+; Constants spanning more than 64 are candidates.
+; CHECK: [[P_widespan:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 -9223372036854775808, i64 9223372036854775807, ptr addrspacecast (ptr addrspace(1) [[WIDESPAN:@inputgen.candidates[.0-9]*]] to ptr), i32 2)
 ; CHECK: %widespan = load i32, ptr [[P_widespan]]
 ; -O0 parameter spills through two noinline calls, to private locals through
 ; address space casts as clang emits them for AMDGPU.

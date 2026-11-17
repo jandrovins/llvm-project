@@ -372,9 +372,18 @@ static uint16_t halfBits(int64_t K) {
 // INT64_MIN to INT64_MAX, or any HintMin above HintMax, changes nothing.
 //
 // An exact hint (INPUTGEN_GPU_VALUE_EXACT_HINT), taken from the constants the
-// program compares the integer against, is the exception: its values are drawn
-// from HintMin to HintMax within what the access holds, inside the range or
-// not, and the range only applies when no such value exists.
+// program compares the integer against, is the exception when it lies wholly
+// outside the range: its values are then drawn from HintMin to HintMax within
+// what the access holds, and the range applies only when no such value exists.
+// An exact hint with a value in the range keeps to the range like any other, so
+// a guard such as n > 0 still gives 0 or 1, not -1.
+//
+// Candidates, constants too far apart for one interval, come first: with N of
+// them that the access holds, the value is one of those N, or, as often as each,
+// a value equal to none of them, so that every branch they decide is taken.
+// That value is the range's, unless it is a candidate: then the nearest value
+// above it through the run of consecutive candidates that the access holds, or
+// failing that, below. With no candidate the access holds, the hint is ignored.
 //
 // An ascending integer, one of a pair of consecutive loop bounds, is element k
 // (its offset in the object over its size) of an ascending array: Lo + k * D
@@ -389,9 +398,35 @@ static uint16_t halfBits(int64_t K) {
 // floating-point range that half holds exactly, which are all of them below
 // 128 and fewer above, up to 65504; there is none when the range holds no
 // such value. Neither takes a hint.
+// Whether Value is one of the Count candidates.
+static int isCandidate(const int64_t *Candidates, int32_t Count,
+                       int64_t Value) {
+  for (int32_t I = 0; I < Count; ++I)
+    if (Candidates[I] == Value)
+      return 1;
+  return 0;
+}
+
+// A value from Lowest to Highest that is none of the candidates, starting from
+// Start: the first non-candidate above it, else below it. The candidates are
+// at most a few, far fewer than the values of any access, so one exists.
+static int64_t nonCandidate(const int64_t *Candidates, int32_t Count,
+                            int64_t Start, int64_t Lowest, int64_t Highest) {
+  int64_t Value = Start;
+  while (isCandidate(Candidates, Count, Value) && Value < Highest)
+    ++Value;
+  if (!isCandidate(Candidates, Count, Value))
+    return Value;
+  Value = Start;
+  while (isCandidate(Candidates, Count, Value) && Value > Lowest)
+    --Value;
+  return Value;
+}
+
 static int generatedBits(const InputGenGPUFactoryHeader *Factory,
                          const ObjectAccess *Access, int64_t Size,
                          int32_t ValueKind, int64_t HintMin, int64_t HintMax,
+                         const int64_t *Candidates, int32_t CandidateCount,
                          uint64_t Bits[2]) {
   uint64_t Seed = Factory->Seed + threadIndex(Factory);
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
@@ -441,7 +476,46 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
       Lowest = -Limit;
       Highest = Limit - 1;
     }
-    if (Exact && HintMin <= HintMax) {
+    int64_t Min = Factory->IntMin > Lowest ? Factory->IntMin : Lowest;
+    int64_t Max = Factory->IntMax < Highest ? Factory->IntMax : Highest;
+    if (CandidateCount > 0) {
+      // The candidates the access holds.
+      int32_t Usable = 0;
+      for (int32_t I = 0; I < CandidateCount; ++I)
+        Usable += Candidates[I] >= Lowest && Candidates[I] <= Highest;
+      if (Usable) {
+        uint64_t Choice = Random % (uint64_t)(Usable + 1);
+        for (int32_t I = 0; I < CandidateCount; ++I) {
+          if (Candidates[I] < Lowest || Candidates[I] > Highest)
+            continue;
+          if (Choice-- == 0) {
+            Bits[0] = (uint64_t)Candidates[I];
+            return 1;
+          }
+        }
+        // A value of the range, from another part of Random, or with an
+        // empty range the least usable candidate, moved off the candidates.
+        int64_t Start = Lowest;
+        if (Min <= Max) {
+          uint64_t Span = (uint64_t)Max - (uint64_t)Min;
+          uint64_t Other = mix(Random);
+          Start = (int64_t)((uint64_t)Min +
+                            (Span == UINT64_MAX ? Other : Other % (Span + 1)));
+        } else {
+          for (int32_t I = CandidateCount - 1; I >= 0; --I)
+            if (Candidates[I] >= Lowest && Candidates[I] <= Highest)
+              Start = Candidates[I];
+        }
+        Bits[0] = (uint64_t)nonCandidate(Candidates, CandidateCount, Start,
+                                         Lowest, Highest);
+        return 1;
+      }
+      // No candidate fits, so the hint means nothing.
+      Exact = 0;
+      HintMin = INT64_MIN;
+      HintMax = INT64_MAX;
+    }
+    if (Exact && HintMin <= HintMax && (HintMax < Min || HintMin > Max)) {
       int64_t Lo = HintMin > Lowest ? HintMin : Lowest;
       int64_t Hi = HintMax < Highest ? HintMax : Highest;
       if (Lo <= Hi) {
@@ -451,8 +525,6 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
         return 1;
       }
     }
-    int64_t Min = Factory->IntMin > Lowest ? Factory->IntMin : Lowest;
-    int64_t Max = Factory->IntMax < Highest ? Factory->IntMax : Highest;
     if (Min > Max)
       return 0;
     if (Ascending) {
@@ -522,8 +594,6 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   (void)PointerAS;
-  (void)Candidates;
-  (void)CandidateCount;
   if (!inFactory(Factory, Pointer))
     return Pointer;
   ObjectAccess Access;
@@ -583,7 +653,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   uint64_t Bits[2] = {0, 0};
   // No value of the range fits this access.
   if (!generatedBits(Factory, &Access, ValueSize, ValueKind, HintMin, HintMax,
-                     Bits))
+                     Candidates, CandidateCount, Bits))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I) {
     if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
