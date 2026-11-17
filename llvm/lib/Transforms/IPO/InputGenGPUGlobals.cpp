@@ -69,6 +69,35 @@ bool warn(LLVMContext &Ctx, const Twine &Message) {
   return false;
 }
 
+// One signed interval inside a !range, so that every value of it satisfies
+// the metadata: a !range may list several pieces, and the hull of two would
+// hold the gap between them. The piece holding 0, else the lowest. A piece
+// that wraps around the signed limits counts as its two halves.
+std::pair<int64_t, int64_t> rangeInterval(const MDNode &Range) {
+  SmallVector<std::pair<int64_t, int64_t>, 4> Pieces;
+  for (unsigned I = 0; I + 1 < Range.getNumOperands(); I += 2) {
+    ConstantRange Piece(
+        mdconst::extract<ConstantInt>(Range.getOperand(I))->getValue(),
+        mdconst::extract<ConstantInt>(Range.getOperand(I + 1))->getValue());
+    if (!Piece.isSignWrappedSet()) {
+      Pieces.push_back({Piece.getSignedMin().getSExtValue(),
+                        Piece.getSignedMax().getSExtValue()});
+      continue;
+    }
+    // [Lo, SMax] and [SMin, Hi - 1].
+    unsigned Bits = Piece.getBitWidth();
+    Pieces.push_back({Piece.getLower().getSExtValue(),
+                      APInt::getSignedMaxValue(Bits).getSExtValue()});
+    Pieces.push_back({APInt::getSignedMinValue(Bits).getSExtValue(),
+                      (Piece.getUpper() - 1).getSExtValue()});
+  }
+  assert(!Pieces.empty() && "the verifier requires a piece");
+  for (auto Piece : Pieces)
+    if (Piece.first <= 0 && 0 <= Piece.second)
+      return Piece;
+  return *min_element(Pieces);
+}
+
 // Where a value that holds an address into the global may point: at a known
 // offset modulo Modulus (0 for exactly Offset), or anywhere.
 struct OffsetInfo {
@@ -226,10 +255,9 @@ private:
       if (auto *Range = Load->getMetadata(LLVMContext::MD_range);
           Range && Load->getType()->isIntegerTy() &&
           Load->getType()->getIntegerBitWidth() <= 64) {
-        ConstantRange CR = getConstantRangeFromMetadata(*Range);
-        Ranges.push_back({Where, DL.getTypeStoreSize(Load->getType()),
-                          CR.getSignedMin().getSExtValue(),
-                          CR.getSignedMax().getSExtValue()});
+        auto [Min, Max] = rangeInterval(*Range);
+        Ranges.push_back(
+            {Where, DL.getTypeStoreSize(Load->getType()), Min, Max});
       }
       return false;
     }
@@ -413,36 +441,78 @@ bool describeType(Type *Ty, uint64_t Base, const DataLayout &DL,
   return Runs.size() <= MaxRunsPerGlobal;
 }
 
-// Keeps each integer run to the ranges of the loads that may read one of its
-// elements. A load at a known offset reads the elements at that offset, modulo
-// its variable indices' scales; one at an unknown offset may read any element
-// of its size.
-void applyRanges(SmallVectorImpl<GlobalRun> &Runs,
-                 ArrayRef<RangedLoad> Ranges) {
-  for (GlobalRun &Run : Runs) {
-    if (Run.Kind != IntegerKind)
+// Whether the load at Where may read the element at Offset.
+bool mayRead(const OffsetInfo &Where, uint64_t Offset) {
+  if (!Where.Known)
+    return true;
+  int64_t Delta = int64_t(Offset) - Where.Offset;
+  return Where.Modulus ? Delta % int64_t(Where.Modulus) == 0 : Delta == 0;
+}
+
+// The runs a run splits into when each element keeps to the ranges of the
+// loads that may read it, which must meet. A load at a known offset reads the
+// elements at that offset, modulo its variable indices' scales; one at an
+// unknown offset may read any element of its size. Ranges also narrow elements
+// no load reads, which is safe: those have no metadata to satisfy. Consecutive
+// elements with one range stay one run. False when an element's ranges do not
+// meet, or a large run would need splitting.
+bool applyRanges(const GlobalRun &Run, ArrayRef<RangedLoad> Ranges,
+                 SmallVectorImpl<GlobalRun> &Out) {
+  // The loads that may read an element of the run. Past the first elements a
+  // long run is assumed read, which only narrows it.
+  constexpr uint32_t MaxScannedElements = 1 << 16;
+  SmallVector<const RangedLoad *, 4> Loads;
+  for (const RangedLoad &Load : Ranges) {
+    if (Run.Kind != IntegerKind || Load.Size != Run.Size)
       continue;
-    for (const RangedLoad &Load : Ranges) {
-      if (Load.Size != Run.Size)
+    bool Reads = Run.Count > MaxScannedElements;
+    for (uint32_t E = 0; !Reads && E < Run.Count; ++E)
+      Reads = mayRead(Load.Where, Run.Offset + E * Run.Stride);
+    if (Reads)
+      Loads.push_back(&Load);
+  }
+  if (Loads.empty()) {
+    Out.push_back(Run);
+    return true;
+  }
+  auto Narrow = [](int64_t &Min, int64_t &Max, const RangedLoad &Load) {
+    Min = std::max(Min, Load.Min);
+    Max = std::min(Max, Load.Max);
+  };
+  // Usually every range meets every other: then the whole run keeps to them.
+  GlobalRun Whole = Run;
+  for (const RangedLoad *Load : Loads)
+    Narrow(Whole.RangeMin, Whole.RangeMax, *Load);
+  if (Whole.RangeMin <= Whole.RangeMax) {
+    Out.push_back(Whole);
+    return true;
+  }
+  // Otherwise each element keeps to the ranges of the loads that may read it.
+  constexpr uint32_t MaxSplitElements = 4096;
+  if (Run.Count > MaxSplitElements)
+    return false;
+  size_t First = Out.size();
+  for (uint32_t E = 0; E < Run.Count; ++E) {
+    GlobalRun Element = Run;
+    Element.Offset = Run.Offset + E * Run.Stride;
+    Element.Count = 1;
+    for (const RangedLoad *Load : Loads)
+      if (mayRead(Load->Where, Element.Offset))
+        Narrow(Element.RangeMin, Element.RangeMax, *Load);
+    if (Element.RangeMin > Element.RangeMax)
+      return false;
+    if (Out.size() > First) {
+      GlobalRun &Last = Out.back();
+      if (Last.RangeMin == Element.RangeMin &&
+          Last.RangeMax == Element.RangeMax &&
+          Last.Offset + Last.Count * Run.Stride == Element.Offset) {
+        ++Last.Count;
         continue;
-      bool Reads = !Load.Where.Known;
-      for (uint64_t E = 0; !Reads && E < Run.Count; ++E) {
-        int64_t Offset = int64_t(Run.Offset + E * Run.Stride);
-        int64_t Delta = Offset - Load.Where.Offset;
-        Reads = Load.Where.Modulus ? Delta % int64_t(Load.Where.Modulus) == 0
-                                   : Delta == 0;
-      }
-      if (!Reads)
-        continue;
-      int64_t Min = std::max(Run.RangeMin, Load.Min);
-      int64_t Max = std::min(Run.RangeMax, Load.Max);
-      // Ranges that do not meet cannot both hold; keep the first.
-      if (Min <= Max) {
-        Run.RangeMin = Min;
-        Run.RangeMax = Max;
       }
     }
+    Out.push_back(Element);
   }
+  return true;
 }
 
 // Whether a global may be input at all, before the write analysis.
@@ -490,7 +560,22 @@ inputgengpu::findInputGlobals(Module &M, const FunctionSet &Reached,
                                "or it is too large");
       return std::nullopt;
     }
-    applyRanges(Global.Runs, Ranges);
+    SmallVector<GlobalRun, 4> Ranged;
+    for (const GlobalRun &Run : Global.Runs)
+      if (!applyRanges(Run, Ranges, Ranged)) {
+        warn(M.getContext(), "InputGen GPU cannot generate input global '" +
+                                 GV.getName() + "', read by '" + EntryName +
+                                 "': loads of one of its fields give it !range "
+                                 "metadata that do not meet");
+        return std::nullopt;
+      }
+    if (Ranged.size() > MaxRunsPerGlobal) {
+      warn(M.getContext(), "InputGen GPU cannot generate input global '" +
+                               GV.getName() + "', read by '" + EntryName +
+                               "': it is too large");
+      return std::nullopt;
+    }
+    Global.Runs = std::move(Ranged);
     Globals.push_back(std::move(Global));
   }
   return Globals;

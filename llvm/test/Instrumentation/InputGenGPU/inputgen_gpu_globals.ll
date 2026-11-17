@@ -20,6 +20,8 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/layout.ll 2>&1 | FileCheck %s --check-prefix=NO-LAYOUT --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/none.ll 2>&1 | FileCheck %s --check-prefix=EMPTY --implicit-check-not=warning: --implicit-check-not=__ig_global_layout --implicit-check-not=__ig_setup --implicit-check-not=__ig_set_input_globals
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/ranges.ll 2>&1 | FileCheck %s --check-prefix=RANGES --implicit-check-not=warning:
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/ranges-split.ll 2>&1 | FileCheck %s --check-prefix=SPLIT --implicit-check-not=warning:
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/ranges-conflict.ll 2>&1 | FileCheck %s --check-prefix=CONFLICT --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/unsupported.ll 2>&1 | FileCheck %s --check-prefix=BAD-TYPE --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/unsupported.ll 2>&1 | FileCheck %s --check-prefix=BAD-TYPE --implicit-check-not=define{{.*}}@__ig_
 
@@ -273,3 +275,47 @@ define i16 @entry() {
   %v = load i16, ptr addrspace(1) @Brain
   ret i16 %v
 }
+
+; Ranges per element, and one interval of a !range with several pieces: the
+; elements of A keep to 0 to 1 and 4 to 5, each its own run, and B to the
+; piece holding 0, never the gap between the pieces.
+; SPLIT: @__ig_global_layout = {{.*}}c"LGGL\01\00\00\00\02\00\00\00\00\00\00\00
+; SPLIT-SAME: \02\00\00\00\00\00\00\00\01\00\00\00\01\00\00\00\02\00\00\00\00\00\00\00A\00\00\00\00\00\00\00
+; SPLIT-SAME: \00\00\00\00\00\00\00\00\01\00\00\00\00\00\00\00\01\00\00\00\01\00\00\00\01\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\01\00\00\00\00\00\00\00
+; SPLIT-SAME: \01\00\00\00\00\00\00\00\01\00\00\00\00\00\00\00\01\00\00\00\01\00\00\00\01\00\00\00\00\00\00\00\04\00\00\00\00\00\00\00\05\00\00\00\00\00\00\00
+; SPLIT-SAME: B\00\00\00\00\00\00\00
+; SPLIT-SAME: \00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\01\00\00\00\01\00\00\00\01\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\01\00\00\00\00\00\00\00"
+
+;--- ranges-split.ll
+@A = addrspace(1) externally_initialized global [2 x i8] zeroinitializer
+@B = addrspace(1) externally_initialized global i8 0
+
+define i32 @entry() {
+  %a0 = load i8, ptr addrspace(1) @A, !range !0
+  %a1.p = getelementptr [2 x i8], ptr addrspace(1) @A, i32 0, i32 1
+  %a1 = load i8, ptr addrspace(1) %a1.p, !range !1
+  %b = load i8, ptr addrspace(1) @B, !range !2
+  %x = add i8 %a0, %a1
+  %y = add i8 %x, %b
+  %r = zext i8 %y to i32
+  ret i32 %r
+}
+!0 = !{i8 0, i8 2}
+!1 = !{i8 4, i8 6}
+!2 = !{i8 0, i8 2, i8 4, i8 6}
+
+; Two loads of one field whose !range do not meet: no value satisfies both.
+; CONFLICT: warning: InputGen GPU cannot generate input global 'C', read by 'entry': loads of one of its fields give it !range metadata that do not meet
+
+;--- ranges-conflict.ll
+@C = addrspace(1) externally_initialized global i8 0
+
+define i32 @entry() {
+  %a = load i8, ptr addrspace(1) @C, !range !0
+  %b = load volatile i8, ptr addrspace(1) @C, !range !1
+  %x = add i8 %a, %b
+  %r = zext i8 %x to i32
+  ret i32 %r
+}
+!0 = !{i8 0, i8 2}
+!1 = !{i8 4, i8 6}

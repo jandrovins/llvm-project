@@ -209,6 +209,17 @@ int main() {
     }
   }
 
+  // Elements of one global with ranges that do not meet, as the pass emits
+  // them, one run each: every seed keeps each to its own.
+  for (uint64_t Seed = 0; Seed < 32; ++Seed) {
+    FactoryConfig Config;
+    Config.Seed = Seed;
+    auto G = generate(
+        {{"Split", 2, 1, {{0, 1, 1, Int, 1, 0, 1}, {1, 1, 1, Int, 1, 4, 5}}}},
+        Config)[0];
+    assert(G.Bytes[0] <= 1 && G.Bytes[1] >= 4 && G.Bytes[1] <= 5);
+  }
+
   // No value of the range fits a byte: an error naming the global.
   {
     FactoryConfig Config;
