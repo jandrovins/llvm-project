@@ -149,28 +149,37 @@ readSymbol(ol_program_handle_t Program, ol_device_handle_t Device,
   return Bytes;
 }
 
-// Whether the generate image's input globals are the record's: the same names
-// and sizes, in the same order. The first difference, if not.
+// Whether the generate image's input globals are the record's: the same
+// names, each with its size and address space, in any order. The first
+// difference, if not.
 std::optional<std::string>
 compareInputGlobals(const std::vector<inputgen_gpu::InputGlobal> &Recorded,
                     const std::vector<inputgen_gpu::InputGlobal> &Image) {
-  for (size_t I = 0; I < std::max(Recorded.size(), Image.size()); ++I) {
-    if (I >= Image.size())
-      return "input global '" + Recorded[I].Name +
+  auto Find = [](const std::vector<inputgen_gpu::InputGlobal> &Globals,
+                 const std::string &Name) -> const inputgen_gpu::InputGlobal * {
+    for (const inputgen_gpu::InputGlobal &Global : Globals)
+      if (Global.Name == Name)
+        return &Global;
+    return nullptr;
+  };
+  for (const inputgen_gpu::InputGlobal &Global : Recorded) {
+    const inputgen_gpu::InputGlobal *Match = Find(Image, Global.Name);
+    if (!Match)
+      return "input global '" + Global.Name +
              "' of the record is not an input global of image '" +
+             ImageFilename +
+             "': it is missing, has an initializer, or the program writes it";
+    if (Match->Bytes.size() != Global.Bytes.size() ||
+        Match->AddressSpace != Global.AddressSpace)
+      return "input global '" + Global.Name + "' of the record has " +
+             std::to_string(Global.Bytes.size()) + " bytes, and " +
+             std::to_string(Match->Bytes.size()) + " in image '" +
              ImageFilename + "'";
-    if (I >= Recorded.size())
-      return "image '" + ImageFilename + "' has input global '" +
-             Image[I].Name + "', which the record does not hold";
-    if (Recorded[I].Name != Image[I].Name ||
-        Recorded[I].Bytes.size() != Image[I].Bytes.size() ||
-        Recorded[I].AddressSpace != Image[I].AddressSpace)
-      return "input global '" + Recorded[I].Name + "' of the record (" +
-             std::to_string(Recorded[I].Bytes.size()) +
-             " bytes) differs from image '" + ImageFilename +
-             "', whose input global is '" + Image[I].Name + "' (" +
-             std::to_string(Image[I].Bytes.size()) + " bytes)";
   }
+  for (const inputgen_gpu::InputGlobal &Global : Image)
+    if (!Find(Recorded, Global.Name))
+      return "image '" + ImageFilename + "' has input global '" + Global.Name +
+             "', which the record does not hold";
   return std::nullopt;
 }
 
