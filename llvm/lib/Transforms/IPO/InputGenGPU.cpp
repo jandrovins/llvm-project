@@ -21,6 +21,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/AttributeMask.h"
 #include "llvm/IR/CallingConv.h"
+#include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -28,11 +29,14 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 
 #include <limits>
 #include <optional>
@@ -54,8 +58,32 @@ static cl::opt<std::string>
                               cl::desc("InputGen GPU runtime bitcode file"));
 
 namespace {
+// The generate image is the program instrumented with the callbacks that
+// fabricate, record and check its input. The replay image is the program's own
+// code: the pass only adds the kernels that run it on a recorded input.
+enum class ImageKind { Generate, Replay };
+} // namespace
+
+static cl::opt<ImageKind> InputGenGPUImage(
+    "inputgen-gpu-image", cl::desc("The image the InputGen GPU pass builds"),
+    cl::values(clEnumValN(ImageKind::Generate, "generate",
+                          "the instrumented program, to generate and record "
+                          "input and to replay it with checks"),
+               clEnumValN(ImageKind::Replay, "replay",
+                          "the program unchanged, to replay recorded input")),
+    cl::init(ImageKind::Generate));
+
+namespace {
 
 constexpr StringLiteral InputGenGPUEntryPointName = "__ig_entry";
+// The replay image's kernels: one puts the recorded pointers in place, in a
+// launch of its own, and the other runs the program. They call these runtime
+// functions and no other.
+constexpr StringLiteral ReplaySetupName = "__ig_replay_setup";
+constexpr StringLiteral ReplayEntryPointName = "__ig_replay_entry";
+constexpr StringLiteral WritePointerFieldsName = "__ig_write_pointer_fields";
+constexpr StringLiteral PrepareReplayName = "__ig_prepare_replay";
+constexpr StringLiteral StoreReplayResultName = "__ig_store_replay_result";
 
 bool warn(LLVMContext &Ctx, const Twine &Message) {
   Ctx.diagnose(DiagnosticInfoInstrumentation(Message, DS_Warning));
@@ -502,101 +530,123 @@ void dropInvalidatedAttributes(Function &Fn) {
     Fn.removeFnAttr(Kind);
 }
 
-// Build the kernel that gives every GPU thread a factory slice, loads the
-// arguments from its object zero, and calls the user function.
-bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
-                                  StringRef EntryFunctionName,
-                                  FunctionSet &Instrumented) {
-  Function *EntryFn = M.getFunction(EntryFunctionName);
+// What a kernel needs to know to call the entry function.
+struct EntryCall {
+  Function *EntryFn;
+  CallingConv::ID KernelCallingConv;
+  // Where each argument is in object zero, and the bytes they take together.
+  SmallVector<uint64_t> ArgumentOffsets;
+  uint64_t ArgumentBytes;
+};
+
+// Check that the pass can run the entry function, for either image, and say how
+// to call it. Rejects with a warning and changes nothing.
+std::optional<EntryCall> checkEntryFunction(Module &M,
+                                            InstrumentorIRBuilderTy &IIRB,
+                                            StringRef EntryFunctionName,
+                                            FunctionSet &Instrumented,
+                                            ImageKind Image) {
+  EntryCall Entry;
+  Entry.EntryFn = M.getFunction(EntryFunctionName);
+  Function *EntryFn = Entry.EntryFn;
+  auto Reject = [&](const Twine &Message) {
+    warn(IIRB.Ctx, Message);
+    return std::nullopt;
+  };
   if (!EntryFn || EntryFn->isDeclaration())
-    return warn(IIRB.Ctx, "inputgen entry function '" + EntryFunctionName +
-                              "' was not found or is only a declaration");
+    return Reject("inputgen entry function '" + EntryFunctionName +
+                  "' was not found or is only a declaration");
 
   if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
-    return false;
+    return std::nullopt;
 
   const Triple &T = M.getTargetTriple();
-  CallingConv::ID KernelCallingConv;
   if (T.isAMDGPU()) {
-    KernelCallingConv = CallingConv::AMDGPU_KERNEL;
+    Entry.KernelCallingConv = CallingConv::AMDGPU_KERNEL;
   } else if (T.isNVPTX()) {
-    KernelCallingConv = CallingConv::PTX_Kernel;
+    Entry.KernelCallingConv = CallingConv::PTX_Kernel;
   } else {
-    return warn(IIRB.Ctx,
-                "InputGen GPU objects require AMDGPU or NVPTX, not target '" +
-                    T.str() + "'");
+    return Reject("InputGen GPU objects require AMDGPU or NVPTX, not target '" +
+                  T.str() + "'");
   }
 
-  if (M.getNamedValue(InputGenGPUEntryPointName))
-    return warn(IIRB.Ctx, "inputgen entry point '" + InputGenGPUEntryPointName +
-                              "' already exists");
+  // The replay image may not even declare what the pass adds to it, since the
+  // pass leaves everything the module has as it is.
+  ArrayRef<StringLiteral> Reserved = InputGenGPUEntryPointName;
+  static constexpr StringLiteral ReplayNames[] = {
+      ReplaySetupName, ReplayEntryPointName, WritePointerFieldsName,
+      PrepareReplayName, StoreReplayResultName};
+  if (Image == ImageKind::Replay)
+    Reserved = ReplayNames;
+  for (StringRef Name : Reserved)
+    if (M.getNamedValue(Name))
+      return Reject("inputgen entry point '" + Name + "' already exists");
 
   // Pointer target objects are created lazily, by the first load of the pointer
   // field that refers to them.
   const DataLayout &DL = M.getDataLayout();
-  SmallVector<uint64_t> ArgumentOffsets;
-  uint64_t ArgumentBytes = 0;
+  Entry.ArgumentBytes = 0;
   for (Argument &Arg : EntryFn->args()) {
     Type *Ty = Arg.getType();
     if (Ty->isPointerTy() && addressSpaceUse(Ty->getPointerAddressSpace()) !=
                                  AddressSpaceUse::MayBeInput)
-      return warn(IIRB.Ctx, "InputGen GPU objects require generic or global "
-                            "pointer arguments in '" +
-                                EntryFunctionName + "'");
+      return Reject("InputGen GPU objects require generic or global "
+                    "pointer arguments in '" +
+                    EntryFunctionName + "'");
     if (!Ty->isPointerTy() && !isSupportedScalarType(Ty, DL))
-      return warn(IIRB.Ctx,
-                  "InputGen GPU objects do not support argument type in '" +
-                      EntryFunctionName + "'");
+      return Reject("InputGen GPU objects do not support argument type in '" +
+                    EntryFunctionName + "'");
 
-    ArgumentBytes = alignTo(ArgumentBytes, DL.getABITypeAlign(Ty).value());
-    ArgumentOffsets.push_back(ArgumentBytes);
-    ArgumentBytes += DL.getTypeStoreSize(Ty).getFixedValue();
+    Entry.ArgumentBytes =
+        alignTo(Entry.ArgumentBytes, DL.getABITypeAlign(Ty).value());
+    Entry.ArgumentOffsets.push_back(Entry.ArgumentBytes);
+    Entry.ArgumentBytes += DL.getTypeStoreSize(Ty).getFixedValue();
   }
-  ArgumentBytes = alignTo(ArgumentBytes, uint64_t(8));
+  Entry.ArgumentBytes = alignTo(Entry.ArgumentBytes, uint64_t(8));
 
   Type *RetTy = EntryFn->getReturnType();
   if (!RetTy->isVoidTy() && !isSupportedScalarType(RetTy, DL))
-    return warn(IIRB.Ctx,
-                "InputGen GPU objects do not support the return type of '" +
-                    EntryFunctionName + "'");
+    return Reject("InputGen GPU objects do not support the return type of '" +
+                  EntryFunctionName + "'");
+  return Entry;
+}
 
-  // Everything above can reject the program, and so leaves the module alone.
-  // The launcher passes the factory, the kernel's only argument.
-  Function *EntryPoint = Function::Create(
-      FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy}, false),
-      GlobalValue::ExternalLinkage, InputGenGPUEntryPointName, M);
-  EntryPoint->setCallingConv(KernelCallingConv);
-  EntryPoint->addFnAttr("instrument");
+// A kernel the launcher starts with the factory, its only argument.
+Function *createKernel(Module &M, InstrumentorIRBuilderTy &IIRB, StringRef Name,
+                       const EntryCall &Entry) {
+  Function *Kernel =
+      Function::Create(FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy}, false),
+                       GlobalValue::ExternalLinkage, Name, M);
+  Kernel->setCallingConv(Entry.KernelCallingConv);
+  Kernel->getArg(0)->setName("context");
+  return Kernel;
+}
 
-  Argument *Context = &*EntryPoint->arg_begin();
-  Context->setName("context");
-
-  // Use a plain IRBuilder: InstrumentorIRBuilder's bookkeeping skips
-  // pass-created instructions, while the scalar argument loads need hooks.
-  BasicBlock *EntryBB = BasicBlock::Create(IIRB.Ctx, "entry", EntryPoint);
-  IRBuilder<> IRB(EntryBB);
-
-  FunctionCallee PrepareThread = M.getOrInsertFunction(
-      "__ig_prepare_thread", IIRB.PtrTy, IIRB.PtrTy, IIRB.Int64Ty);
-  Value *ArgumentData =
-      IRB.CreateCall(PrepareThread,
-                     {Context, ConstantInt::get(IIRB.Int64Ty, ArgumentBytes)},
-                     "inputgen.arguments");
-
-  // A failed slice initialization has no argument object, so return before any
-  // load dereferences null. The runtime keeps its error for the launcher.
-  BasicBlock *AbortBB =
-      BasicBlock::Create(IIRB.Ctx, "inputgen.abort", EntryPoint);
-  BasicBlock *ContinueBB =
-      BasicBlock::Create(IIRB.Ctx, "inputgen.continue", EntryPoint);
+// Return from the kernel when preparing the thread's slice gave no argument
+// object, before any load dereferences null. The runtime keeps its error for
+// the launcher.
+void returnIfUnprepared(IRBuilder<> &IRB, Value *ArgumentData) {
+  Function *Kernel = IRB.GetInsertBlock()->getParent();
+  LLVMContext &Ctx = Kernel->getContext();
+  BasicBlock *AbortBB = BasicBlock::Create(Ctx, "inputgen.abort", Kernel);
+  BasicBlock *ContinueBB = BasicBlock::Create(Ctx, "inputgen.continue", Kernel);
   IRB.CreateCondBr(IRB.CreateIsNull(ArgumentData), AbortBB, ContinueBB);
   IRB.SetInsertPoint(AbortBB);
   IRB.CreateRetVoid();
   IRB.SetInsertPoint(ContinueBB);
+}
 
-  // Ordinary loads, so that they are instrumented like any other.
+// Load the arguments from object zero and call the entry function. Gives the
+// call, and in Bits the 64 bits of its result the launcher prints from the
+// kind alone, or null for void. IR integers have no sign: extend as the return
+// attribute says, and a bool to 0 or 1, else as signed. A floating-point value
+// keeps its bits.
+CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
+                            const EntryCall &Entry, Value *ArgumentData,
+                            Value *&Bits) {
+  Function *EntryFn = Entry.EntryFn;
   SmallVector<Value *> CallArguments;
-  for (auto [Arg, Offset] : zip(EntryFn->args(), ArgumentOffsets)) {
+  for (auto [Arg, Offset] : zip(EntryFn->args(), Entry.ArgumentOffsets)) {
     Value *Address = IRB.CreateInBoundsGEP(
         IIRB.Int8Ty, ArgumentData, ConstantInt::get(IIRB.Int64Ty, Offset));
     CallArguments.push_back(
@@ -605,30 +655,234 @@ bool createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
 
   CallInst *Call =
       IRB.CreateCall(EntryFn->getFunctionType(), EntryFn, CallArguments);
-  if (!RetTy->isVoidTy()) {
-    // Store 64 bits the launcher prints from the kind alone. IR integers have
-    // no sign: extend as the return attribute says, and a bool to 0 or 1, else
-    // as signed. A floating-point value keeps its bits.
-    Value *Bits;
-    if (RetTy->isFloatingPointTy())
-      Bits = IRB.CreateZExt(
-          IRB.CreateBitCast(Call,
-                            IRB.getIntNTy(RetTy->getPrimitiveSizeInBits())),
-          IIRB.Int64Ty);
-    else if (RetTy->isIntegerTy(1) || EntryFn->hasRetAttribute(Attribute::ZExt))
-      Bits = IRB.CreateZExtOrTrunc(Call, IIRB.Int64Ty);
-    else
-      Bits = IRB.CreateSExtOrTrunc(Call, IIRB.Int64Ty);
+  Call->setCallingConv(EntryFn->getCallingConv());
+  Type *RetTy = EntryFn->getReturnType();
+  Bits = nullptr;
+  if (RetTy->isVoidTy())
+    return Call;
+  if (RetTy->isFloatingPointTy())
+    Bits = IRB.CreateZExt(
+        IRB.CreateBitCast(Call, IRB.getIntNTy(RetTy->getPrimitiveSizeInBits())),
+        IIRB.Int64Ty);
+  else if (RetTy->isIntegerTy(1) || EntryFn->hasRetAttribute(Attribute::ZExt))
+    Bits = IRB.CreateZExtOrTrunc(Call, IIRB.Int64Ty);
+  else
+    Bits = IRB.CreateSExtOrTrunc(Call, IIRB.Int64Ty);
+  return Call;
+}
+
+// Build the generate image's kernel, which gives every GPU thread a factory
+// slice, loads the arguments from its object zero, and calls the entry
+// function.
+void createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
+                                  const EntryCall &Entry,
+                                  FunctionSet &Instrumented) {
+  Function *EntryPoint =
+      createKernel(M, IIRB, InputGenGPUEntryPointName, Entry);
+  EntryPoint->addFnAttr("instrument");
+
+  // Use a plain IRBuilder: InstrumentorIRBuilder's bookkeeping skips
+  // pass-created instructions, while the scalar argument loads need hooks.
+  IRBuilder<> IRB(BasicBlock::Create(IIRB.Ctx, "entry", EntryPoint));
+
+  FunctionCallee PrepareThread = M.getOrInsertFunction(
+      "__ig_prepare_thread", IIRB.PtrTy, IIRB.PtrTy, IIRB.Int64Ty);
+  Value *ArgumentData =
+      IRB.CreateCall(PrepareThread,
+                     {EntryPoint->getArg(0),
+                      ConstantInt::get(IIRB.Int64Ty, Entry.ArgumentBytes)},
+                     "inputgen.arguments");
+  returnIfUnprepared(IRB, ArgumentData);
+
+  // The arguments are ordinary loads, so that they are instrumented like any
+  // other.
+  Value *Bits;
+  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Bits);
+  if (Bits) {
     FunctionCallee StoreResult = M.getOrInsertFunction(
         "__ig_store_result", IIRB.VoidTy, IIRB.Int64Ty, IIRB.Int32Ty);
-    IRB.CreateCall(StoreResult,
-                   {Bits, ConstantInt::get(IIRB.Int32Ty, valueKind(RetTy))});
+    IRB.CreateCall(
+        StoreResult,
+        {Bits, ConstantInt::get(IIRB.Int32Ty,
+                                valueKind(Entry.EntryFn->getReturnType()))});
   }
   IRB.CreateRetVoid();
 
   Instrumented.insert(EntryPoint);
-  return true;
 }
+
+// The runtime functions the replay kernels call, as the runtime declares them.
+FunctionType *replayRuntimeType(InstrumentorIRBuilderTy &IIRB, StringRef Name) {
+  if (Name == WritePointerFieldsName)
+    return FunctionType::get(IIRB.VoidTy, {IIRB.PtrTy}, false);
+  if (Name == PrepareReplayName)
+    return FunctionType::get(IIRB.PtrTy, {IIRB.PtrTy, IIRB.Int64Ty, IIRB.PtrTy},
+                             false);
+  assert(Name == StoreReplayResultName && "not a replay runtime function");
+  return FunctionType::get(IIRB.VoidTy,
+                           {IIRB.PtrTy, IIRB.Int64Ty, IIRB.Int32Ty}, false);
+}
+
+FunctionCallee replayRuntimeFunction(Module &M, InstrumentorIRBuilderTy &IIRB,
+                                     StringRef Name) {
+  return M.getOrInsertFunction(Name, replayRuntimeType(IIRB, Name));
+}
+
+// Build the replay image's two kernels. They are all the pass adds to the
+// program besides the runtime functions they call: nothing is instrumented.
+void createReplayKernels(Module &M, InstrumentorIRBuilderTy &IIRB,
+                         const EntryCall &Entry) {
+  Function *Setup = createKernel(M, IIRB, ReplaySetupName, Entry);
+  IRBuilder<> SetupIRB(BasicBlock::Create(IIRB.Ctx, "entry", Setup));
+  SetupIRB.CreateCall(replayRuntimeFunction(M, IIRB, WritePointerFieldsName),
+                      {Setup->getArg(0)});
+  SetupIRB.CreateRetVoid();
+
+  Function *EntryPoint = createKernel(M, IIRB, ReplayEntryPointName, Entry);
+  IRBuilder<> IRB(BasicBlock::Create(IIRB.Ctx, "entry", EntryPoint));
+
+  // The runtime gives the kernel its slice before the program runs, so that
+  // storing the result afterwards does not depend on anything the unchecked
+  // program can overwrite.
+  AllocaInst *SliceSlot =
+      IRB.CreateAlloca(IIRB.PtrTy, nullptr, "inputgen.slice");
+  Value *ArgumentData =
+      IRB.CreateCall(replayRuntimeFunction(M, IIRB, PrepareReplayName),
+                     {EntryPoint->getArg(0),
+                      ConstantInt::get(IIRB.Int64Ty, Entry.ArgumentBytes),
+                      IRB.CreateAddrSpaceCast(SliceSlot, IIRB.PtrTy)},
+                     "inputgen.arguments");
+  returnIfUnprepared(IRB, ArgumentData);
+
+  // Keep the program's function as it is: a later optimization must not merge
+  // it into the kernel.
+  Value *Bits;
+  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Bits)
+      ->addFnAttr(Attribute::NoInline);
+  if (Bits) {
+    IRB.CreateCall(
+        replayRuntimeFunction(M, IIRB, StoreReplayResultName),
+        {IRB.CreateLoad(IIRB.PtrTy, SliceSlot), Bits,
+         ConstantInt::get(IIRB.Int32Ty,
+                          valueKind(Entry.EntryFn->getReturnType()))});
+  }
+  IRB.CreateRetVoid();
+}
+
+// The replay kernels' runtime functions, and the functions those call, found in
+// the runtime bitcode. The module linker is not used to bring them in: it also
+// merges module flags and named metadata into the program's module and defines
+// whatever else of the runtime that module happens to declare. These functions
+// are copied instead, and nothing the program's module has is touched.
+class ReplayRuntime {
+public:
+  // Read the runtime and find the functions. False, after a diagnostic, if the
+  // file cannot be read or holds something that cannot be copied.
+  bool load(Module &M, InstrumentorIRBuilderTy &IIRB) {
+    if (InputGenGPURuntimeBitcode.empty())
+      return true;
+    SMDiagnostic Err;
+    Runtime = parseIRFile(InputGenGPURuntimeBitcode, Err, M.getContext());
+    if (!Runtime)
+      return error(M, "failed to parse runtime bitcode file '" +
+                          InputGenGPURuntimeBitcode + "': " + Err.getMessage());
+    if ((!Runtime->getTargetTriple().empty() &&
+         Runtime->getTargetTriple() != M.getTargetTriple()) ||
+        (!Runtime->getDataLayout().isDefault() &&
+         Runtime->getDataLayout() != M.getDataLayout()))
+      return error(M, "runtime bitcode file '" + InputGenGPURuntimeBitcode +
+                          "' is for another target");
+    // The program's module gets no debug info it did not have.
+    StripDebugInfo(*Runtime);
+
+    for (StringRef Name :
+         {WritePointerFieldsName, PrepareReplayName, StoreReplayResultName}) {
+      Function *Root = Runtime->getFunction(Name);
+      if (!Root || Root->isDeclaration() ||
+          Root->getFunctionType() != replayRuntimeType(IIRB, Name))
+        return error(M, "runtime bitcode file '" + InputGenGPURuntimeBitcode +
+                            "' does not define '" + Name +
+                            "' as the replay image calls it");
+      Functions.insert(Root);
+    }
+    // The set grows during this walk, so index it rather than iterate.
+    for (size_t Index = 0; Index < Functions.size(); ++Index) {
+      SmallVector<const Value *> Worklist;
+      SmallPtrSet<const Value *, 16> Seen;
+      for (const Instruction &I : instructions(Functions[Index]))
+        Worklist.append(I.value_op_begin(), I.value_op_end());
+      while (!Worklist.empty()) {
+        const Value *V = Worklist.pop_back_val();
+        if (!isa<Constant>(V) || !Seen.insert(V).second)
+          continue;
+        auto *Global = dyn_cast<GlobalValue>(V);
+        if (!Global) {
+          Worklist.append(cast<Constant>(V)->value_op_begin(),
+                          cast<Constant>(V)->value_op_end());
+          continue;
+        }
+        auto *Fn = dyn_cast<Function>(Global);
+        // The functions may use neither state of the runtime's own, which
+        // every thread of the launch would share, nor anything outside it.
+        if (!Fn || (Fn->isDeclaration() && !Fn->isIntrinsic()))
+          return error(M, "runtime function '" + Functions[Index]->getName() +
+                              "' of the replay image uses '" +
+                              Global->getName() +
+                              "', which is not a function of the runtime");
+        if (!Fn->isDeclaration())
+          Functions.insert(const_cast<Function *>(Fn));
+        else
+          Intrinsics.insert(Fn);
+      }
+    }
+    return true;
+  }
+
+  // Copy the functions into M, which declares the three it calls.
+  void copyInto(Module &M) {
+    ValueToValueMapTy VMap;
+    for (const Function *Intrinsic : Intrinsics)
+      VMap[Intrinsic] = M.getOrInsertFunction(Intrinsic->getName(),
+                                              Intrinsic->getFunctionType(),
+                                              Intrinsic->getAttributes())
+                            .getCallee();
+    // The three the kernels declared come first. Any other is a helper only
+    // they reach: it becomes internal, under a name the module does not use.
+    for (auto [Index, Fn] : enumerate(Functions))
+      VMap[Fn] = Index < 3 ? M.getFunction(Fn->getName())
+                           : Function::Create(Fn->getFunctionType(),
+                                              GlobalValue::InternalLinkage,
+                                              Fn->getAddressSpace(),
+                                              Fn->getName(), &M);
+    for (Function *Fn : Functions) {
+      Function *Copy = cast<Function>(VMap[Fn]);
+      for (auto [Arg, CopyArg] : zip(Fn->args(), Copy->args())) {
+        CopyArg.setName(Arg.getName());
+        VMap[&Arg] = &CopyArg;
+      }
+      // Not CloneFunctionInto, which would also give the module a list of
+      // debug info compile units.
+      SmallVector<ReturnInst *, 8> Returns;
+      CloneFunctionAttributesInto(Copy, Fn, VMap, /*ModuleLevelChanges=*/true);
+      CloneFunctionMetadataInto(*Copy, *Fn, VMap, RF_None);
+      CloneFunctionBodyInto(*Copy, *Fn, VMap, RF_None, Returns);
+      if (Copy->hasLocalLinkage()) {
+        Copy->setVisibility(GlobalValue::DefaultVisibility);
+        Copy->setDSOLocal(true);
+      }
+    }
+  }
+
+private:
+  bool error(Module &M, const Twine &Message) {
+    M.getContext().diagnose(DiagnosticInfoInstrumentation(Message, DS_Error));
+    return false;
+  }
+
+  std::unique_ptr<Module> Runtime;
+  SetVector<Function *> Functions;
+  SmallSetVector<const Function *, 8> Intrinsics;
+};
 
 class InputGenGPUConfig final : public InstrumentationConfig {
 public:
@@ -877,9 +1131,22 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
 
   InstrumentorIRBuilderTy IIRB(M);
   FunctionSet Instrumented;
-  if (!createInputGenGPUEntryKernel(M, IIRB, InputGenGPUEntryFunction,
-                                    Instrumented))
+  std::optional<EntryCall> Entry = checkEntryFunction(
+      M, IIRB, InputGenGPUEntryFunction, Instrumented, InputGenGPUImage);
+  if (!Entry)
     return PreservedAnalyses::all();
+
+  // The replay image is the program as it is, plus the kernels and the runtime
+  // functions they call. Everything below is for the generate image.
+  if (InputGenGPUImage == ImageKind::Replay) {
+    ReplayRuntime Runtime;
+    if (!Runtime.load(M, IIRB))
+      return PreservedAnalyses::all();
+    createReplayKernels(M, IIRB, *Entry);
+    Runtime.copyInto(M);
+    return PreservedAnalyses::none();
+  }
+  createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.
