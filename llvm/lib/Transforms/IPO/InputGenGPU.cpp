@@ -1093,8 +1093,11 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
                  isInstrumentedAtomic(I, Instrumented)) {
         Guarded.push_back(&I);
       } else if (auto *Call = dyn_cast<CallInst>(&I)) {
+        // A musttail call must be followed by its ret, so it gets no check.
+        // Nothing is lost: the caller returns at once, and its own caller, or
+        // __ig_entry after the entry function, checks the error.
         Function *Callee = Call->getCalledFunction();
-        if (Callee && Instrumented.contains(Callee))
+        if (Callee && Instrumented.contains(Callee) && !Call->isMustTailCall())
           Guarded.push_back(Call->getNextNode());
       } else if (auto *Invoke = dyn_cast<InvokeInst>(&I)) {
         Function *Callee = Invoke->getCalledFunction();
