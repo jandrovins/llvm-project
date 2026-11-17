@@ -39,10 +39,11 @@ static void checkSlices(Factory &F) {
     const std::vector<uint8_t> Before(F.data(), Start);
     auto *Object = static_cast<uint8_t *>(__ig_prepare_thread(F.data(), 8));
     assert(Object == Start + DataAt);
-    assert(Start + sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes <=
+    // Object storage begins at the slice header plus its relations, rounded
+    // up to 16 bytes, and is 16-byte aligned in the factory.
+    assert(Start + ((sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes +
+                     15) & ~uint64_t(15)) ==
                Object &&
-           Object - Start < sizeof(InputGenGPUFactorySliceHeader) +
-                                RelationsBytes + 16 &&
            (uintptr_t)(Object - F.data()) % 16 == 0);
     for (unsigned J = 1; J < C.ObjectsPerThread; ++J) {
       auto *Next = *static_cast<uint8_t **>(__ig_pre_load(
