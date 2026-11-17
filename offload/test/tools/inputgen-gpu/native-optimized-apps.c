@@ -6,7 +6,6 @@
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // CHECK: {{^}}result[0] =
 
-
 // RUN: %inputgen-gpu-build spmv -O1 %S/apps/csr-spmv.c %t.csr-spmv.o1
 // RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=7 %t.csr-spmv.o1.generate --inputgen-data=%t.csr-spmv.o1.record > %t.csr-spmv.o1.gen
 // RUN: FileCheck %s < %t.csr-spmv.o1.gen
