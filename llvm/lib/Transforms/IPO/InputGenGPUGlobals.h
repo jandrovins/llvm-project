@@ -1,0 +1,78 @@
+//===-- InputGenGPUGlobals.h - InputGen GPU input globals -------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Which globals of a program are input, and how the host generates them.
+//
+// An input global is one the host may set before a launch and the program only
+// reads: defined in the module, in the generic, global or constant address
+// space, marked externally_initialized (as clang marks CUDA's __device__ and
+// __constant__ variables), with an all-zero initializer, and never written by
+// code the entry function reaches. A global with a nonzero initializer keeps
+// it, as does a counter or any global whose address the analysis cannot follow.
+// The host generates an input global's bytes before the launch, from the
+// layout the pass emits, and writes them into the real global in every mode.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_TRANSFORMS_IPO_INPUTGENGPUGLOBALS_H
+#define LLVM_TRANSFORMS_IPO_INPUTGENGPUGLOBALS_H
+
+#include "InputGenGPUHints.h"
+
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+
+#include <cstdint>
+#include <limits>
+#include <optional>
+
+namespace llvm {
+
+class GlobalVariable;
+class Module;
+
+namespace inputgengpu {
+
+// Count elements of Size bytes and value kind Kind at Offset, Offset + Stride,
+// and so on, as InputGenGPUGlobalLayoutRun in compiler-rt's
+// inputgen_gpu_runtime_internal.h. An integer element keeps to RangeMin to
+// RangeMax, from the !range metadata of the loads reading it.
+struct GlobalRun {
+  uint64_t Offset = 0;
+  uint64_t Stride = 0;
+  uint32_t Count = 1;
+  uint32_t Kind = 0;
+  uint32_t Size = 0;
+  int64_t RangeMin = std::numeric_limits<int64_t>::min();
+  int64_t RangeMax = std::numeric_limits<int64_t>::max();
+};
+
+struct InputGlobal {
+  GlobalVariable *Global;
+  uint64_t Size;
+  SmallVector<GlobalRun, 4> Runs;
+};
+
+// The input globals of the module, in module order, given the functions the
+// entry reaches. None, after a warning, when the program must be rejected: an
+// input global has a type the host cannot generate. The same in both images.
+std::optional<SmallVector<InputGlobal, 4>>
+findInputGlobals(Module &M, const FunctionSet &Reached, StringRef EntryName);
+
+// The 64-bit FNV-1a hash of a name, as inputgenGPUNameHash in compiler-rt.
+uint64_t globalNameHash(StringRef Name);
+
+// Emits the layout of the input globals in the generate image, as the external
+// constant byte array __ig_global_layout, which the host reads by name. Emitted
+// even when there is no input global, so that the host always finds it.
+void emitGlobalLayout(Module &M, ArrayRef<InputGlobal> Globals);
+
+} // end namespace inputgengpu
+} // end namespace llvm
+
+#endif // LLVM_TRANSFORMS_IPO_INPUTGENGPUGLOBALS_H

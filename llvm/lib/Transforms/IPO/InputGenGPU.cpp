@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/Transforms/IPO/InputGenGPU.h"
+#include "InputGenGPUGlobals.h"
 #include "InputGenGPUHints.h"
 #include "llvm/Transforms/IPO/Instrumentor.h"
 
@@ -58,6 +59,11 @@ static cl::opt<std::string> InputGenGPUEntryFunction(
 static cl::opt<std::string>
     InputGenGPURuntimeBitcode("inputgen-gpu-runtime-bitcode",
                               cl::desc("InputGen GPU runtime bitcode file"));
+
+// For tests: name each input global on stderr.
+static cl::opt<bool> InputGenGPUListInputGlobals(
+    "inputgen-gpu-list-input-globals", cl::Hidden,
+    cl::desc("Print the input globals the InputGen GPU pass finds"));
 
 namespace {
 // The generate image is the program instrumented with the callbacks that
@@ -1399,6 +1405,15 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
       M, IIRB, InputGenGPUEntryFunction, Instrumented, InputGenGPUImage);
   if (!Entry)
     return PreservedAnalyses::all();
+  // Both images find the same input globals, so they reject the same programs.
+  std::optional<SmallVector<InputGlobal, 4>> InputGlobals =
+      findInputGlobals(M, Instrumented, InputGenGPUEntryFunction);
+  if (!InputGlobals)
+    return PreservedAnalyses::all();
+  if (InputGenGPUListInputGlobals)
+    for (const InputGlobal &Global : *InputGlobals)
+      errs() << "InputGen GPU input global '" << Global.Global->getName()
+             << "'\n";
 
   // The replay image is the program as it is, plus the kernels and the runtime
   // functions they call. Everything below is for the generate image.
@@ -1411,6 +1426,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
     return PreservedAnalyses::none();
   }
   createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
+  emitGlobalLayout(M, *InputGlobals);
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.
