@@ -449,6 +449,61 @@ bool isProgramCallee(const Value *Callee) {
   return isProgramCallee(Callee, Seen);
 }
 
+// The functions a callee isProgramCallee accepts may be: those it is, those in
+// the tables it is loaded from, and those stored into them, followed as
+// isProgramCallee follows them.
+void collectProgramCallees(const Value *Callee,
+                           SmallPtrSetImpl<const Value *> &Seen,
+                           SmallSetVector<Function *, 8> &Callees) {
+  auto AddConstant = [&](const Constant *C, auto &Self) -> void {
+    if (auto *Fn = dyn_cast<Function>(C)) {
+      Callees.insert(const_cast<Function *>(Fn));
+      return;
+    }
+    if (isa<ConstantAggregate>(C))
+      for (const Use &Op : C->operands())
+        Self(cast<Constant>(Op), Self);
+  };
+  SmallVector<const Value *> Leaves;
+  if (!collectPointerLeaves(Callee, Leaves))
+    return;
+  for (const Value *Leaf : Leaves) {
+    if (auto *Fn = dyn_cast<Function>(Leaf)) {
+      Callees.insert(const_cast<Function *>(Fn));
+      continue;
+    }
+    auto *Load = dyn_cast<LoadInst>(Leaf);
+    if (!Load)
+      continue;
+    SmallVector<const Value *> Objects;
+    getUnderlyingObjects(Load->getPointerOperand(), Objects);
+    for (const Value *Object : Objects) {
+      if (!Seen.insert(Object).second)
+        continue;
+      if (auto *Global = dyn_cast<GlobalVariable>(Object);
+          Global && Global->hasDefinitiveInitializer())
+        AddConstant(Global->getInitializer(), AddConstant);
+      // The values stored into the table, through its GEPs and casts.
+      SmallVector<const Value *> Worklist = {Object};
+      SmallPtrSet<const Value *, 8> Visited = {Object};
+      while (!Worklist.empty()) {
+        const Value *Address = Worklist.pop_back_val();
+        for (const User *U : Address->users()) {
+          if (auto *Store = dyn_cast<StoreInst>(U)) {
+            if (Store->getPointerOperand() == Address)
+              collectProgramCallees(Store->getValueOperand(), Seen, Callees);
+            continue;
+          }
+          if (isa<GEPOperator, PHINode, SelectInst, BitCastOperator,
+                  AddrSpaceCastOperator>(U) &&
+              Visited.insert(U).second)
+            Worklist.push_back(U);
+        }
+      }
+    }
+  }
+}
+
 // Whether an access through a pointer gets a callback. A generic access always
 // does, and the runtime tells factory memory from the rest by its address; a
 // global one only when it may reach the factory, so global variables keep
@@ -682,11 +737,21 @@ bool collectInstrumentedFunctions(Function *EntryFn,
                     "InputGen GPU does not support passing pointer arguments "
                     "to indirect or external calls in '" +
                         EntryFn->getName() + "'");
-      } else if (!Callee && !Call->isInlineAsm() &&
-                 !isProgramCallee(Call->getCalledOperand())) {
-        return warn(IIRB.Ctx, "InputGen GPU does not support calling a "
-                              "function pointer that may come from input in '" +
-                                  EntryFn->getName() + "'");
+      } else if (!Callee && !Call->isInlineAsm()) {
+        if (!isProgramCallee(Call->getCalledOperand()))
+          return warn(IIRB.Ctx,
+                      "InputGen GPU does not support calling a function "
+                      "pointer that may come from input in '" +
+                          EntryFn->getName() + "'");
+        // The functions it may call run in this launch too, so they are
+        // checked and instrumented like direct callees: they may read input
+        // globals.
+        SmallPtrSet<const Value *, 8> Seen;
+        SmallSetVector<Function *, 8> Callees;
+        collectProgramCallees(Call->getCalledOperand(), Seen, Callees);
+        for (Function *Target : Callees)
+          if (!Target->isDeclaration())
+            Instrumented.insert(Target);
       }
     }
   }
@@ -1340,6 +1405,16 @@ void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
 // reaches the kernel. After an invoke the check goes on its normal edge, split
 // so that other predecessors of the destination do not run it; a failing
 // function returns normally, so the unwind edge needs none.
+// Whether a call may run an instrumented function, which may raise an error: a
+// direct call of one, or an indirect call, whose program callees are
+// instrumented (collectInstrumentedFunctions).
+bool mayCallInstrumented(const CallBase &Call,
+                         const FunctionSet &Instrumented) {
+  if (Function *Callee = Call.getCalledFunction())
+    return Instrumented.contains(Callee);
+  return !Call.isInlineAsm();
+}
+
 void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
   FunctionCallee ErrorPending = M.getOrInsertFunction(
       "__ig_error_pending", Type::getInt32Ty(M.getContext()));
@@ -1358,12 +1433,10 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
         // A musttail call must be followed by its ret, so it gets no check.
         // Nothing is lost: the caller returns at once, and its own caller, or
         // __ig_entry after the entry function, checks the error.
-        Function *Callee = Call->getCalledFunction();
-        if (Callee && Instrumented.contains(Callee) && !Call->isMustTailCall())
+        if (mayCallInstrumented(*Call, Instrumented) && !Call->isMustTailCall())
           Guarded.push_back(Call->getNextNode());
       } else if (auto *Invoke = dyn_cast<InvokeInst>(&I)) {
-        Function *Callee = Invoke->getCalledFunction();
-        if (Callee && Instrumented.contains(Callee))
+        if (mayCallInstrumented(*Invoke, Instrumented))
           Invokes.push_back(Invoke);
       }
     }
