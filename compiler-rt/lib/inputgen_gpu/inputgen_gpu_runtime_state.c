@@ -90,16 +90,39 @@ static char *getObject(const InputGenGPUFactoryHeader *Factory,
                                                  ObjectIndex);
 }
 
-void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
-  InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
+// This GPU thread's slice, or null when the factory is of another version or
+// the thread's hardware IDs are outside its geometry.
+static InputGenGPUFactorySliceHeader *
+findSlice(InputGenGPUFactoryHeader *Factory) {
   if (Factory->Version != INPUTGEN_GPU_FACTORY_VERSION)
     return 0;
   uint64_t ThreadIndex = threadIndex(Factory);
   if (ThreadIndex >= Factory->NumGPUThreads)
     return 0;
+  return sliceAt(Factory, ThreadIndex);
+}
+
+// Mark the slice as reached by its thread and give its object zero. The
+// arguments must fit an object. On replay the host rebuilt the slice from a
+// validated record, so what is left to check is that this image is the function
+// that was recorded.
+static void *prepareSlice(const InputGenGPUFactoryHeader *Factory,
+                          InputGenGPUFactorySliceHeader *Slice,
+                          uint64_t ArgumentBytes) {
+  Slice->Prepared = 1;
+  if (ArgumentBytes > Factory->ObjectBytes ||
+      Slice->ArgumentBytes != ArgumentBytes)
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
+  return getObject(Factory, Slice, 0);
+}
+
+void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
+  InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
+  InputGenGPUFactorySliceHeader *Slice = findSlice(Factory);
+  if (!Slice)
+    return 0;
   __atomic_store_n(&FactoryContextBits, (uint64_t)(uintptr_t)Factory,
                    __ATOMIC_RELAXED);
-  InputGenGPUFactorySliceHeader *Slice = sliceAt(Factory, ThreadIndex);
 
   if (Factory->Mode == INPUTGEN_MODE_GENERATE) {
     // Initialize tables and object zero; pointer loads allocate later objects.
@@ -109,14 +132,7 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
   }
-  Slice->Prepared = 1;
-  // The arguments must fit an object. On replay the host rebuilt the slice from
-  // a validated record, so what is left to check is that this image is the
-  // function that was recorded.
-  if (ArgumentBytes > Factory->ObjectBytes ||
-      Slice->ArgumentBytes != ArgumentBytes)
-    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
-  return getObject(Factory, Slice, 0);
+  return prepareSlice(Factory, Slice, ArgumentBytes);
 }
 
 void __ig_store_result(uint64_t Bits, uint32_t Kind) {
@@ -153,6 +169,47 @@ static void writePointer(void *Field, void *Target, int32_t ValueKind) {
 #endif
   (void)ValueKind;
   __builtin_memcpy(Field, &Target, sizeof(Target));
+}
+
+// The replay image holds the program's own code, with no callbacks, so its two
+// kernels call only the three functions below. None of them uses
+// FactoryContextBits.
+//
+// The first kernel runs in a launch of its own, before the one that runs the
+// program: each thread gives every recorded pointer field of its slice its
+// first value, in the form the field was first read in. The program may read
+// such a field through a load it marked invariant, which may miss a write made
+// earlier in the same launch. The host checked the relations.
+void __ig_write_pointer_fields(void *Context) {
+  InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
+  InputGenGPUFactorySliceHeader *Slice = findSlice(Factory);
+  if (!Slice || Factory->Mode != INPUTGEN_MODE_REPLAY)
+    return;
+  InputGenGPUFactoryPointerRelation *Relations = inputgenGPURelations(Slice);
+  for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I)
+    writePointer(getObject(Factory, Slice, Relations[I].OwnerObject) +
+                     Relations[I].FieldOffset,
+                 getObject(Factory, Slice, Relations[I].TargetObject) +
+                     Relations[I].TargetOffset,
+                 (int32_t)Relations[I].ValueKind);
+}
+
+void *__ig_prepare_replay(void *Context, uint64_t ArgumentBytes, void **Slice) {
+  InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
+  InputGenGPUFactorySliceHeader *Found = findSlice(Factory);
+  if (!Found || Factory->Mode != INPUTGEN_MODE_REPLAY)
+    return 0;
+  *Slice = Found;
+  return prepareSlice(Factory, Found, ArgumentBytes);
+}
+
+// The program ran unchecked since __ig_prepare_replay and may have overwritten
+// the factory header, so use nothing but the slice found before it ran.
+void __ig_store_replay_result(void *Slice, uint64_t Bits, uint32_t Kind) {
+  InputGenGPUFactorySliceHeader *Header =
+      (InputGenGPUFactorySliceHeader *)Slice;
+  Header->ResultBits = Bits;
+  Header->ResultKind = Kind;
 }
 
 // A checked access to a live object's data: the object and offset, and where

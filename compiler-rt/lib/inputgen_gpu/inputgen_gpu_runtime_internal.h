@@ -232,6 +232,17 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes);
 void __ig_store_result(uint64_t Bits, uint32_t Kind);
 // Reports whether the current GPU thread has recorded a callback error.
 int32_t __ig_error_pending(void);
+// The replay image's kernels call the next three and no other function.
+//
+// Writes the first value of every recorded pointer field of this GPU thread's
+// slice. Called in a launch of its own, before the one that runs the program.
+void __ig_write_pointer_fields(void *Context);
+// Finds this GPU thread's slice in a replay factory, marks it prepared and
+// checks the image's argument size. Returns object zero and stores the slice in
+// *Slice, or returns null.
+void *__ig_prepare_replay(void *Context, uint64_t ArgumentBytes, void **Slice);
+// Stores the program's result in the slice __ig_prepare_replay gave.
+void __ig_store_replay_result(void *Slice, uint64_t Bits, uint32_t Kind);
 // The memory callbacks take the generic address of the access and, as
 // PointerAS, the address space the program accessed it through. The pass calls
 // them only for generic and global memory, so the address alone decides what is
