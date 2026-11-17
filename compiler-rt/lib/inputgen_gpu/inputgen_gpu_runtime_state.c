@@ -361,8 +361,8 @@ static uint16_t halfBits(int64_t K) {
 }
 
 // Fabricate the value of an unseen input in Bits, low word first, and return
-// whether there is one. It depends only on the thread's seed and the accessed field, not on the
-// order of loads. Integers are from IntMin to IntMax, so the user can keep
+// whether there is one. It depends only on the thread's seed and the accessed
+// field, not on the order of loads. Integers are from IntMin to IntMax, so the user can keep
 // sizes and indices small and positive, and keep to what the access holds as a
 // signed integer, so they read back unchanged; there is none when no value of
 // the range fits the access. Floating-point values are multiples of 1/16 from
@@ -370,6 +370,11 @@ static uint16_t halfBits(int64_t K) {
 // has one. Either is drawn from the part of its range from HintMin to HintMax
 // instead, if that part has a value; so a hint never leaves the range, and
 // INT64_MIN to INT64_MAX, or any HintMin above HintMax, changes nothing.
+//
+// An exact hint (INPUTGEN_GPU_VALUE_EXACT_HINT), taken from the constants the
+// program compares the integer against, is the exception: its values are drawn
+// from HintMin to HintMax within what the access holds, inside the range or
+// not, and the range only applies when no such value exists.
 //
 // An ascending integer, one of a pair of consecutive loop bounds, is element k
 // (its offset in the object over its size) of an ascending array: Lo + k * D
@@ -392,7 +397,8 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
   uint64_t Field = (uint64_t)Access->Object << 32 | Access->Offset;
   uint64_t Random = mix(mix(Seed + 0x9e3779b97f4a7c15ULL) ^ Field);
   int Ascending = (ValueKind & INPUTGEN_GPU_VALUE_ASCENDING) != 0;
-  ValueKind &= ~INPUTGEN_GPU_VALUE_ASCENDING;
+  int Exact = (ValueKind & INPUTGEN_GPU_VALUE_EXACT_HINT) != 0;
+  ValueKind &= ~(INPUTGEN_GPU_VALUE_ASCENDING | INPUTGEN_GPU_VALUE_EXACT_HINT);
   Bits[1] = 0;
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER128) {
     int64_t Min = Factory->IntMin, Max = Factory->IntMax;
@@ -428,12 +434,25 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
     return 1;
   }
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
-    int64_t Min = Factory->IntMin, Max = Factory->IntMax;
+    // What the access holds as a signed integer.
+    int64_t Lowest = INT64_MIN, Highest = INT64_MAX;
     if (Size < 8) {
       int64_t Limit = (int64_t)1 << (8 * Size - 1);
-      Min = Min < -Limit ? -Limit : Min;
-      Max = Max > Limit - 1 ? Limit - 1 : Max;
+      Lowest = -Limit;
+      Highest = Limit - 1;
     }
+    if (Exact && HintMin <= HintMax) {
+      int64_t Lo = HintMin > Lowest ? HintMin : Lowest;
+      int64_t Hi = HintMax < Highest ? HintMax : Highest;
+      if (Lo <= Hi) {
+        uint64_t Span = (uint64_t)Hi - (uint64_t)Lo;
+        Bits[0] = (uint64_t)Lo +
+                  (Span == UINT64_MAX ? Random : Random % (Span + 1));
+        return 1;
+      }
+    }
+    int64_t Min = Factory->IntMin > Lowest ? Factory->IntMin : Lowest;
+    int64_t Max = Factory->IntMax < Highest ? Factory->IntMax : Highest;
     if (Min > Max)
       return 0;
     if (Ascending) {
@@ -544,6 +563,8 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   if (ValueKind != INPUTGEN_GPU_VALUE_INTEGER &&
       ValueKind !=
           (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) &&
+      ValueKind !=
+          (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_EXACT_HINT) &&
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE &&
       !(ValueKind == INPUTGEN_GPU_VALUE_HALF && ValueSize == 2) &&

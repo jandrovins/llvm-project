@@ -615,7 +615,8 @@ std::optional<ValueHint> HintAnalysis::hintFor(LoadInst &Load) {
     unsigned Width = Min.getBitWidth();
     APInt Span = Max.sext(Width + 1) - Min.sext(Width + 1);
     if (Span.ule(MaxConstantSpan))
-      return ValueHint{Min.getSExtValue(), Max.getSExtValue()};
+      return ValueHint{Min.getSExtValue(), Max.getSExtValue(), /*Bound=*/false,
+                       /*Ascending=*/false, /*Exact=*/true};
   }
   // A size or an index from its least needed value; at least to K.
   auto From = [&](int64_t Least) {

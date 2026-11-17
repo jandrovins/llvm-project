@@ -194,6 +194,12 @@ uint32_t loadKind(LoadInst &Load) {
 // INPUTGEN_GPU_VALUE_ASCENDING in inputgen_gpu_runtime_internal.h.
 constexpr uint32_t AscendingKind = 0x100;
 
+// Added to an integer load's kind when its hint comes from the constants it is
+// compared against: the runtime then takes the hint's values even outside the
+// integer range. It must equal INPUTGEN_GPU_VALUE_EXACT_HINT in
+// inputgen_gpu_runtime_internal.h.
+constexpr uint32_t ExactHintKind = 0x200;
+
 Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                     InstrumentorIRBuilderTy &) {
   return ConstantInt::get(cast<IntegerType>(&Ty),
@@ -1137,9 +1143,13 @@ private:
           [this](Value &V, Type &Ty, InstrumentationConfig &IConf,
                  InstrumentorIRBuilderTy &IIRB) -> Value * {
         uint32_t Kind = loadKind(cast<LoadInst>(V));
-        // Only an integer can be an element of an ascending array.
-        if (Kind == IntegerKind && hintFor(V).Ascending)
+        // Only an integer can be an element of an ascending array, or have an
+        // exact hint; the two never come together.
+        ValueHint Hint = hintFor(V);
+        if (Kind == IntegerKind && Hint.Ascending)
           Kind |= AscendingKind;
+        else if (Kind == IntegerKind && Hint.Exact)
+          Kind |= ExactHintKind;
         return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
       };
     if constexpr (std::is_same_v<IO, LoadIO>) {

@@ -35,7 +35,9 @@ namespace inputgengpu {
 using FunctionSet = SmallSetVector<Function *, 8>;
 
 // The values a load's uses are expected to want, as a signed interval at the
-// load's width. The default, all of int64_t, is no preference.
+// load's width. The default, all of int64_t, is no preference. A hint from the
+// constants a load is compared against is exact: the runtime takes its values
+// even outside the integer range the user chose.
 struct ValueHint {
   int64_t Min = std::numeric_limits<int64_t>::min();
   int64_t Max = std::numeric_limits<int64_t>::max();
@@ -45,6 +47,9 @@ struct ValueHint {
   // One of a pair of loads reading consecutive elements of one array, such as
   // A[i] and A[i + 1] bounding a loop: the runtime makes the array ascending.
   bool Ascending = false;
+  // From the constants the load is compared against. Never with Bound, so
+  // never with Ascending.
+  bool Exact = false;
 };
 
 using HintMap = DenseMap<const LoadInst *, ValueHint>;

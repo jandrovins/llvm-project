@@ -19,6 +19,8 @@ static_assert(INPUTGEN_GPU_VALUE_INTEGER128 == 7,
               "pass: 128-bit integer, kind 7");
 static_assert(INPUTGEN_GPU_VALUE_ASCENDING == 0x100,
               "pass: ascending flag, added to the integer kind (257)");
+static_assert(INPUTGEN_GPU_VALUE_EXACT_HINT == 0x200,
+              "pass: exact-hint flag, added to the integer kind (513)");
 
 // A relation records which of the two pointer kinds its field was first read
 // as, so records hold these numbers: changing one also changes the format.

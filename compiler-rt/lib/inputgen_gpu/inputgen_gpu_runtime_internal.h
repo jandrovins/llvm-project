@@ -235,6 +235,11 @@ enum {
   // A[i] and A[i + 1]: generation makes such an array ascending. Only for
   // loads; no result or record holds it.
   INPUTGEN_GPU_VALUE_ASCENDING = 0x100,
+  // Added to INPUTGEN_GPU_VALUE_INTEGER on a load whose hint comes from the
+  // constants the program compares it against: generation takes the hint's
+  // values even outside the integer range. Only for loads; never together
+  // with INPUTGEN_GPU_VALUE_ASCENDING.
+  INPUTGEN_GPU_VALUE_EXACT_HINT = 0x200,
 };
 
 #ifdef __cplusplus

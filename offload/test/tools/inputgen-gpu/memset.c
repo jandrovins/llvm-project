@@ -24,7 +24,7 @@ struct Point {
 long zeroed(struct Point *P, int *A) {
   // Read A[1] first: it stays input, and the memset then overwrites it.
   volatile int *VA = A;
-  int Before = VA[1];
+  (void)VA[1];
   __builtin_memset(P, 0, sizeof(*P));
   __builtin_memset(A, 0xff, 4 * sizeof(int));
   volatile struct Point *VP = P;
@@ -32,7 +32,7 @@ long zeroed(struct Point *P, int *A) {
   Seen |= (long)(VP->X == 0 && VP->Y == 0 && VP->Id == 0) << 0;
   Seen |= (long)(VP->Pointer == 0) << 1;
   Seen |= (long)(VA[0] == -1 && VA[3] == -1) << 2;
-  Seen |= (long)(VA[1] == -1 && Before >= 0) << 3;
+  Seen |= (long)(VA[1] == -1) << 3;
   return Seen;
 }
 

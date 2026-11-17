@@ -1,5 +1,7 @@
 ; The hint each scalar argument load passes to __ig_pre_load, from how the
-; selected function uses the argument.
+; selected function uses the argument. A hint from compared constants is exact:
+; its load has kind 513, the integer kind plus 0x200, and the runtime takes its
+; values even outside the integer range. Size and index hints keep kind 1.
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s | FileCheck %s
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -inputgen-gpu-hints=0 -S %s | FileCheck %s --check-prefix=OFF
@@ -13,43 +15,43 @@
 
 ; CHECK-LABEL: define {{.*}} @__ig_entry(
 ; One equality: the constant and the next value, so the branch can go either way.
-; CHECK: [[P_eq1:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8, ptr null, i32 0)
+; CHECK: [[P_eq1:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 7, i64 8, ptr null, i32 0)
 ; CHECK: %eq1 = load i32, ptr [[P_eq1]]
 ; Several constants: their span.
-; CHECK: [[P_eq3:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 5, ptr null, i32 0)
+; CHECK: [[P_eq3:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 3, i64 5, ptr null, i32 0)
 ; CHECK: %eq3 = load i32, ptr [[P_eq3]]
 ; At the largest value of the width, the value before it instead.
-; CHECK: [[P_maxi8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 126, i64 127, ptr null, i32 0)
+; CHECK: [[P_maxi8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 126, i64 127, ptr null, i32 0)
 ; CHECK: %maxi8 = load i8, ptr [[P_maxi8]]
-; CHECK: [[P_mini8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -128, i64 -127, ptr null, i32 0)
+; CHECK: [[P_mini8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 -128, i64 -127, ptr null, i32 0)
 ; CHECK: %mini8 = load i8, ptr [[P_mini8]]
-; CHECK: [[P_maxi16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 32766, i64 32767, ptr null, i32 0)
+; CHECK: [[P_maxi16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 513, i64 32766, i64 32767, ptr null, i32 0)
 ; CHECK: %maxi16 = load i16, ptr [[P_maxi16]]
-; CHECK: [[P_mini16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 -32768, i64 -32767, ptr null, i32 0)
+; CHECK: [[P_mini16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 513, i64 -32768, i64 -32767, ptr null, i32 0)
 ; CHECK: %mini16 = load i16, ptr [[P_mini16]]
-; CHECK: [[P_maxi32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2147483646, i64 2147483647, ptr null, i32 0)
+; CHECK: [[P_maxi32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 2147483646, i64 2147483647, ptr null, i32 0)
 ; CHECK: %maxi32 = load i32, ptr [[P_maxi32]]
-; CHECK: [[P_mini32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647, ptr null, i32 0)
+; CHECK: [[P_mini32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 -2147483648, i64 -2147483647, ptr null, i32 0)
 ; CHECK: %mini32 = load i32, ptr [[P_mini32]]
-; CHECK: [[P_maxi64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 9223372036854775806, i64 9223372036854775807, ptr null, i32 0)
+; CHECK: [[P_maxi64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 513, i64 9223372036854775806, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %maxi64 = load i64, ptr [[P_maxi64]]
-; CHECK: [[P_mini64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 -9223372036854775808, i64 -9223372036854775807, ptr null, i32 0)
+; CHECK: [[P_mini64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 513, i64 -9223372036854775808, i64 -9223372036854775807, ptr null, i32 0)
 ; CHECK: %mini64 = load i64, ptr [[P_mini64]]
 ; An unsigned constant above the signed maximum reads as the signed value of its bits.
-; CHECK: [[P_unsignedbig:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -7, i64 -5, ptr null, i32 0)
+; CHECK: [[P_unsignedbig:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 -7, i64 -5, ptr null, i32 0)
 ; CHECK: %unsignedbig = load i32, ptr [[P_unsignedbig]]
 ; Switch cases.
-; CHECK: [[P_switch:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 13, i64 15, ptr null, i32 0)
+; CHECK: [[P_switch:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 13, i64 15, ptr null, i32 0)
 ; CHECK: %switch = load i32, ptr [[P_switch]]
 ; An order: the constant and its neighbours.
-; CHECK: [[P_slt:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 4, i64 6, ptr null, i32 0)
+; CHECK: [[P_slt:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 4, i64 6, ptr null, i32 0)
 ; CHECK: %slt = load i32, ptr [[P_slt]]
-; CHECK: [[P_ult:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 9, i64 11, ptr null, i32 0)
+; CHECK: [[P_ult:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 9, i64 11, ptr null, i32 0)
 ; CHECK: %ult = load i32, ptr [[P_ult]]
 ; No neighbour below the signed minimum or above the unsigned maximum.
-; CHECK: [[P_sgtmin:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647, ptr null, i32 0)
+; CHECK: [[P_sgtmin:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 -2147483648, i64 -2147483647, ptr null, i32 0)
 ; CHECK: %sgtmin = load i32, ptr [[P_sgtmin]]
-; CHECK: [[P_ultmax:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2, i64 -1, ptr null, i32 0)
+; CHECK: [[P_ultmax:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 -2, i64 -1, ptr null, i32 0)
 ; CHECK: %ultmax = load i32, ptr [[P_ultmax]]
 ; 127, 128 and 129 unsigned are 127, -128 and -127 signed: a span over 64, so no hint.
 ; CHECK: [[P_signboundary:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
@@ -59,20 +61,20 @@
 ; CHECK: %widespan = load i32, ptr [[P_widespan]]
 ; -O0 parameter spills through two noinline calls, to private locals through
 ; address space casts as clang emits them for AMDGPU.
-; CHECK: [[P_spill:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 42, i64 43, ptr null, i32 0)
+; CHECK: [[P_spill:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 42, i64 43, ptr null, i32 0)
 ; CHECK: %spill = load i32, ptr [[P_spill]]
 ; Extensions that convert back: 300 is no i8, so only 100 counts.
-; CHECK: [[P_sext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 100, i64 101, ptr null, i32 0)
+; CHECK: [[P_sext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 100, i64 101, ptr null, i32 0)
 ; CHECK: %sext = load i8, ptr [[P_sext]]
 ; 200 as an i8 is -56.
-; CHECK: [[P_zext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55, ptr null, i32 0)
+; CHECK: [[P_zext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 -56, i64 -55, ptr null, i32 0)
 ; CHECK: %zext = load i8, ptr [[P_zext]]
 ; One argument reaching a callee through two extensions: each path converts the
 ; callee's constants back on its own, so 200 counts through the zext alone,
 ; whichever cast comes first.
-; CHECK: [[P_twopaths:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55, ptr null, i32 0)
+; CHECK: [[P_twopaths:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 -56, i64 -55, ptr null, i32 0)
 ; CHECK: %twopaths = load i8, ptr [[P_twopaths]]
-; CHECK: [[P_twopathsrev:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55, ptr null, i32 0)
+; CHECK: [[P_twopathsrev:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 -56, i64 -55, ptr null, i32 0)
 ; CHECK: %twopathsrev = load i8, ptr [[P_twopathsrev]]
 ; The constant belongs to x + 1, not x.
 ; CHECK: [[P_plusone:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
@@ -139,7 +141,7 @@
 ; CHECK: [[P_float:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 2, i64 0, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %float = load float, ptr [[P_float]]
 ; Comparison constants take precedence over an index.
-; CHECK: [[P_first:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 4, ptr null, i32 0)
+; CHECK: [[P_first:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 513, i64 3, i64 4, ptr null, i32 0)
 ; CHECK: %first = load i32, ptr [[P_first]]
 ; The index is past the budget of values one analysis visits.
 ; CHECK: [[P_budget:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)

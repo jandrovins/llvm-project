@@ -2,13 +2,15 @@
 ; cannot include the runtime's header. compiler-rt/test/inputgen_gpu/value-kinds.cpp
 ; pins the same numbers in INPUTGEN_GPU_VALUE_*: change both tests together or
 ; neither. Integer 1, float 2, double 3, pointer 4, global (AS1) pointer 5,
-; half 6, 128-bit integer 7, and the ascending flag 0x100 added to the integer kind
-; (257).
+; half 6, 128-bit integer 7, the ascending flag 0x100 added to the integer kind
+; (257), and the exact-hint flag 0x200 added to it (513).
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %s | FileCheck %s --check-prefix=ACCESS
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_i32 -S %s | FileCheck %s --check-prefix=RET-I32
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_float -S %s | FileCheck %s --check-prefix=RET-FLOAT
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ascending -S %s | FileCheck %s --check-prefix=ASCENDING
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=wide -S %s | FileCheck %s --check-prefix=WIDE
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=exact -S %s | FileCheck %s --check-prefix=EXACT
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=exact -S %s | FileCheck %s --check-prefix=EXACT
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=wide -S %s | FileCheck %s --check-prefix=WIDE
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=narrow_float -S %s | FileCheck %s --check-prefix=HALF
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=narrow_float -S %s | FileCheck %s --check-prefix=HALF
@@ -67,6 +69,16 @@ define i128 @wide(ptr %w) {
   %v = load i128, ptr %w, align 16
   store i128 %v, ptr %w, align 16
   ret i128 %v
+}
+
+; A load compared against a constant has an exact hint: the integer kind plus
+; the exact-hint flag.
+; EXACT-LABEL: define {{.*}} @exact(
+; EXACT: call ptr @__ig_pre_load(ptr %e, i32 0, i64 4, i64 4, i32 513,
+define i1 @exact(ptr %e) {
+  %v = load i32, ptr %e, align 4
+  %c = icmp eq i32 %v, 500
+  ret i1 %c
 }
 
 ; A half has kind 6, as an access and as a result.
