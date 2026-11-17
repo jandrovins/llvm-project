@@ -42,7 +42,7 @@
 //
 // Match the complete output, so a later device diagnostic cannot satisfy a
 // check for an earlier error. %not also rejects a crash rather than exit 1.
-// MODE: {{^}}llvm-inputgen-gpu: error: invalid mode 'invalid'; expected 'generate' or 'replay'{{$}}
+// MODE: {{^}}llvm-inputgen-gpu: error: invalid mode 'invalid'; expected 'generate', 'replay' or 'replay-checked'{{$}}
 // MODE-NOT: {{.}}
 // LAYOUT: {{^}}llvm-inputgen-gpu: error: invalid InputGen factory layout{{$}}
 // LAYOUT-NOT: {{.}}

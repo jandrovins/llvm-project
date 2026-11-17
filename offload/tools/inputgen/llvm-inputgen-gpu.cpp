@@ -145,7 +145,7 @@ int runInputGenGPU() {
   if (ModeArg != "generate" && ModeArg != "replay" &&
       ModeArg != "replay-checked")
     return fail("invalid mode '" + ModeArg +
-                "'; expected 'generate' or 'replay'");
+                "'; expected 'generate', 'replay' or 'replay-checked'");
   bool IsGenerate = ModeArg == "generate";
   // Replay runs the replay image; the other two run the generate image.
   bool IsNativeReplay = ModeArg == "replay";

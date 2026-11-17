@@ -39,7 +39,7 @@
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
-// MODE: invalid mode 'record'; expected 'generate' or 'replay'
+// MODE: invalid mode 'record'; expected 'generate', 'replay' or 'replay-checked'
 // IMAGE: failed to read image file
 // LAYOUT: invalid InputGen factory layout
 // INT-RANGE: invalid integer range: minimum 5 is above maximum 4
