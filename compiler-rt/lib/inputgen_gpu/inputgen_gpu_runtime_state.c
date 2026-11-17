@@ -498,10 +498,13 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
 
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueKind, int64_t HintMin,
-                    int64_t HintMax) {
+                    int64_t HintMax, const int64_t *Candidates,
+                    int32_t CandidateCount) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   (void)PointerAS;
+  (void)Candidates;
+  (void)CandidateCount;
   if (!inFactory(Factory, Pointer))
     return Pointer;
   ObjectAccess Access;

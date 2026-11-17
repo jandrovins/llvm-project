@@ -7,7 +7,7 @@ target datalayout = "e-p:64:64-i64:64-n32:64"
 define hidden i32 @vvv_foo(ptr noundef %a) {
 ; COMMON-LABEL: define hidden i32 @vvv_foo(
 ; COMMON-NOT: __ig_post_base_pointer_info
-; COMMON: [[ADDRESS:%.*]] = call ptr @__ig_pre_load(ptr %a, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; COMMON: [[ADDRESS:%.*]] = call ptr @__ig_pre_load(ptr %a, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; COMMON: call i32 @__ig_error_pending()
 ; COMMON: [[LOAD:%.*]] = load i32, ptr [[ADDRESS]], align 4
 ; COMMON: ret i32 [[LOAD]]
@@ -21,7 +21,7 @@ entry:
 ; COMMON-SAME: ptr %context)
 ; COMMON: [[ARGUMENTS:%.*]] = call ptr @__ig_prepare_thread(ptr %context, i64 8)
 ; COMMON: [[FIELD:%.*]] = getelementptr inbounds i8, ptr [[ARGUMENTS]], i64 0
-; COMMON: [[FIELD_ADDRESS:%.*]] = call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 8, i64 8, i32 4, i64 -9223372036854775808, i64 9223372036854775807)
+; COMMON: [[FIELD_ADDRESS:%.*]] = call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 8, i64 8, i32 4, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; COMMON: call i32 @__ig_error_pending()
 ; COMMON: [[ARG:%.*]] = load ptr, ptr [[FIELD_ADDRESS]], align 8
 ; COMMON: [[RESULT_VAL:%.*]] = call i32 @vvv_foo(ptr [[ARG]])

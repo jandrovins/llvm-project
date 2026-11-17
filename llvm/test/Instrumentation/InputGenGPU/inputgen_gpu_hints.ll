@@ -13,192 +13,192 @@
 
 ; CHECK-LABEL: define {{.*}} @__ig_entry(
 ; One equality: the constant and the next value, so the branch can go either way.
-; CHECK: [[P_eq1:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8)
+; CHECK: [[P_eq1:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8, ptr null, i32 0)
 ; CHECK: %eq1 = load i32, ptr [[P_eq1]]
 ; Several constants: their span.
-; CHECK: [[P_eq3:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 5)
+; CHECK: [[P_eq3:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 5, ptr null, i32 0)
 ; CHECK: %eq3 = load i32, ptr [[P_eq3]]
 ; At the largest value of the width, the value before it instead.
-; CHECK: [[P_maxi8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 126, i64 127)
+; CHECK: [[P_maxi8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 126, i64 127, ptr null, i32 0)
 ; CHECK: %maxi8 = load i8, ptr [[P_maxi8]]
-; CHECK: [[P_mini8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -128, i64 -127)
+; CHECK: [[P_mini8:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -128, i64 -127, ptr null, i32 0)
 ; CHECK: %mini8 = load i8, ptr [[P_mini8]]
-; CHECK: [[P_maxi16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 32766, i64 32767)
+; CHECK: [[P_maxi16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 32766, i64 32767, ptr null, i32 0)
 ; CHECK: %maxi16 = load i16, ptr [[P_maxi16]]
-; CHECK: [[P_mini16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 -32768, i64 -32767)
+; CHECK: [[P_mini16:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 2, i64 2, i32 1, i64 -32768, i64 -32767, ptr null, i32 0)
 ; CHECK: %mini16 = load i16, ptr [[P_mini16]]
-; CHECK: [[P_maxi32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2147483646, i64 2147483647)
+; CHECK: [[P_maxi32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2147483646, i64 2147483647, ptr null, i32 0)
 ; CHECK: %maxi32 = load i32, ptr [[P_maxi32]]
-; CHECK: [[P_mini32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647)
+; CHECK: [[P_mini32:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647, ptr null, i32 0)
 ; CHECK: %mini32 = load i32, ptr [[P_mini32]]
-; CHECK: [[P_maxi64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 9223372036854775806, i64 9223372036854775807)
+; CHECK: [[P_maxi64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 9223372036854775806, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %maxi64 = load i64, ptr [[P_maxi64]]
-; CHECK: [[P_mini64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 -9223372036854775808, i64 -9223372036854775807)
+; CHECK: [[P_mini64:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 1, i64 -9223372036854775808, i64 -9223372036854775807, ptr null, i32 0)
 ; CHECK: %mini64 = load i64, ptr [[P_mini64]]
 ; An unsigned constant above the signed maximum reads as the signed value of its bits.
-; CHECK: [[P_unsignedbig:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -7, i64 -5)
+; CHECK: [[P_unsignedbig:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -7, i64 -5, ptr null, i32 0)
 ; CHECK: %unsignedbig = load i32, ptr [[P_unsignedbig]]
 ; Switch cases.
-; CHECK: [[P_switch:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 13, i64 15)
+; CHECK: [[P_switch:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 13, i64 15, ptr null, i32 0)
 ; CHECK: %switch = load i32, ptr [[P_switch]]
 ; An order: the constant and its neighbours.
-; CHECK: [[P_slt:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 4, i64 6)
+; CHECK: [[P_slt:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 4, i64 6, ptr null, i32 0)
 ; CHECK: %slt = load i32, ptr [[P_slt]]
-; CHECK: [[P_ult:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 9, i64 11)
+; CHECK: [[P_ult:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 9, i64 11, ptr null, i32 0)
 ; CHECK: %ult = load i32, ptr [[P_ult]]
 ; No neighbour below the signed minimum or above the unsigned maximum.
-; CHECK: [[P_sgtmin:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647)
+; CHECK: [[P_sgtmin:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2147483648, i64 -2147483647, ptr null, i32 0)
 ; CHECK: %sgtmin = load i32, ptr [[P_sgtmin]]
-; CHECK: [[P_ultmax:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2, i64 -1)
+; CHECK: [[P_ultmax:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -2, i64 -1, ptr null, i32 0)
 ; CHECK: %ultmax = load i32, ptr [[P_ultmax]]
 ; 127, 128 and 129 unsigned are 127, -128 and -127 signed: a span over 64, so no hint.
-; CHECK: [[P_signboundary:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_signboundary:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %signboundary = load i8, ptr [[P_signboundary]]
 ; Constants spanning more than 64.
-; CHECK: [[P_widespan:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_widespan:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %widespan = load i32, ptr [[P_widespan]]
 ; -O0 parameter spills through two noinline calls, to private locals through
 ; address space casts as clang emits them for AMDGPU.
-; CHECK: [[P_spill:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 42, i64 43)
+; CHECK: [[P_spill:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 42, i64 43, ptr null, i32 0)
 ; CHECK: %spill = load i32, ptr [[P_spill]]
 ; Extensions that convert back: 300 is no i8, so only 100 counts.
-; CHECK: [[P_sext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 100, i64 101)
+; CHECK: [[P_sext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 100, i64 101, ptr null, i32 0)
 ; CHECK: %sext = load i8, ptr [[P_sext]]
 ; 200 as an i8 is -56.
-; CHECK: [[P_zext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
+; CHECK: [[P_zext:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55, ptr null, i32 0)
 ; CHECK: %zext = load i8, ptr [[P_zext]]
 ; One argument reaching a callee through two extensions: each path converts the
 ; callee's constants back on its own, so 200 counts through the zext alone,
 ; whichever cast comes first.
-; CHECK: [[P_twopaths:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
+; CHECK: [[P_twopaths:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55, ptr null, i32 0)
 ; CHECK: %twopaths = load i8, ptr [[P_twopaths]]
-; CHECK: [[P_twopathsrev:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55)
+; CHECK: [[P_twopathsrev:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -56, i64 -55, ptr null, i32 0)
 ; CHECK: %twopathsrev = load i8, ptr [[P_twopathsrev]]
 ; The constant belongs to x + 1, not x.
-; CHECK: [[P_plusone:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_plusone:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %plusone = load i32, ptr [[P_plusone]]
 ; A truncation stops the exact walk.
-; CHECK: [[P_trunc:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_trunc:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %trunc = load i32, ptr [[P_trunc]]
 ; So does a PHI.
-; CHECK: [[P_phi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_phi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %phi = load i32, ptr [[P_phi]]
 ; An index, through arithmetic and an extension.
-; CHECK: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; CHECK: %index = load i32, ptr [[P_index]]
 ; An index through a local stored twice.
-; CHECK: [[P_slot:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: [[P_slot:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; CHECK: %slot = load i32, ptr [[P_slot]]
 ; An index a helper computes and returns.
-; CHECK: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; CHECK: %helper = load i32, ptr [[P_helper]]
 ; An index that is the value minus a constant: the value is at least that
 ; constant, through spills and extensions (x - 1, spilled, then - 1).
-; CHECK: [[P_lastindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 8)
+; CHECK: [[P_lastindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 8, ptr null, i32 0)
 ; CHECK: %lastindex = load i32, ptr [[P_lastindex]]
 ; Through a PHI that may also take another value.
-; CHECK: [[P_lastphi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: [[P_lastphi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8, ptr null, i32 0)
 ; CHECK: %lastphi = load i32, ptr [[P_lastphi]]
 ; Adding a constant needs nothing more.
-; CHECK: [[P_plusoffset:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: [[P_plusoffset:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; CHECK: %plusoffset = load i32, ptr [[P_plusoffset]]
 ; A constant above K: the interval is that constant alone.
-; CHECK: [[P_farbelow:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 20, i64 20)
+; CHECK: [[P_farbelow:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 20, i64 20, ptr null, i32 0)
 ; CHECK: %farbelow = load i32, ptr [[P_farbelow]]
 ; A counter decremented in a loop has too many offsets, so none count:
 ; for (i = x - 1; i >= 0; --i) table[i].
-; CHECK: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; CHECK: %decrement = load i32, ptr [[P_decrement]]
 ; A helper called twice: each call's result has the offsets of its own argument,
 ; so x - 2 is found, with no cycle through the helper.
-; CHECK: [[P_twice:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 8)
+; CHECK: [[P_twice:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 8, ptr null, i32 0)
 ; CHECK: %twice = load i32, ptr [[P_twice]]
 ; A PHI of x - 1 and x: whatever the order of the blocks, the walk spends the
 ; same budget and finds the same hint.
-; CHECK: [[P_diamond:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: [[P_diamond:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8, ptr null, i32 0)
 ; CHECK: %diamond = load i32, ptr [[P_diamond]]
-; CHECK: [[P_diamondswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: [[P_diamondswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8, ptr null, i32 0)
 ; CHECK: %diamondswapped = load i32, ptr [[P_diamondswapped]]
 ; With 130 additions after the PHI, the budget runs out in either block order.
-; CHECK: [[P_diamondlong:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_diamondlong:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %diamondlong = load i32, ptr [[P_diamondlong]]
-; CHECK: [[P_diamondlongswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_diamondlongswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %diamondlongswapped = load i32, ptr [[P_diamondlongswapped]]
 ; Indices into memory that is never input give no hint: a local array, a global
 ; array and a shared (address space 3) array.
-; CHECK: [[P_localindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_localindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %localindex = load i32, ptr [[P_localindex]]
-; CHECK: [[P_globalindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_globalindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %globalindex = load i32, ptr [[P_globalindex]]
-; CHECK: [[P_sharedindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_sharedindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %sharedindex = load i32, ptr [[P_sharedindex]]
 ; The bound of a loop exit: at least one iteration.
-; CHECK: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8)
+; CHECK: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 8, ptr null, i32 0)
 ; CHECK: %count = load i32, ptr [[P_count]]
 ; A floating-point value that becomes an index: only its sign.
-; CHECK: [[P_float:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 2, i64 0, i64 9223372036854775807)
+; CHECK: [[P_float:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 2, i64 0, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %float = load float, ptr [[P_float]]
 ; Comparison constants take precedence over an index.
-; CHECK: [[P_first:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 4)
+; CHECK: [[P_first:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 3, i64 4, ptr null, i32 0)
 ; CHECK: %first = load i32, ptr [[P_first]]
 ; The index is past the budget of values one analysis visits.
-; CHECK: [[P_budget:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_budget:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %budget = load i32, ptr [[P_budget]]
 ; A spill reached through 1,200 address space casts is past the budget too.
-; CHECK: [[P_spillchain:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_spillchain:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %spillchain = load i32, ptr [[P_spillchain]]
 ; Recursion ends, and finds no use.
-; CHECK: [[P_recursive:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_recursive:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %recursive = load i32, ptr [[P_recursive]]
 ; An i1 is accepted, with no hint.
-; CHECK: [[P_flag:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_flag:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %flag = load i1, ptr [[P_flag]]
 
 ; With hints off, every load passes no hint.
 ; OFF-LABEL: define {{.*}} @__ig_entry(
-; OFF-NOT: @__ig_pre_load({{.*}}, i64 {{-?[0-9]+}}, i64 {{-?[0-9]+}}){{$}}
+; OFF-NOT: @__ig_pre_load({{.*}}, i64 {{-?[0-9]+}}, i64 {{-?[0-9]+}}, ptr null, i32 0){{$}}
 ; OFF: ret void
 
 ; The largest preferred size or index follows the option.
 ; MAX4-LABEL: define {{.*}} @__ig_entry(
-; MAX4: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: [[P_index:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4, ptr null, i32 0)
 ; MAX4: %index = load i32, ptr [[P_index]]
-; MAX4: [[P_slot:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: [[P_slot:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4, ptr null, i32 0)
 ; MAX4: %slot = load i32, ptr [[P_slot]]
-; MAX4: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: [[P_helper:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4, ptr null, i32 0)
 ; MAX4: %helper = load i32, ptr [[P_helper]]
-; MAX4: [[P_lastindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 4)
+; MAX4: [[P_lastindex:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 4, ptr null, i32 0)
 ; MAX4: %lastindex = load i32, ptr [[P_lastindex]]
-; MAX4: [[P_lastphi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: [[P_lastphi:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4, ptr null, i32 0)
 ; MAX4: %lastphi = load i32, ptr [[P_lastphi]]
-; MAX4: [[P_plusoffset:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: [[P_plusoffset:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4, ptr null, i32 0)
 ; MAX4: %plusoffset = load i32, ptr [[P_plusoffset]]
-; MAX4: [[P_farbelow:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 20, i64 20)
+; MAX4: [[P_farbelow:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 20, i64 20, ptr null, i32 0)
 ; MAX4: %farbelow = load i32, ptr [[P_farbelow]]
-; MAX4: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4)
+; MAX4: [[P_decrement:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 4, ptr null, i32 0)
 ; MAX4: %decrement = load i32, ptr [[P_decrement]]
-; MAX4: [[P_twice:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 4)
+; MAX4: [[P_twice:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 2, i64 4, ptr null, i32 0)
 ; MAX4: %twice = load i32, ptr [[P_twice]]
-; MAX4: [[P_diamond:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: [[P_diamond:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4, ptr null, i32 0)
 ; MAX4: %diamond = load i32, ptr [[P_diamond]]
-; MAX4: [[P_diamondswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: [[P_diamondswapped:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4, ptr null, i32 0)
 ; MAX4: %diamondswapped = load i32, ptr [[P_diamondswapped]]
-; MAX4: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4)
+; MAX4: [[P_count:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 1, i64 4, ptr null, i32 0)
 ; MAX4: %count = load i32, ptr [[P_count]]
 
 ; Loads from the objects the arguments point to get hints the same way.
 ; OBJECTS-LABEL: define {{.*}} @objects(
 ; A table entry used as an index.
-; OBJECTS: [[P_E:%.*]] = call ptr @__ig_pre_load(ptr %t, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; OBJECTS: [[P_E:%.*]] = call ptr @__ig_pre_load(ptr %t, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; OBJECTS: %e = load i32, ptr [[P_E]]
 ; A value that is only summed and returned gets none.
-; OBJECTS: [[P_V:%.*]] = call ptr @__ig_pre_load(ptr %g, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; OBJECTS: [[P_V:%.*]] = call ptr @__ig_pre_load(ptr %g, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; OBJECTS: %v = load i32, ptr [[P_V]]
 ; A count read from a structure field: for (i = 0; i < s->n; ++i).
-; OBJECTS: [[P_N:%.*]] = call ptr @__ig_pre_load(ptr %s, i32 0, i64 8, i64 8, i32 1, i64 1, i64 8)
+; OBJECTS: [[P_N:%.*]] = call ptr @__ig_pre_load(ptr %s, i32 0, i64 8, i64 8, i32 1, i64 1, i64 8, ptr null, i32 0)
 ; OBJECTS: %n = load i64, ptr [[P_N]]
 ; Locals and globals are never input, so their loads get no hint.
-; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; OBJECTS: [[P_L:%.*]] = call ptr @__ig_pre_load(ptr @table, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; OBJECTS: %l = load i32, ptr [[P_L]]
 
 define i32 @entry(i32 %eq1, i32 %eq3, i8 %maxi8, i8 %mini8, i16 %maxi16, i16 %mini16, i32 %maxi32, i32 %mini32, i64 %maxi64, i64 %mini64, i32 %unsignedbig, i32 %switch, i32 %slt, i32 %ult, i32 %sgtmin, i32 %ultmax, i8 %signboundary, i32 %widespan, i32 %spill, i8 %sext, i8 %zext, i8 %twopaths, i8 %twopathsrev, i32 %plusone, i32 %trunc, i32 %phi, i32 %index, i32 %slot, i32 %helper, i32 %lastindex, i32 %lastphi, i32 %plusoffset, i32 %farbelow, i32 %decrement, i32 %twice, i32 %diamond, i32 %diamondswapped, i32 %diamondlong, i32 %diamondlongswapped, i32 %localindex, i32 %globalindex, i32 %sharedindex, i32 %count, float %float, i32 %first, i32 %budget, i32 %spillchain, i32 %recursive, i1 %flag) {

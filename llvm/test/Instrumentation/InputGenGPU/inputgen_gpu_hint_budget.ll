@@ -15,29 +15,29 @@
 ; CHECK-LABEL: define {{.*}} @__ig_entry(
 ; WIDE-LABEL: define {{.*}} @__ig_entry(
 ; Comparisons with one constant.
-; CHECK: [[P_fanout:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_fanout:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %fanout = load i32, ptr [[P_fanout]]
-; WIDE: [[P_fanout:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8)
+; WIDE: [[P_fanout:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8, ptr null, i32 0)
 ; WIDE: %fanout = load i32, ptr [[P_fanout]]
 ; A switch: with the default budget its span, 0 to 158, is still over 64.
-; CHECK: [[P_cases:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_cases:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %cases = load i32, ptr [[P_cases]]
-; WIDE: [[P_cases:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; WIDE: [[P_cases:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; WIDE: %cases = load i32, ptr [[P_cases]]
 ; A spilled argument read 80 times.
-; CHECK: [[P_slotuses:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_slotuses:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %slotuses = load i32, ptr [[P_slotuses]]
-; WIDE: [[P_slotuses:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 9, i64 10)
+; WIDE: [[P_slotuses:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 9, i64 10, ptr null, i32 0)
 ; WIDE: %slotuses = load i32, ptr [[P_slotuses]]
 ; A helper's result, where the helper has 81 callers.
-; CHECK: [[P_callers:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[P_callers:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %callers = load i32, ptr [[P_callers]]
-; WIDE: [[P_callers:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8)
+; WIDE: [[P_callers:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; WIDE: %callers = load i32, ptr [[P_callers]]
 ; A small analysis keeps its hint under the small budget too.
-; CHECK: [[P_small:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8)
+; CHECK: [[P_small:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8, ptr null, i32 0)
 ; CHECK: %small = load i32, ptr [[P_small]]
-; WIDE: [[P_small:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8)
+; WIDE: [[P_small:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 7, i64 8, ptr null, i32 0)
 ; WIDE: %small = load i32, ptr [[P_small]]
 
 define i32 @entry(i32 %fanout, i32 %cases, i32 %slotuses, i32 %callers, i32 %small, ptr %t) {

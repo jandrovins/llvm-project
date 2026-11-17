@@ -9,7 +9,7 @@
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/wide.ll 2>&1 | FileCheck %s --check-prefix=WIDE
 ; CHECK-NOT: warning:
 ; CHECK-LABEL: define i32 @entry(
-; CHECK: [[ADD:%.*]] = call ptr @__ig_pre_load(ptr %p, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[ADD:%.*]] = call ptr @__ig_pre_load(ptr %p, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK-NEXT: call i32 @__ig_error_pending()
 ; CHECK: %old = atomicrmw add ptr [[ADD]], i32 1 monotonic, align 4
 ; CHECK: [[FADD:%.*]] = call ptr @__ig_pre_load(ptr %f, i32 0, i64 4, i64 4, i32 2,

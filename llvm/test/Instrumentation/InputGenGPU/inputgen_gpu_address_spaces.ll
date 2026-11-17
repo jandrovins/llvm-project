@@ -52,7 +52,7 @@
 ; CHECK-NEXT: %s = load i32, ptr addrspace(3) @shared, align 4
 ; An index into global memory that may be input gets the index hint.
 ; CHECK-NEXT: [[Q:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
-; CHECK-NEXT: call ptr @__ig_pre_load(ptr [[Q]], i32 1, i64 4, i64 4, i32 1, i64 0, i64 8)
+; CHECK-NEXT: call ptr @__ig_pre_load(ptr [[Q]], i32 1, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; The entry kernel loads the global pointer argument with kind 5.
 ; CHECK-LABEL: define ptx_kernel void @__ig_entry(
 ; CHECK: call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 5,

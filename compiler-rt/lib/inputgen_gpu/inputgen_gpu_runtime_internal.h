@@ -270,9 +270,21 @@ void __ig_store_replay_result(void *Slice, uint64_t Low, uint64_t High,
 // Replaces a factory-backed load address with checked object data memory.
 // A value generated for the load prefers HintMin to HintMax, the values the
 // pass expects its uses to want; INT64_MIN to INT64_MAX is no preference.
+// Candidates, CandidateCount signed values in ascending order, are the
+// constants the load is compared against; null and 0 is none. C++ callers,
+// the host tests, may leave out a load's candidates.
+#ifdef __cplusplus
+#define INPUTGEN_GPU_NO_CANDIDATES = nullptr
+#define INPUTGEN_GPU_NO_CANDIDATE_COUNT = 0
+#else
+#define INPUTGEN_GPU_NO_CANDIDATES
+#define INPUTGEN_GPU_NO_CANDIDATE_COUNT
+#endif
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueKind, int64_t HintMin,
-                    int64_t HintMax);
+                    int64_t HintMax,
+                    const int64_t *Candidates INPUTGEN_GPU_NO_CANDIDATES,
+                    int32_t CandidateCount INPUTGEN_GPU_NO_CANDIDATE_COUNT);
 // Replaces a factory-backed store address with checked object data memory.
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind);

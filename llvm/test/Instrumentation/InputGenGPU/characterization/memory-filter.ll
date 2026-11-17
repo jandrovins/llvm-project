@@ -7,17 +7,17 @@
 ; and the accesses keep their ordering.
 define i32 @entry(ptr %p) {
 ; CHECK-LABEL: define i32 @entry(
-; CHECK: [[A:%.*]] = call ptr @__ig_pre_load(ptr %p, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[A:%.*]] = call ptr @__ig_pre_load(ptr %p, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: load atomic i32, ptr [[A]] monotonic, align 4
 ; CHECK: [[B:%.*]] = call ptr @__ig_pre_store(ptr %p, i32 0, i64 4, i64 4, i32 1)
 ; CHECK: store atomic i32 3, ptr [[B]] monotonic, align 4
-; CHECK: [[C:%.*]] = call ptr @__ig_pre_load(ptr %p, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: [[C:%.*]] = call ptr @__ig_pre_load(ptr %p, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: load volatile i32, ptr [[C]], align 4
 ; CHECK: [[D:%.*]] = call ptr @__ig_pre_store(ptr %p, i32 0, i64 4, i64 4, i32 1)
 ; CHECK: store volatile i32 4, ptr [[D]], align 4
 ; CHECK-NOT: call ptr @__ig_pre_
 ; CHECK: load i32, ptr addrspace(1) @device, align 4
-; CHECK: call ptr @__ig_pre_load(ptr @global, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807)
+; CHECK: call ptr @__ig_pre_load(ptr @global, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
   %a = load atomic i32, ptr %p monotonic, align 4
   store atomic i32 3, ptr %p monotonic, align 4
   %v = load volatile i32, ptr %p, align 4

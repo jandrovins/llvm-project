@@ -34,7 +34,7 @@
 ; NO-WARNING-NOT: warning
 
 ; ACCESS-LABEL: define {{.*}} @access(
-; ACCESS: call ptr @__ig_pre_load(ptr %p, i32 0, i64 16, i64 16, i32 7, i64 -9223372036854775808, i64 9223372036854775807)
+; ACCESS: call ptr @__ig_pre_load(ptr %p, i32 0, i64 16, i64 16, i32 7, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; ACCESS: call ptr @__ig_pre_store(ptr %p, i32 0, i64 16, i64 16, i32 7)
 ; The argument object holds the i128 at its ABI alignment: 16 on NVPTX, 8 in
 ; the AMDGPU layout opt uses here.
@@ -74,7 +74,7 @@
 ; SEXT-RESULT: call void @__ig_store_result(i64 [[LOW]], i64 [[HIGH]], i32 1)
 
 ; HALF-LABEL: define {{.*}} @half_access(
-; HALF: call ptr @__ig_pre_load(ptr %p, i32 0, i64 2, i64 2, i32 6, i64 -9223372036854775808, i64 9223372036854775807)
+; HALF: call ptr @__ig_pre_load(ptr %p, i32 0, i64 2, i64 2, i32 6, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; HALF: call ptr @__ig_pre_store(ptr %p, i32 0, i64 2, i64 2, i32 6)
 ; HALF-LABEL: define {{.*}} @__ig_entry(
 ; HALF: [[FIELD:%.*]] = getelementptr inbounds i8, ptr {{%.*}}, i64 8

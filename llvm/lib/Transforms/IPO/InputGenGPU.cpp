@@ -1157,6 +1157,20 @@ private:
       Callback->IRTArgs.push_back(IRTArg(IIRB.Int64Ty, "hint_max",
                                          "The greatest preferred value.",
                                          IRTArg::NONE, HintBound(true)));
+      Callback->IRTArgs.push_back(IRTArg(
+          IIRB.PtrTy, "candidates", "The values the load is compared against.",
+          IRTArg::NONE,
+          [](Value &, Type &Ty, InstrumentationConfig &,
+             InstrumentorIRBuilderTy &) -> Value * {
+            return ConstantPointerNull::get(cast<PointerType>(&Ty));
+          }));
+      Callback->IRTArgs.push_back(IRTArg(
+          IIRB.Int32Ty, "candidate_count", "The number of candidates.",
+          IRTArg::NONE,
+          [](Value &, Type &Ty, InstrumentationConfig &,
+             InstrumentorIRBuilderTy &) -> Value * {
+            return ConstantInt::get(&Ty, 0);
+          }));
     }
     addChoice(*Callback, IIRB.Ctx);
   }
@@ -1239,8 +1253,8 @@ void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
 // as a load of the value it reads, and let it access memory through the
 // returned generic pointer, as the Instrumentor does for loads. After the
 // callback no byte the atomic accesses is unseen, so what it writes needs no
-// callback, and a cmpxchg that fails writes nothing. No hint: the analysis
-// follows loads only.
+// callback, and a cmpxchg that fails writes nothing. No hint and no
+// candidates: the analysis follows loads only.
 void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
   LLVMContext &Ctx = M.getContext();
   Type *PtrTy = PointerType::get(Ctx, 0);
@@ -1248,7 +1262,7 @@ void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
   Type *Int32Ty = Type::getInt32Ty(Ctx);
   FunctionCallee PreLoad =
       M.getOrInsertFunction("__ig_pre_load", PtrTy, PtrTy, Int32Ty, Int64Ty,
-                            Int64Ty, Int32Ty, Int64Ty, Int64Ty);
+                            Int64Ty, Int32Ty, Int64Ty, Int64Ty, PtrTy, Int32Ty);
   const DataLayout &DL = M.getDataLayout();
   for (Function *Fn : Instrumented)
     for (Instruction &I : instructions(Fn)) {
@@ -1267,7 +1281,9 @@ void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
            Builder.getInt64(DL.getTypeStoreSize(Ty).getFixedValue()),
            Builder.getInt64(Alignment.value()), Builder.getInt32(valueKind(Ty)),
            Builder.getInt64(std::numeric_limits<int64_t>::min()),
-           Builder.getInt64(std::numeric_limits<int64_t>::max())});
+           Builder.getInt64(std::numeric_limits<int64_t>::max()),
+           ConstantPointerNull::get(cast<PointerType>(PtrTy)),
+           Builder.getInt32(0)});
       I.setOperand(isa<AtomicRMWInst>(I)
                        ? AtomicRMWInst::getPointerOperandIndex()
                        : AtomicCmpXchgInst::getPointerOperandIndex(),

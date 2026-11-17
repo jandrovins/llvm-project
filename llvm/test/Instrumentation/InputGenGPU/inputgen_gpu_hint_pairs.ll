@@ -23,8 +23,8 @@ define i32 @entry(ptr %a, ptr %b, i64 %i) {
 ; The -O0 form: the array, the row and the loop variable live in locals, and
 ; the row is spilled once, so both index expressions start from its value.
 ; CHECK-LABEL: define internal i32 @spilled(
-; CHECK: call ptr @__ig_pre_load(ptr %start.addr, i32 0, i64 4, i64 4, i32 257, i64 1, i64 8)
-; CHECK: call ptr @__ig_pre_load(ptr %end.addr, i32 0, i64 4, i64 4, i32 257, i64 1, i64 8)
+; CHECK: call ptr @__ig_pre_load(ptr %start.addr, i32 0, i64 4, i64 4, i32 257, i64 1, i64 8, ptr null, i32 0)
+; CHECK: call ptr @__ig_pre_load(ptr %end.addr, i32 0, i64 4, i64 4, i32 257, i64 1, i64 8, ptr null, i32 0)
 define internal i32 @spilled(ptr %a, i64 %i) #0 {
 entry:
   %a.slot = alloca ptr, align 8, addrspace(5)
