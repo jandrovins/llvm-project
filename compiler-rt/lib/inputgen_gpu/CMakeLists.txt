@@ -33,7 +33,7 @@ foreach(arch ${COMPILER_RT_SUPPORTED_ARCH})
       -fconvergent-functions
       -fvisibility=protected
       -flto
-    ADDITIONAL_HEADERS inputgen_gpu_runtime_internal.h
+    ADDITIONAL_HEADERS inputgen_gpu_runtime_internal.h inputgen_gpu_value_draw.h
     C_STANDARD 11
     PARENT_TARGET inputgen-gpu)
 
