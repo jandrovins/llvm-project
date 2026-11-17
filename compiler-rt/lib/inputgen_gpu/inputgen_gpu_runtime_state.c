@@ -311,6 +311,55 @@ static void sixteenths(double Min, double Max, int64_t *First, int64_t *Last) {
   *Last -= *Last > Highest;
 }
 
+// The bands of the non-negative halves that are multiples of 1/16, in
+// sixteenths: band 0 is every sixteenth below 128; band B from 1 to 9 holds the
+// values from 2^(B+6) below 2^(B+7), which have ten bits of mantissa, so a step
+// of 2^B sixteenths. Band 9 ends at 65504, the largest finite half. Each band
+// starts and ends on a multiple of its step. Computed rather than tabled, so
+// that the runtime reads no constant memory.
+#define HALF_BANDS 10
+
+// The multiples of Step from Lo to Hi that lie from Min to Max. Lo, Hi, Min
+// and Max are not negative, and Lo and Hi are multiples of Step.
+static int64_t countMultiples(int64_t Lo, int64_t Hi, int64_t Step, int64_t Min,
+                              int64_t Max, int64_t *First) {
+  Lo = Lo > Min ? Lo : (Min + Step - 1) / Step * Step;
+  Hi = Hi < Max ? Hi : Max / Step * Step;
+  *First = Lo;
+  return Lo <= Hi ? (Hi - Lo) / Step + 1 : 0;
+}
+
+// The magnitudes, in sixteenths, of the halves that are multiples of 1/16 from
+// Min to Max sixteenths, all at least zero; with Index below their count,
+// stores the Index-th in *Value and returns the count.
+static int64_t halfMagnitudes(int64_t Min, int64_t Max, uint64_t Index,
+                              int64_t *Value) {
+  int64_t Count = 0;
+  for (int Band = 0; Band < HALF_BANDS; ++Band) {
+    int64_t Step = (int64_t)1 << Band;
+    int64_t Lo = Band ? (int64_t)2048 << (Band - 1) : 0;
+    int64_t Hi = Band ? ((int64_t)4096 << (Band - 1)) - Step : 2047;
+    int64_t First;
+    int64_t InBand = countMultiples(Lo, Hi, Step, Min, Max, &First);
+    if (Index >= (uint64_t)Count && Index < (uint64_t)(Count + InBand))
+      *Value = First + (int64_t)(Index - (uint64_t)Count) * Step;
+    Count += InBand;
+  }
+  return Count;
+}
+
+// The bits of the half K/16, which is exact.
+static uint16_t halfBits(int64_t K) {
+  uint16_t Sign = K < 0 ? 0x8000 : 0;
+  uint64_t A = (uint64_t)(K < 0 ? -K : K);
+  if (!A)
+    return Sign;
+  int E = 63 - __builtin_clzll(A);
+  // A = 1.M * 2^E, so the value is 1.M * 2^(E - 4), with exponent field E + 11.
+  uint64_t Mantissa = E <= 10 ? A << (10 - E) : A >> (E - 10);
+  return (uint16_t)(Sign | (uint16_t)(E + 11) << 10 | (Mantissa & 0x3ff));
+}
+
 // Fabricate the value of an unseen input in Bits, low word first, and return
 // whether there is one. It depends only on the thread's seed and the accessed field, not on the
 // order of loads. Integers are from IntMin to IntMax, so the user can keep
@@ -331,7 +380,10 @@ static void sixteenths(double Min, double Max, int64_t *First, int64_t *Last) {
 // whatever the order of the loads, and every value stays in the range.
 //
 // A 128-bit integer is an integer of the range, as it would be at 64 bits,
-// sign-extended. It takes no hint.
+// sign-extended. A half is drawn evenly from the multiples of 1/16 in the
+// floating-point range that half holds exactly, which are all of them below
+// 128 and fewer above, up to 65504; there is none when the range holds no
+// such value. Neither takes a hint.
 static int generatedBits(const InputGenGPUFactoryHeader *Factory,
                          const ObjectAccess *Access, int64_t Size,
                          int32_t ValueKind, int64_t HintMin, int64_t HintMax,
@@ -348,6 +400,31 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
     Bits[0] =
         (uint64_t)Min + (Span == UINT64_MAX ? Random : Random % (Span + 1));
     Bits[1] = (int64_t)Bits[0] < 0 ? UINT64_MAX : 0;
+    return 1;
+  }
+  if (ValueKind == INPUTGEN_GPU_VALUE_HALF) {
+    int64_t First, Last, Unused = 0;
+    sixteenths(Factory->FloatMin, Factory->FloatMax, &First, &Last);
+    // The non-negative values, then the negative ones by their magnitudes.
+    int64_t Positive = Last < 0 ? 0
+                                : halfMagnitudes(First > 0 ? First : 0, Last,
+                                                 UINT64_MAX, &Unused);
+    int64_t Negative =
+        First >= 0 ? 0
+                   : halfMagnitudes(Last < -1 ? -Last : 1, -First, UINT64_MAX,
+                                    &Unused);
+    if (!Positive && !Negative)
+      return 0;
+    uint64_t Index = Random % (uint64_t)(Positive + Negative);
+    int64_t K = 0;
+    if (Index < (uint64_t)Positive) {
+      halfMagnitudes(First > 0 ? First : 0, Last, Index, &K);
+    } else {
+      halfMagnitudes(Last < -1 ? -Last : 1, -First, Index - (uint64_t)Positive,
+                     &K);
+      K = -K;
+    }
+    Bits[0] = halfBits(K);
     return 1;
   }
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER) {
@@ -466,6 +543,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
           (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) &&
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE &&
+      !(ValueKind == INPUTGEN_GPU_VALUE_HALF && ValueSize == 2) &&
       !(ValueKind == INPUTGEN_GPU_VALUE_INTEGER128 && ValueSize == 16))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   // Only unseen bytes take a generated value, so generate only when there is
@@ -479,7 +557,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   if (Factory->Mode == INPUTGEN_MODE_REPLAY)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
   uint64_t Bits[2] = {0, 0};
-  // No value of the integer range fits this access.
+  // No value of the range fits this access.
   if (!generatedBits(Factory, &Access, ValueSize, ValueKind, HintMin, HintMax,
                      Bits))
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);

@@ -2,7 +2,7 @@
 ; cannot include the runtime's header. compiler-rt/test/inputgen_gpu/value-kinds.cpp
 ; pins the same numbers in INPUTGEN_GPU_VALUE_*: change both tests together or
 ; neither. Integer 1, float 2, double 3, pointer 4, global (AS1) pointer 5,
-; 128-bit integer 7, and the ascending flag 0x100 added to the integer kind
+; half 6, 128-bit integer 7, and the ascending flag 0x100 added to the integer kind
 ; (257).
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %s | FileCheck %s --check-prefix=ACCESS
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_i32 -S %s | FileCheck %s --check-prefix=RET-I32
@@ -10,6 +10,8 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=ascending -S %s | FileCheck %s --check-prefix=ASCENDING
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=wide -S %s | FileCheck %s --check-prefix=WIDE
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=wide -S %s | FileCheck %s --check-prefix=WIDE
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=narrow_float -S %s | FileCheck %s --check-prefix=HALF
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=narrow_float -S %s | FileCheck %s --check-prefix=HALF
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %s | FileCheck %s --check-prefix=ACCESS
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=ret_double -S %s | FileCheck %s --check-prefix=RET-DOUBLE
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=ascending -S %s | FileCheck %s --check-prefix=ASCENDING
@@ -65,6 +67,17 @@ define i128 @wide(ptr %w) {
   %v = load i128, ptr %w, align 16
   store i128 %v, ptr %w, align 16
   ret i128 %v
+}
+
+; A half has kind 6, as an access and as a result.
+; HALF-LABEL: define {{.*}} @narrow_float(
+; HALF: call ptr @__ig_pre_load(ptr %h, i32 0, i64 2, i64 2, i32 6,
+; HALF: call ptr @__ig_pre_store(ptr %h, i32 0, i64 2, i64 2, i32 6)
+; HALF: call void @__ig_store_result(i64 {{%[0-9a-z.]+}}, i64 0, i32 6)
+define half @narrow_float(ptr %h) {
+  %v = load half, ptr %h, align 2
+  store half %v, ptr %h, align 2
+  ret half %v
 }
 
 ; Two bounds read from consecutive elements of one array add the ascending flag

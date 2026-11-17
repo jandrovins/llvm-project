@@ -100,10 +100,10 @@ bool isNarrowScalarType(Type *Ty, const DataLayout &DL) {
 }
 
 // The scalar types whose generated value the runtime can fabricate, for loads,
-// stores, arguments and results: the narrow ones and i128. No other wide
+// stores, arguments and results: the narrow ones, half and i128. No other wide
 // integer, such as i127, which has the same store size.
 bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
-  return isNarrowScalarType(Ty, DL) || Ty->isIntegerTy(128);
+  return isNarrowScalarType(Ty, DL) || Ty->isHalfTy() || Ty->isIntegerTy(128);
 }
 
 // The kind of an accessed value or a result, rather than llvm::Type::TypeID,
@@ -114,11 +114,13 @@ bool isSupportedScalarType(Type *Ty, const DataLayout &DL) {
 // INPUTGEN_GPU_FACTORY_ERROR_TYPE or a wrongly printed result in the end-to-end
 // tests.
 // A pointer of the global address space has its own kind, 5, so that the
-// runtime writes a new pointer in the form such a pointer holds. An i128 has
-// kind 7.
+// runtime writes a new pointer in the form such a pointer holds. A half has
+// kind 6 and an i128 kind 7.
 uint32_t valueKind(Type *Ty) {
   if (Ty->isPointerTy())
     return Ty->getPointerAddressSpace() == 1 ? 5 : 4;
+  if (Ty->isHalfTy())
+    return 6;
   if (Ty->isIntegerTy(128))
     return 7;
   return Ty->isIntegerTy() ? 1 : Ty->isFloatTy() ? 2 : 3;

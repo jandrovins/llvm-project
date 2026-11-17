@@ -18,7 +18,7 @@
 ; STORE-NOT: @__ig_entry
 
 define void @half_load(ptr %p) {
-  %x = load half, ptr %p, align 2
+  %x = load bfloat, ptr %p, align 2
   ret void
 }
 

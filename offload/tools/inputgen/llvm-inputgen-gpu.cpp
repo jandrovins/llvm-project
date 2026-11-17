@@ -21,6 +21,7 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -302,6 +303,11 @@ int runInputGenGPU() {
       outs() << format("%.9g", bit_cast<float>(uint32_t(Result.ResultBits[0])));
     else if (Result.Kind == inputgen_gpu::ResultKind::Double)
       outs() << format("%.17g", bit_cast<double>(Result.ResultBits[0]));
+    else if (Result.Kind == inputgen_gpu::ResultKind::Half)
+      // A half converts to float exactly, and five digits read back to it.
+      outs() << format("%.5g", APFloat(APFloat::IEEEhalf(),
+                                       APInt(16, Result.ResultBits[0]))
+                                   .convertToFloat());
     else if (Result.Kind == inputgen_gpu::ResultKind::Integer128)
       outs() << toString(APInt(128, {Result.ResultBits[0], Result.ResultBits[1]}),
                          10, /*Signed=*/true);

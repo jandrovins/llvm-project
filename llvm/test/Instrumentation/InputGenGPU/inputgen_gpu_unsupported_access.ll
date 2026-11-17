@@ -1,12 +1,13 @@
 ; Every access that may reach input memory either gets a callback or rejects
 ; the program: loads and stores of types without a callback, and functions the
-; Instrumentor does not instrument. Locals and globals are never input, so the
+; Instrumentor does not instrument. inputgen_gpu_half_i128.ll covers half and
+; i128. Locals and globals are never input, so the
 ; same operations on them are accepted. inputgen_gpu_atomics.ll covers atomics.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/volatile-vector.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/atomic-i128.ll 2>&1 | FileCheck %s --check-prefix=LOAD
-; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/half.ll 2>&1 | FileCheck %s --check-prefix=STORE
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/bfloat.ll 2>&1 | FileCheck %s --check-prefix=STORE
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/no-sanitize.ll 2>&1 | FileCheck %s --check-prefix=NO-SANITIZE
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/runtime-name.ll 2>&1 | FileCheck %s --check-prefix=RUNTIME-NAME
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/local-and-global.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED
@@ -45,10 +46,10 @@ define i64 @entry(ptr %p) {
   ret i64 %x
 }
 
-;--- half.ll
+;--- bfloat.ll
 target triple = "nvptx64-nvidia-cuda"
 define void @entry(ptr %p) {
-  store half 1.0, ptr %p, align 2
+  store bfloat 1.0, ptr %p, align 2
   ret void
 }
 

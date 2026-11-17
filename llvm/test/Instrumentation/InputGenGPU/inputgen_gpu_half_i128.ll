@@ -1,8 +1,9 @@
-; 128-bit integers have kind 7: loads and stores of memory that may be input,
-; entry arguments and entry results, in both images. A result is passed to the
-; runtime as two words: an i128 as its halves, a narrower integer as its value
-; at 64 bits and that value's sign. Other wide integers, and atomic accesses of
-; a 128-bit integer, are rejected.
+; Halves have kind 6 and 128-bit integers kind 7: loads and stores of memory
+; that may be input, entry arguments and entry results, in both images. A
+; result is passed to the runtime as two words: an i128 as its halves, a
+; narrower integer as its value at 64 bits and that value's sign, a half as its
+; bits and zero. Other wide integers, bfloat, and atomic accesses of a half or
+; a 128-bit integer are rejected.
 ; RUN: split-file %s %t
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=ACCESS,ACCESS-NVPTX,NO-WARNING
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=access -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=ACCESS,ACCESS-AMDGPU,NO-WARNING
@@ -11,6 +12,9 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=wide_result -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=WIDE-REPLAY,NO-WARNING
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=zext_result -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=ZEXT-RESULT,NO-WARNING
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=sext_result -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=SEXT-RESULT,NO-WARNING
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=half_access -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=HALF,NO-WARNING
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=half_access -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=HALF,NO-WARNING
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=half_access -S %t/accepted.ll 2>&1 | FileCheck %s --check-prefixes=HALF-REPLAY,NO-WARNING
 ;
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/i127-load.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/i256-load.ll 2>&1 | FileCheck %s --check-prefix=LOAD
@@ -21,6 +25,11 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/i128-cmpxchg.ll 2>&1 | FileCheck %s --check-prefix=CMPXCHG
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/i128-cmpxchg.ll 2>&1 | FileCheck %s --check-prefix=CMPXCHG
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/i128-atomic-store.ll 2>&1 | FileCheck %s --check-prefix=STORE
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/half-fadd.ll 2>&1 | FileCheck %s --check-prefix=RMW
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/half-fadd.ll 2>&1 | FileCheck %s --check-prefix=RMW
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/half-atomic-load.ll 2>&1 | FileCheck %s --check-prefix=LOAD
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/bfloat-load.ll 2>&1 | FileCheck %s --check-prefix=LOAD
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/bfloat-argument.ll 2>&1 | FileCheck %s --check-prefix=ARGUMENT
 ;
 ; NO-WARNING-NOT: warning
 
@@ -64,6 +73,23 @@
 ; SEXT-RESULT: [[HIGH:%.*]] = ashr i64 [[LOW]], 63
 ; SEXT-RESULT: call void @__ig_store_result(i64 [[LOW]], i64 [[HIGH]], i32 1)
 
+; HALF-LABEL: define {{.*}} @half_access(
+; HALF: call ptr @__ig_pre_load(ptr %p, i32 0, i64 2, i64 2, i32 6, i64 -9223372036854775808, i64 9223372036854775807)
+; HALF: call ptr @__ig_pre_store(ptr %p, i32 0, i64 2, i64 2, i32 6)
+; HALF-LABEL: define {{.*}} @__ig_entry(
+; HALF: [[FIELD:%.*]] = getelementptr inbounds i8, ptr {{%.*}}, i64 8
+; HALF: call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 2, i64 2, i32 6,
+; HALF: [[R:%.*]] = call half @half_access(
+; HALF: [[BITS:%.*]] = bitcast half [[R]] to i16
+; HALF: [[LOW:%.*]] = zext i16 [[BITS]] to i64
+; HALF: call void @__ig_store_result(i64 [[LOW]], i64 0, i32 6)
+
+; HALF-REPLAY-LABEL: define {{.*}} @__ig_replay_entry(
+; HALF-REPLAY: [[R:%.*]] = call half @half_access(
+; HALF-REPLAY: [[BITS:%.*]] = bitcast half [[R]] to i16
+; HALF-REPLAY: [[LOW:%.*]] = zext i16 [[BITS]] to i64
+; HALF-REPLAY: call void @__ig_store_replay_result(ptr {{%.*}}, i64 [[LOW]], i64 0, i32 6)
+
 ; LOAD: warning: InputGen GPU does not support this load of memory that may be input in 'entry'
 ; LOAD-NOT: @__ig_entry
 ; STORE: warning: InputGen GPU does not support this store of memory that may be input in 'entry'
@@ -97,6 +123,13 @@ define zeroext i64 @zext_result() {
 define i32 @sext_result(i32 %x) {
   %r = sub i32 0, %x
   ret i32 %r
+}
+
+define half @half_access(ptr %p, half %x) {
+  %v = load half, ptr %p, align 2
+  %sum = fadd half %v, %x
+  store half %sum, ptr %p, align 2
+  ret half %sum
 }
 
 ;--- i127-load.ll
@@ -142,4 +175,29 @@ define i128 @entry(ptr %p) {
 define void @entry(ptr %p) {
   store atomic i128 1, ptr %p monotonic, align 16
   ret void
+}
+
+;--- half-fadd.ll
+define half @entry(ptr %p) {
+  %old = atomicrmw fadd ptr %p, half 1.0 monotonic, align 2
+  ret half %old
+}
+
+;--- half-atomic-load.ll
+define half @entry(ptr %p) {
+  %v = load atomic half, ptr %p monotonic, align 2
+  ret half %v
+}
+
+;--- bfloat-load.ll
+define float @entry(ptr %p) {
+  %v = load bfloat, ptr %p, align 2
+  %x = fpext bfloat %v to float
+  ret float %x
+}
+
+;--- bfloat-argument.ll
+define float @entry(bfloat %v) {
+  %x = fpext bfloat %v to float
+  ret float %x
 }

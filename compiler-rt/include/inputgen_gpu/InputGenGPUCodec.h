@@ -97,6 +97,7 @@ enum class ResultKind : uint32_t {
   Integer = 1,
   Float = 2,
   Double = 3,
+  Half = 6,
   Integer128 = 7,
 };
 

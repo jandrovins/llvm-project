@@ -225,6 +225,9 @@ enum {
   // runtime writes such a pointer in the global form, which only NVPTX
   // distinguishes from the generic one.
   INPUTGEN_GPU_VALUE_GLOBAL_POINTER = 5,
+  // An IEEE half, generated from the floating-point range: a multiple of 1/16
+  // that half holds exactly.
+  INPUTGEN_GPU_VALUE_HALF = 6,
   // A 128-bit integer, generated from the integer range and sign-extended.
   INPUTGEN_GPU_VALUE_INTEGER128 = 7,
   // Added to INPUTGEN_GPU_VALUE_INTEGER on a load the pass found reading one

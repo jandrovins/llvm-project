@@ -14,6 +14,7 @@ static_assert(INPUTGEN_GPU_VALUE_DOUBLE == 3, "pass: double, kind 3");
 static_assert(INPUTGEN_GPU_VALUE_POINTER == 4, "pass: pointer, kind 4");
 static_assert(INPUTGEN_GPU_VALUE_GLOBAL_POINTER == 5,
               "pass: global (AS1) pointer, kind 5");
+static_assert(INPUTGEN_GPU_VALUE_HALF == 6, "pass: half, kind 6");
 static_assert(INPUTGEN_GPU_VALUE_INTEGER128 == 7,
               "pass: 128-bit integer, kind 7");
 static_assert(INPUTGEN_GPU_VALUE_ASCENDING == 0x100,

@@ -331,6 +331,8 @@ static void checkReplayMismatches() {
       {1, 1, INPUTGEN_GPU_VALUE_FLOAT},
       {uint64_t(1) << 32, 0, INPUTGEN_GPU_VALUE_FLOAT},
       {1, 1, INPUTGEN_GPU_VALUE_DOUBLE},
+      {1, 1, INPUTGEN_GPU_VALUE_HALF},
+      {0x10000, 0, INPUTGEN_GPU_VALUE_HALF},
       {1, 0, 0},
       {0, 1, 0},
   };
@@ -349,6 +351,8 @@ static void checkReplayMismatches() {
       {uint64_t(-9), UINT64_MAX, INPUTGEN_GPU_VALUE_INTEGER},
       {0xffffffff, 0, INPUTGEN_GPU_VALUE_FLOAT},
       {UINT64_MAX, 0, INPUTGEN_GPU_VALUE_DOUBLE},
+      {0xffff, 0, INPUTGEN_GPU_VALUE_HALF},
+      {5, UINT64_MAX, INPUTGEN_GPU_VALUE_INTEGER128},
   };
   for (const auto &Good : Canonical) {
     __ig_store_result(Good.Low, Good.High, Good.Kind);
