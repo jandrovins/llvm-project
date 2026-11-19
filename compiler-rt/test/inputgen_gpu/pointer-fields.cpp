@@ -9,6 +9,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
 #include <cstdint>
@@ -19,24 +20,33 @@ using namespace inputgen_gpu;
 
 static char Local[8];
 
+// Each helper accesses memory only when its callback succeeded, as the
+// instrumented program does: a failed callback gives back its argument, which
+// may be a token.
 static char *loadPointer(char *Field) {
-  return *static_cast<char **>(__ig_pre_load(
-      Field, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
+  void *Checked =
+      __ig_pre_load(Field, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN,
+                    INT64_MAX);
+  return __ig_error_pending() ? nullptr : *static_cast<char **>(Checked);
 }
 
 static void storePointer(char *Field, char *Value) {
-  *static_cast<char **>(
-      __ig_pre_store(Field, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER)) = Value;
+  void *Checked = __ig_pre_store(Field, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  if (!__ig_error_pending())
+    *static_cast<char **>(Checked) = Value;
 }
 
 static uint64_t loadInteger(char *Field) {
-  return *static_cast<uint64_t *>(__ig_pre_load(
-      Field, 0, 8, 8, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX));
+  void *Checked = __ig_pre_load(Field, 0, 8, 8, INPUTGEN_GPU_VALUE_INTEGER,
+                                INT64_MIN, INT64_MAX);
+  return __ig_error_pending() ? 0 : *static_cast<uint64_t *>(Checked);
 }
 
 static void storeInteger(char *Field, uint64_t Value, int64_t Size) {
-  std::memcpy(__ig_pre_store(Field, 0, Size, Size, INPUTGEN_GPU_VALUE_INTEGER),
-              &Value, Size);
+  void *Checked =
+      __ig_pre_store(Field, 0, Size, Size, INPUTGEN_GPU_VALUE_INTEGER);
+  if (!__ig_error_pending())
+    std::memcpy(Checked, &Value, Size);
 }
 
 static InputGenGPUFactorySliceHeader *slice(Factory &F) {
@@ -47,7 +57,8 @@ static InputGenGPUFactorySliceHeader *slice(Factory &F) {
 // Runs the program on a prepared factory; the same in both modes.
 static void program(Factory &F) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 40));
-  char *Object1 = A + 3 * 64, *Object2 = A + 6 * 64;
+  // The program holds tokens, so the objects are named by them.
+  char *Object1 = objectToken(A, 1), *Object2 = objectToken(A, 2);
 
   // A store, then a load: the program's pointer, and no relation.
   storePointer(A, Local);

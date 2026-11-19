@@ -11,6 +11,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 
 #include <algorithm>
@@ -382,7 +383,8 @@ static void checkInputKept() {
   auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
       F.data() + inputgenGPUSliceOffset(2, 64, 0));
   assert(Slice->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-  assert(Slice->ObjectCount == 1 && *reinterpret_cast<uint64_t *>(A) == 5);
+  assert(Slice->ObjectCount == 1 &&
+         *reinterpret_cast<uint64_t *>(objectData(F.data(), 2, 64, 0, 0)) == 5);
   std::string Name = Path + ".kept-input";
 
   // An overwrite the callbacks do not see, as a store through AS1 is.
@@ -589,7 +591,11 @@ static void checkPointerKinds() {
     assert(G);
     Factory F = std::move(G).value();
     char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-    assert((A - reinterpret_cast<char *>(F.data())) % 16 == 0);
+    for (uint32_t K = 0; K < Slots; ++K)
+      assert((objectData(F.data(), Slots, 16, 0, K) -
+              reinterpret_cast<char *>(F.data())) %
+                 16 ==
+             0);
     auto Load = [](void *P, int Kind) {
       return *static_cast<char **>(
           __ig_pre_load(P, 0, 8, 8, Kind, INT64_MIN, INT64_MAX));
@@ -598,7 +604,8 @@ static void checkPointerKinds() {
     char *Second = Load(First, INPUTGEN_GPU_VALUE_POINTER);
     // A later load of another kind reads the field and changes no relation.
     assert(Load(A, INPUTGEN_GPU_VALUE_POINTER) == First);
-    assert(First == A + 3 * 16 && Second == A + 6 * 16 && !__ig_error_pending());
+    assert(First == objectToken(A, 1) && Second == objectToken(A, 2) &&
+           !__ig_error_pending());
     std::string Name = Path + ".kinds";
     assert(!writeGenerationRecord(Name, F));
     Bytes Record = readFile(Name);

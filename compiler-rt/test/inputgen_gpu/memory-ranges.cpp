@@ -1,7 +1,9 @@
-// __ig_pre_memset accepts a range wholly outside the factory or wholly inside
-// one live object's data, and marks the object's unseen bytes written; any
-// other range touching the factory, or wrapping around the address space, is
-// error 3, however large its size. The
+// __ig_pre_memset accepts a range wholly outside the factory or, through a
+// token, wholly inside one live object's data, marks the object's unseen bytes
+// written, and gives the address to write. A token range past its object, or a
+// range from outside reaching the factory or wrapping around the address
+// space, is error 3, however large its size; a token of an object not reached
+// yet is error 6. The
 // bytes a memset wrote are not input, so replay of the record runs the same
 // memset without needing them.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
@@ -10,6 +12,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
 #include <cstdint>
@@ -31,24 +34,30 @@ static uint32_t error(Factory &F) {
       ->Error;
 }
 
+// Each helper accesses memory only through what a successful callback gives.
 static uint32_t loadInteger(char *P) {
-  return *static_cast<uint32_t *>(__ig_pre_load(
-      P, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX));
+  void *Checked = __ig_pre_load(P, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER,
+                                INT64_MIN, INT64_MAX);
+  return __ig_error_pending() ? 0 : *static_cast<uint32_t *>(Checked);
 }
 
 static void checkedMemset(char *P, uint64_t Size, int Value) {
-  __ig_pre_memset(P, 0, Size);
+  void *Checked = __ig_pre_memset(P, 0, Size);
   if (!__ig_error_pending())
-    std::memset(P, Value, Size);
+    std::memset(Checked, Value, Size);
 }
 
-// Expects error 3 from one range in a fresh generation factory.
-static void rejects(uint64_t Offset, uint64_t Size, int64_t Before = 0) {
+// Expects Error from one range in a fresh generation factory: Offset bytes
+// into object Object, or Before bytes below the factory.
+static void rejects(uint64_t Offset, uint64_t Size, int64_t Before = 0,
+                    uint32_t Object = 0,
+                    uint32_t Error = INPUTGEN_GPU_FACTORY_ERROR_ACCESS) {
   Factory F = generation();
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
-  char *P = Before ? reinterpret_cast<char *>(F.data()) - Before : A + Offset;
+  char *P = Before ? reinterpret_cast<char *>(F.data()) - Before
+                   : objectToken(A, Object, Offset);
   __ig_pre_memset(P, 0, Size);
-  assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+  assert(error(F) == Error);
 }
 
 // Runs the same program in both modes: memset bytes are written, not input.
@@ -85,7 +94,7 @@ int main(int, char **Argv) {
   __ig_pre_memset(reinterpret_cast<char *>(F.data()) - 100, 0, 100);
   assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_NONE);
 
-  // The address alone decides, whatever the address space: the pass calls the
+  // The token alone decides, whatever the address space: the pass calls the
   // callback only for generic and global memory, with the generic address.
   F = generation();
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
@@ -112,8 +121,13 @@ int main(int, char **Argv) {
   // Sizes that wrap or exceed any object.
   rejects(0, uint64_t(1) << 63);
   rejects(4, UINT64_MAX);
-  // Object 0's mask region, and object 1, which is not allocated yet.
+  // Past object 0's data, where its mask region is; object 1, which is not
+  // reached yet; and object 0's data by its address.
   rejects(64, 1);
-  rejects(3 * 64, 1);
+  rejects(0, 1, 0, /*Object=*/1, INPUTGEN_GPU_FACTORY_ERROR_POINTER);
+  F = generation();
+  __ig_prepare_thread(F.data(), 16);
+  __ig_pre_memset(objectData(F.data(), 2, 64, 0, 0), 0, 1);
+  assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   return 0;
 }

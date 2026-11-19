@@ -12,12 +12,18 @@
 
 using namespace inputgen_gpu;
 
+// Each helper accesses memory only through what a successful callback gives,
+// as the instrumented program does: a failed one gives back its token.
 static void read(char *P, unsigned Size, unsigned char *Out) {
-  std::memcpy(Out, __ig_pre_load(P, 0, Size, 1, 1, INT64_MIN, INT64_MAX), Size);
+  void *Checked = __ig_pre_load(P, 0, Size, 1, 1, INT64_MIN, INT64_MAX);
+  if (!__ig_error_pending())
+    std::memcpy(Out, Checked, Size);
 }
 
 static void write(char *P, const unsigned char *Data, unsigned Size) {
-  std::memcpy(__ig_pre_store(P, 0, Size, 1, 1), Data, Size);
+  void *Checked = __ig_pre_store(P, 0, Size, 1, 1);
+  if (!__ig_error_pending())
+    std::memcpy(Checked, Data, Size);
 }
 
 static void trace(Factory &F) {

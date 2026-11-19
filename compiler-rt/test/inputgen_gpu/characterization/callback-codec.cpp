@@ -4,6 +4,7 @@
 // REQUIRES: inputgen-gpu-host-test
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "../Inputs/tokens.h"
 #include <cassert>
 #include <cstring>
 #include <cstddef>
@@ -42,7 +43,10 @@ int main(int, char **V) {
   assert(*(uint32_t *)load(A+48, 4) == 77);
   int External = 31;
   assert(load(&External, 4) == &External && External == 31);
-  assert(__ig_pre_load(A, 1, 4, 4, 1, INT64_MIN, INT64_MAX) == A);
+  // A successful callback gives the token's real address, whatever the address
+  // space.
+  assert(__ig_pre_load(A, 1, 4, 4, 1, INT64_MIN, INT64_MAX) ==
+         realAddress(A));
   assert(!error(F));
   assert(!writeGenerationRecord(V[1], F));
   auto R = createReplayFactory(V[1]); assert(R);
@@ -50,8 +54,12 @@ int main(int, char **V) {
   A = (char *)__ig_prepare_thread(Replay.data(), 64);
   assert(*(uint32_t *)load(A + 20, 4) == 3);
   // Write-before-read bytes were never input and must be missing on replay.
+  // A failed callback gives back its argument, and the bytes stay zero.
   void *Scratch = load(A+48, 4);
-  assert((uintptr_t)Scratch % 8 == 0 && *(uint32_t *)Scratch == 0);
+  assert(Scratch == A + 48);
+  char *Data0 = (char *)Replay.data() + inputgenGPUSliceOffset(4, 128, 0) +
+                inputgenGPUObjectOffset(4, 128, 0);
+  assert(*(uint32_t *)(Data0 + 48) == 0);
   assert(error(Replay) == 4 && __ig_error_pending());
   load(A+1, 4); // A later alignment error must not replace REPLAY.
   assert(error(Replay) == 4);

@@ -1,6 +1,9 @@
-// Every address inside the factory that is not live object data of this
-// thread's slice is error 3, including the factory header and other slices, and
-// addresses outside the factory pass through untouched.
+// The program reaches the factory only through tokens. A token must name live
+// data of this thread's slice: past an object's capacity, misaligned, or
+// straddling its end is error 3, and an object not reached yet is error 6. An
+// untagged address inside the factory (the header, the relation table, a mask
+// or input region, another slice) is error 6. Addresses outside the factory
+// pass through untouched. A successful callback gives the real address.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c \
 // RUN:   %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.runtime.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include \
@@ -10,6 +13,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 
 #include <cassert>
@@ -48,30 +52,33 @@ static void prepare(Slice &S) {
   assert(S.Arguments);
   S.Object1 = *static_cast<char **>(__ig_pre_load(
       S.Arguments, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
-  S.Object2 = S.Object1 + 3 * ObjectBytes;
+  S.Object2 = objectToken(S.Arguments, 2);
   assert(S.Header->Error == 0 && S.Header->ObjectCount == 2);
 }
 
 using Callback = void *(*)(void *, int32_t, int64_t, int64_t, int32_t);
 
-// Both callbacks must fault on this address.
-static void faults(Slice &S, char *Address, int Size, int Alignment) {
+// Both callbacks must fault on this address with Error.
+static void faults(Slice &S, char *Address, int Size, int Alignment,
+                   uint32_t Error = INPUTGEN_GPU_FACTORY_ERROR_ACCESS) {
   for (Callback Fn : {preLoad, __ig_pre_store}) {
     prepare(S);
     void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
-    assert(S.Header->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+    assert(S.Header->Error == Error);
     assert(__ig_error_pending());
     assert(Result == Address);
   }
 }
 
-// Both callbacks must accept this address.
-static void accepts(Slice &S, char *Address, int Size, int Alignment) {
+// Both callbacks must accept this token, giving Expected, its real address.
+static void accepts(Slice &S, char *Address, int Size, int Alignment,
+                    char *Expected, int32_t AddressSpace = 0) {
   for (Callback Fn : {preLoad, __ig_pre_store}) {
     prepare(S);
-    void *Result = Fn(Address, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
+    void *Result =
+        Fn(Address, AddressSpace, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
     assert(S.Header->Error == 0 && !__ig_error_pending());
-    assert(Result == Address);
+    assert(Result == Expected);
   }
 }
 
@@ -86,8 +93,9 @@ static void passesThrough(Slice &S, char *Address, int32_t AddressSpace = 0) {
   }
 }
 
-// In a two-thread factory, the factory header and the other thread's slice are
-// error 3 for both callbacks in both modes. On the host the runtime is thread 0.
+// In a two-thread factory, the factory header and the other thread's slice, by
+// their addresses, are error 6 for both callbacks in both modes, and so is the
+// other thread's object 0 by its token. On the host the runtime is thread 0.
 static void otherSliceAndHeaderFault() {
   auto G = createGenerationFactory({1, 2, ObjectBytes, 3, /*Seed=*/0});
   assert(G);
@@ -103,9 +111,13 @@ static void otherSliceAndHeaderFault() {
                                                     Layout->ObjectBytes, 0);
   for (uint32_t Mode : {INPUTGEN_MODE_GENERATE, INPUTGEN_MODE_REPLAY}) {
     for (Callback Fn : {preLoad, __ig_pre_store}) {
+      char *OtherToken = objectToken(
+          reinterpret_cast<char *>(inputgenGPUEncodePointer(0, 0)),
+          Layout->ObjectsPerThread);
       for (char *Address :
            {reinterpret_cast<char *>(F.data()),
-            reinterpret_cast<char *>(F.data()) + 8, Other, OtherData}) {
+            reinterpret_cast<char *>(F.data()) + 8, Other, OtherData,
+            OtherToken}) {
         // A clean prepared slice: generation clears it, and a replay
         // preparation then keeps it.
         Layout->Mode = INPUTGEN_MODE_GENERATE;
@@ -115,7 +127,7 @@ static void otherSliceAndHeaderFault() {
         assert(Own->Error == 0 && !__ig_error_pending());
         void *Result = Fn(Address, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
         assert(Result == Address);
-        assert(Own->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+        assert(Own->Error == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
       }
     }
   }
@@ -130,49 +142,52 @@ int main() {
   prepare(S);
   char *Base = reinterpret_cast<char *>(S.Header);
 
-  // Live data, up to the last byte of each object's capacity.
-  accepts(S, S.Arguments + 8, 8, 8);
-  accepts(S, S.Arguments + ArgumentBytes - 8, 8, 8);
-  accepts(S, S.Object1, 4, 4);
-  accepts(S, S.Object1 + ObjectBytes - 8, 8, 8);
+  char *Data0 = objectData(S.F.data(), 3, ObjectBytes, 0, 0);
+  char *Data1 = objectData(S.F.data(), 3, ObjectBytes, 0, 1);
+  const uint32_t Pointer = INPUTGEN_GPU_FACTORY_ERROR_POINTER;
 
-  // The slice header and relation table, before any object.
-  faults(S, Base, 4, 4);
-  faults(S, Base + 8, 8, 8);
-  faults(S, Base + sizeof(InputGenGPUFactorySliceHeader), 4, 4);
-  faults(S,
-         Base +
-             inputgenGPUObjectOffset(S.Layout->ObjectsPerThread,
-                                     S.Layout->ObjectBytes, 0) -
-             8,
-         8, 8);
+  // Live data, up to the last byte of each object's capacity.
+  accepts(S, S.Arguments + 8, 8, 8, Data0 + 8);
+  accepts(S, S.Arguments + ArgumentBytes - 8, 8, 8, Data0 + ArgumentBytes - 8);
+  accepts(S, S.Object1, 4, 4, Data1);
+  accepts(S, S.Object1 + ObjectBytes - 8, 8, 8, Data1 + ObjectBytes - 8);
+
+  // The slice header and relation table, before any object, by address.
+  faults(S, Base, 4, 4, Pointer);
+  faults(S, Base + 8, 8, 8, Pointer);
+  faults(S, Base + sizeof(InputGenGPUFactorySliceHeader), 4, 4, Pointer);
+  faults(S, Data0 - 8, 8, 8, Pointer);
 
   // Object 0 past the argument capacity, and straddling it.
   faults(S, S.Arguments + ArgumentBytes, 4, 4);
   faults(S, S.Arguments + ArgumentBytes - 4, 8, 4);
   faults(S, S.Arguments + ObjectBytes - 8, 8, 8);
 
-  // Object 1 straddling its capacity into its mask.
+  // Object 1 straddling its capacity, and before its start.
   faults(S, S.Object1 + ObjectBytes - 4, 8, 4);
+  faults(S, S.Object1 - 4, 4, 4);
 
-  // Mask and input regions of live objects.
+  // Past the objects' data, where their mask and input regions are; by
+  // address, those regions and live data itself.
   faults(S, S.Arguments + ObjectBytes, 4, 4);
-  faults(S, S.Arguments + 2 * ObjectBytes, 4, 4);
   faults(S, S.Object1 + ObjectBytes, 4, 4);
   faults(S, S.Object1 + 2 * ObjectBytes, 4, 4);
-  faults(S, S.Object1 + 3 * ObjectBytes - 8, 8, 8);
+  faults(S, Data1 + ObjectBytes, 4, 4, Pointer);
+  faults(S, Data1 + 2 * ObjectBytes, 4, 4, Pointer);
+  faults(S, Data1, 4, 4, Pointer);
 
-  // A slot past the allocation watermark, including its last region.
-  faults(S, S.Object2, 4, 4);
-  faults(S, S.Object2 + 2 * ObjectBytes, 4, 4);
+  // An object not reached yet, and a token with wrong check bits.
+  faults(S, S.Object2, 4, 4, Pointer);
+  faults(S, S.Object1 + (1ull << 33), 4, 4, Pointer);
 
-  // A misaligned address inside live data.
+  // A misaligned token inside live data.
   faults(S, S.Arguments + 9, 4, 4);
 
-  // Past the factory, and another address space, even with a slice address.
+  // Past the factory passes through; a token is checked whatever address space
+  // the access says.
   passesThrough(S, Base + inputgenGPUSliceBytes(S.Layout->ObjectsPerThread,
                                                 S.Layout->ObjectBytes));
-  passesThrough(S, S.Arguments, /*AddressSpace=*/1);
+  accepts(S, S.Arguments, 4, 4, Data0, /*AddressSpace=*/1);
 
   // A pointer load of the wrong size is error 5. A 32-bit address space does
   // this: its pointers are four bytes, loaded from generic memory.

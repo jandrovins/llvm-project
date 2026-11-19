@@ -1,5 +1,5 @@
 // Check the factory layout independently of its offset helpers, through the
-// allocation size and the real addresses returned by the runtime callbacks.
+// allocation size and the real addresses the runtime gives for its tokens.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -7,6 +7,7 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "../Inputs/tokens.h"
 #include <cassert>
 #include <cstdint>
 
@@ -29,12 +30,13 @@ int main(int, char **Argv) {
       Factory F = std::move(G).value();
       assert(F.size() == 96 + SliceBytes);
       char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
-      assert(A == reinterpret_cast<char *>(F.data()) + 96 + ObjectsAt);
+      char *Data0 = static_cast<char *>(realAddress(A));
+      assert(Data0 == reinterpret_cast<char *>(F.data()) + 96 + ObjectsAt);
       char *Object = A;
       for (uint32_t I = 1; I < Slots; ++I) {
         char *Target = *static_cast<char **>(
             __ig_pre_load(Object, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
-        assert(Target == A + I * 3 * ObjectBytes);
+        assert(realAddress(Target) == Data0 + I * 3 * ObjectBytes);
         Object = Target;
       }
       // The last byte of the last object's data is usable, including when the

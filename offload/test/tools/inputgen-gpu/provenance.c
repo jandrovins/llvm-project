@@ -1,0 +1,271 @@
+// Provenance: every access through a pointer is checked against the object
+// the pointer came from, whatever the address it lands on. An index past an
+// object (IDX=256, 768, 100000) or before it (-1) is error 3 in generate and in
+// checked replay, wherever it lands, and no record is written; checked replay
+// of the record of IDX=255 leaves the record as it is. The same through a
+// pointer loaded from a field and a global pointer (landing on another live
+// object and past the factory, in both modes), a select and a helper, and a
+// pointer cast to global memory and back keeps its object. A pointer that
+// leaves its object and comes back, past -O2, reads its object; a pointer
+// rounded up to 32 bytes keeps the alignment the program computed. Errors
+// reach the host across what the optimizer knows of a helper: at -O2 the
+// helper's parameter is marked returned, its error path returns null instead,
+// and the generate image drops the attribute.
+// REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
+// RUN: %inputgen-gpu-build oob '-O0 -DIDX=255' %s %t.O0.255
+// RUN: %inputgen-gpu generate --seed=0 %t.O0.255.generate --inputgen-data=%t.O0.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.O0.255.replay --inputgen-data=%t.O0.record | FileCheck %s --check-prefix=REPLAY
+// RUN: %inputgen-gpu replay-checked %t.O0.255.generate --inputgen-data=%t.O0.record | FileCheck %s --check-prefix=REPLAY
+// RUN: cp %t.O0.record %t.O0.record.kept
+// RUN: %inputgen-gpu-build oob '-O0 -DIDX=256' %s %t.O0.256
+// RUN: rm -f %t.O0.256.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.256.generate --inputgen-data=%t.O0.256.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O0.256.record
+// RUN: %not %inputgen-gpu replay-checked %t.O0.256.generate --inputgen-data=%t.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O0.record %t.O0.record.kept
+// RUN: %inputgen-gpu-build oob '-O0 -DIDX=-1' %s %t.O0.m1
+// RUN: rm -f %t.O0.m1.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.m1.generate --inputgen-data=%t.O0.m1.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O0.m1.record
+// RUN: %not %inputgen-gpu replay-checked %t.O0.m1.generate --inputgen-data=%t.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O0.record %t.O0.record.kept
+// RUN: %inputgen-gpu-build oob '-O0 -DIDX=768' %s %t.O0.768
+// RUN: rm -f %t.O0.768.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.768.generate --inputgen-data=%t.O0.768.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O0.768.record
+// RUN: %not %inputgen-gpu replay-checked %t.O0.768.generate --inputgen-data=%t.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O0.record %t.O0.record.kept
+// RUN: %inputgen-gpu-build oob '-O0 -DIDX=100000' %s %t.O0.100000
+// RUN: rm -f %t.O0.100000.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.100000.generate --inputgen-data=%t.O0.100000.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O0.100000.record
+// RUN: %not %inputgen-gpu replay-checked %t.O0.100000.generate --inputgen-data=%t.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O0.record %t.O0.record.kept
+// RUN: %inputgen-gpu-build oob '-O2 -DIDX=255' %s %t.O2.255
+// RUN: %inputgen-gpu generate --seed=0 %t.O2.255.generate --inputgen-data=%t.O2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.O2.255.replay --inputgen-data=%t.O2.record | FileCheck %s --check-prefix=REPLAY
+// RUN: %inputgen-gpu replay-checked %t.O2.255.generate --inputgen-data=%t.O2.record | FileCheck %s --check-prefix=REPLAY
+// RUN: cp %t.O2.record %t.O2.record.kept
+// RUN: %inputgen-gpu-build oob '-O2 -DIDX=256' %s %t.O2.256
+// RUN: rm -f %t.O2.256.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.256.generate --inputgen-data=%t.O2.256.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O2.256.record
+// RUN: %not %inputgen-gpu replay-checked %t.O2.256.generate --inputgen-data=%t.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O2.record %t.O2.record.kept
+// RUN: %inputgen-gpu-build oob '-O2 -DIDX=-1' %s %t.O2.m1
+// RUN: rm -f %t.O2.m1.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.m1.generate --inputgen-data=%t.O2.m1.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O2.m1.record
+// RUN: %not %inputgen-gpu replay-checked %t.O2.m1.generate --inputgen-data=%t.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O2.record %t.O2.record.kept
+// RUN: %inputgen-gpu-build oob '-O2 -DIDX=768' %s %t.O2.768
+// RUN: rm -f %t.O2.768.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.768.generate --inputgen-data=%t.O2.768.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O2.768.record
+// RUN: %not %inputgen-gpu replay-checked %t.O2.768.generate --inputgen-data=%t.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O2.record %t.O2.record.kept
+// RUN: %inputgen-gpu-build oob '-O2 -DIDX=100000' %s %t.O2.100000
+// RUN: rm -f %t.O2.100000.record
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.100000.generate --inputgen-data=%t.O2.100000.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O2.100000.record
+// RUN: %not %inputgen-gpu replay-checked %t.O2.100000.generate --inputgen-data=%t.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.O2.record %t.O2.record.kept
+// RUN: %inputgen-gpu-build through_field -O0 %s %t.through_field.O0
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_field.O0.generate --inputgen-data=%t.through_field.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_field -O2 %s %t.through_field.O2
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_field.O2.generate --inputgen-data=%t.through_field.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_global -O0 %s %t.through_global.O0
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_global.O0.generate --inputgen-data=%t.through_global.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_global -O2 %s %t.through_global.O2
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_global.O2.generate --inputgen-data=%t.through_global.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_select -O0 %s %t.through_select.O0
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_select.O0.generate --inputgen-data=%t.through_select.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_select -O2 %s %t.through_select.O2
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_select.O2.generate --inputgen-data=%t.through_select.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_helper -O0 %s %t.through_helper.O0
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_helper.O0.generate --inputgen-data=%t.through_helper.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build through_helper -O2 %s %t.through_helper.O2
+// RUN: %not %inputgen-gpu generate --seed=0 %t.through_helper.O2.generate --inputgen-data=%t.through_helper.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build cast_overrun -O0 %s %t.cast_overrun.O0
+// RUN: %not %inputgen-gpu generate --seed=0 %t.cast_overrun.O0.generate --inputgen-data=%t.cast_overrun.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build cast_overrun -O2 %s %t.cast_overrun.O2
+// RUN: %not %inputgen-gpu generate --seed=0 %t.cast_overrun.O2.generate --inputgen-data=%t.cast_overrun.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu-build cast_round_trip -O0 %s %t.cast_round_trip.O0
+// RUN: %inputgen-gpu generate --seed=0 %t.cast_round_trip.O0.generate --inputgen-data=%t.cast_round_trip.O0.record | FileCheck %s --check-prefix=CAST
+// RUN: %inputgen-gpu replay %t.cast_round_trip.O0.replay --inputgen-data=%t.cast_round_trip.O0.record | FileCheck %s --check-prefix=CAST-REPLAY
+// RUN: %inputgen-gpu replay-checked %t.cast_round_trip.O0.generate --inputgen-data=%t.cast_round_trip.O0.record | FileCheck %s --check-prefix=CAST-REPLAY
+// RUN: %inputgen-gpu-build cast_round_trip -O2 %s %t.cast_round_trip.O2
+// RUN: %inputgen-gpu generate --seed=0 %t.cast_round_trip.O2.generate --inputgen-data=%t.cast_round_trip.O2.record | FileCheck %s --check-prefix=CAST
+// RUN: %inputgen-gpu replay %t.cast_round_trip.O2.replay --inputgen-data=%t.cast_round_trip.O2.record | FileCheck %s --check-prefix=CAST-REPLAY
+// RUN: %inputgen-gpu replay-checked %t.cast_round_trip.O2.generate --inputgen-data=%t.cast_round_trip.O2.record | FileCheck %s --check-prefix=CAST-REPLAY
+// RUN: %inputgen-gpu-build excursion -O0 %s %t.excursion.O0
+// RUN: %inputgen-gpu generate --seed=0 %t.excursion.O0.generate --inputgen-data=%t.excursion.O0.record | FileCheck %s --check-prefix=EXCURSION
+// RUN: %inputgen-gpu replay %t.excursion.O0.replay --inputgen-data=%t.excursion.O0.record | FileCheck %s --check-prefix=EXCURSION-REPLAY
+// RUN: %inputgen-gpu replay-checked %t.excursion.O0.generate --inputgen-data=%t.excursion.O0.record | FileCheck %s --check-prefix=EXCURSION-REPLAY
+// RUN: %inputgen-gpu-build excursion -O2 %s %t.excursion.O2
+// RUN: %inputgen-gpu generate --seed=0 %t.excursion.O2.generate --inputgen-data=%t.excursion.O2.record | FileCheck %s --check-prefix=EXCURSION
+// RUN: %inputgen-gpu replay %t.excursion.O2.replay --inputgen-data=%t.excursion.O2.record | FileCheck %s --check-prefix=EXCURSION-REPLAY
+// RUN: %inputgen-gpu replay-checked %t.excursion.O2.generate --inputgen-data=%t.excursion.O2.record | FileCheck %s --check-prefix=EXCURSION-REPLAY
+// RUN: %inputgen-gpu-build align_round -O0 %s %t.align_round.O0
+// RUN: %inputgen-gpu generate --seed=0 %t.align_round.O0.generate --inputgen-data=%t.align_round.O0.record | FileCheck %s --check-prefix=ALIGN
+// RUN: %inputgen-gpu replay %t.align_round.O0.replay --inputgen-data=%t.align_round.O0.record | FileCheck %s --check-prefix=ALIGN-REPLAY
+// RUN: %inputgen-gpu replay-checked %t.align_round.O0.generate --inputgen-data=%t.align_round.O0.record | FileCheck %s --check-prefix=ALIGN-REPLAY
+// RUN: %inputgen-gpu-build align_round -O2 %s %t.align_round.O2
+// RUN: %inputgen-gpu generate --seed=0 %t.align_round.O2.generate --inputgen-data=%t.align_round.O2.record | FileCheck %s --check-prefix=ALIGN
+// RUN: %inputgen-gpu replay %t.align_round.O2.replay --inputgen-data=%t.align_round.O2.record | FileCheck %s --check-prefix=ALIGN-REPLAY
+// RUN: %inputgen-gpu replay-checked %t.align_round.O2.generate --inputgen-data=%t.align_round.O2.record | FileCheck %s --check-prefix=ALIGN-REPLAY
+// RUN: llvm-dis %t.excursion.O2.generate.bc -o - | FileCheck %s --check-prefix=EXCURSION-IR
+// RUN: %inputgen-gpu-build returned_helper -O2 %s %t.returned
+// RUN: rm -f %t.returned.record
+// RUN: %not %inputgen-gpu generate %t.returned.generate --object-bytes=64 --inputgen-data=%t.returned.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.returned.record
+// RUN: %inputgen-gpu-build field_index '-O0 -DIDX=255' %s %t.field_index.O0.255
+// RUN: %inputgen-gpu generate --seed=0 %t.field_index.O0.255.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O0.record | FileCheck %s --check-prefix=FIELD
+// RUN: %inputgen-gpu replay-checked %t.field_index.O0.255.generate --inputgen-data=%t.field_index.O0.record | FileCheck %s --check-prefix=FIELD-REPLAY
+// RUN: cp %t.field_index.O0.record %t.field_index.O0.record.kept
+// RUN: %inputgen-gpu-build field_index '-O0 -DIDX=768' %s %t.field_index.O0.768
+// RUN: %not %inputgen-gpu generate --seed=0 %t.field_index.O0.768.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O0.768.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.field_index.O0.768.generate --inputgen-data=%t.field_index.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.field_index.O0.record %t.field_index.O0.record.kept
+// RUN: %inputgen-gpu-build field_index '-O0 -DIDX=100000' %s %t.field_index.O0.100000
+// RUN: %not %inputgen-gpu generate --seed=0 %t.field_index.O0.100000.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O0.100000.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.field_index.O0.100000.generate --inputgen-data=%t.field_index.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.field_index.O0.record %t.field_index.O0.record.kept
+// RUN: %inputgen-gpu-build field_index '-O2 -DIDX=255' %s %t.field_index.O2.255
+// RUN: %inputgen-gpu generate --seed=0 %t.field_index.O2.255.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O2.record | FileCheck %s --check-prefix=FIELD
+// RUN: %inputgen-gpu replay-checked %t.field_index.O2.255.generate --inputgen-data=%t.field_index.O2.record | FileCheck %s --check-prefix=FIELD-REPLAY
+// RUN: cp %t.field_index.O2.record %t.field_index.O2.record.kept
+// RUN: %inputgen-gpu-build field_index '-O2 -DIDX=768' %s %t.field_index.O2.768
+// RUN: %not %inputgen-gpu generate --seed=0 %t.field_index.O2.768.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O2.768.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.field_index.O2.768.generate --inputgen-data=%t.field_index.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.field_index.O2.record %t.field_index.O2.record.kept
+// RUN: %inputgen-gpu-build field_index '-O2 -DIDX=100000' %s %t.field_index.O2.100000
+// RUN: %not %inputgen-gpu generate --seed=0 %t.field_index.O2.100000.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O2.100000.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.field_index.O2.100000.generate --inputgen-data=%t.field_index.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.field_index.O2.record %t.field_index.O2.record.kept
+// RUN: %inputgen-gpu-build global_index '-O0 -DIDX=255' %s %t.global_index.O0.255
+// RUN: %inputgen-gpu generate --seed=0 %t.global_index.O0.255.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O0.record | FileCheck %s --check-prefix=FIELD
+// RUN: %inputgen-gpu replay-checked %t.global_index.O0.255.generate --inputgen-data=%t.global_index.O0.record | FileCheck %s --check-prefix=FIELD-REPLAY
+// RUN: cp %t.global_index.O0.record %t.global_index.O0.record.kept
+// RUN: %inputgen-gpu-build global_index '-O0 -DIDX=768' %s %t.global_index.O0.768
+// RUN: %not %inputgen-gpu generate --seed=0 %t.global_index.O0.768.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O0.768.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.global_index.O0.768.generate --inputgen-data=%t.global_index.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.global_index.O0.record %t.global_index.O0.record.kept
+// RUN: %inputgen-gpu-build global_index '-O0 -DIDX=100000' %s %t.global_index.O0.100000
+// RUN: %not %inputgen-gpu generate --seed=0 %t.global_index.O0.100000.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O0.100000.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.global_index.O0.100000.generate --inputgen-data=%t.global_index.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.global_index.O0.record %t.global_index.O0.record.kept
+// RUN: %inputgen-gpu-build global_index '-O2 -DIDX=255' %s %t.global_index.O2.255
+// RUN: %inputgen-gpu generate --seed=0 %t.global_index.O2.255.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O2.record | FileCheck %s --check-prefix=FIELD
+// RUN: %inputgen-gpu replay-checked %t.global_index.O2.255.generate --inputgen-data=%t.global_index.O2.record | FileCheck %s --check-prefix=FIELD-REPLAY
+// RUN: cp %t.global_index.O2.record %t.global_index.O2.record.kept
+// RUN: %inputgen-gpu-build global_index '-O2 -DIDX=768' %s %t.global_index.O2.768
+// RUN: %not %inputgen-gpu generate --seed=0 %t.global_index.O2.768.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O2.768.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.global_index.O2.768.generate --inputgen-data=%t.global_index.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.global_index.O2.record %t.global_index.O2.record.kept
+// RUN: %inputgen-gpu-build global_index '-O2 -DIDX=100000' %s %t.global_index.O2.100000
+// RUN: %not %inputgen-gpu generate --seed=0 %t.global_index.O2.100000.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O2.100000.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %not %inputgen-gpu replay-checked %t.global_index.O2.100000.generate --inputgen-data=%t.global_index.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: cmp %t.global_index.O2.record %t.global_index.O2.record.kept
+// GEN: {{^}}result[0] = 15015{{$}}
+// REPLAY: {{^}}replay result[0] = 15015{{$}}
+// ACCESS: device GPU thread 0 reported InputGen factory error 3
+// CAST: {{^}}result[0] = 18{{$}}
+// CAST-REPLAY: {{^}}replay result[0] = 18{{$}}
+// EXCURSION: {{^}}result[0] = 3{{$}}
+// EXCURSION-REPLAY: {{^}}replay result[0] = 3{{$}}
+// ALIGN: {{^}}result[0] = 7{{$}}
+// ALIGN-REPLAY: {{^}}replay result[0] = 7{{$}}
+// FIELD: {{^}}result[0] = 1{{$}}
+// FIELD-REPLAY: {{^}}replay result[0] = 1{{$}}
+// The excursion's pointer before the object survives -O2 as a call argument.
+// EXCURSION-IR: [[BEFORE:%.*]] = {{.*}}call {{.*}} @shift(ptr {{.*}}, i64 noundef -64)
+// EXCURSION-IR: call {{.*}} @shift(ptr {{.*}}[[BEFORE]], i64 noundef 64)
+
+#ifndef IDX
+#define IDX 255
+#endif
+
+typedef __attribute__((address_space(1))) int GlobalInt;
+
+int oob(int *P, int *Q) {
+  int X = Q[0];
+  P[IDX] = 5;
+  return X * 1000 + Q[0];
+}
+
+// 300 ints are 1200 bytes, past a 1024-byte object.
+int through_field(int **Field) {
+  int *P = *Field;
+  return P[300];
+}
+
+int through_global(GlobalInt *P) { return P[300]; }
+
+// Through a pointer loaded from a field, and a global one: objects 3 and 4 hold
+// the two targets, 3 * 1024 bytes apart, so IDX=768 lands on the second
+// target's first element, a live object, and IDX=100000 past the factory.
+int field_index(int **Field, int **Other) {
+  int *P = *Field, *Q = *Other;
+  Q[0] = 1;
+  P[0] = 0;
+  P[IDX] = 2;
+  return Q[0];
+}
+
+int global_index(GlobalInt **Field, GlobalInt **Other) {
+  GlobalInt *P = *Field, *Q = *Other;
+  Q[0] = 1;
+  P[0] = 0;
+  P[IDX] = 2;
+  return Q[0];
+}
+
+int through_select(int *P, int *Q, int C) {
+  int *R = (C & 1) ? P : Q;
+  return R[300];
+}
+
+__attribute__((noinline)) static int at(int *P, int I) { return P[I]; }
+
+int through_helper(int *P) { return at(P, 300); }
+
+int cast_round_trip(int *P) {
+  P[1] = 9;
+  GlobalInt *G = (GlobalInt *)P;
+  int V = G[1];
+  int *Back = (int *)G;
+  return V + Back[1];
+}
+
+int cast_overrun(int *P) {
+  GlobalInt *G = (GlobalInt *)P;
+  return G[300];
+}
+
+// Unsigned address arithmetic for the excursion before the object, where C
+// pointer arithmetic would be undefined. Out of line, so -O2 keeps it.
+__attribute__((noinline)) static int *shift(int *P, long N) {
+  return (int *)((__UINTPTR_TYPE__)P + N);
+}
+
+int excursion(int *P) {
+  P[0] = 3;
+  int *Before = shift(P, -64);
+  int *Again = shift(Before, 64);
+  return *Again;
+}
+
+int align_round(int *P) {
+  int *Q = (int *)(((__UINTPTR_TYPE__)P + 31) & -(__UINTPTR_TYPE__)32);
+  Q = __builtin_assume_aligned(Q, 32);
+  *Q = 7;
+  return *Q;
+}
+
+__attribute__((noinline)) static int *touch(int *P, int I) {
+  P[I] = 1;
+  return P;
+}
+
+int returned_helper(int *P) { return *touch(P, 100) + 1; }

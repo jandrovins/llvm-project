@@ -12,14 +12,18 @@
 
 using namespace inputgen_gpu;
 
+// Each helper accesses memory only through what a successful callback gives,
+// as the instrumented program does: a failed one gives back its token.
 static unsigned char readByte(char *P) {
-  return *static_cast<unsigned char *>(__ig_pre_load(
-      P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX));
+  void *Checked = __ig_pre_load(P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER,
+                                INT64_MIN, INT64_MAX);
+  return __ig_error_pending() ? 0 : *static_cast<unsigned char *>(Checked);
 }
 
 static void storeByte(char *P) {
-  *static_cast<unsigned char *>(
-      __ig_pre_store(P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) = 73;
+  void *Checked = __ig_pre_store(P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER);
+  if (!__ig_error_pending())
+    *static_cast<unsigned char *>(Checked) = 73;
 }
 
 static void checkError(const Factory &F, unsigned Code) {

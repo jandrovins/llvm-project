@@ -10,6 +10,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
 #include <cstdint>
@@ -20,17 +21,18 @@ using namespace inputgen_gpu;
 static const unsigned ObjectBytes = 64;
 
 static char *loadPointer(char *Field, int32_t Kind) {
-  return *static_cast<char **>(
-      __ig_pre_load(Field, 1, 8, 8, Kind, INT64_MIN, INT64_MAX));
+  void *Checked = __ig_pre_load(Field, 1, 8, 8, Kind, INT64_MIN, INT64_MAX);
+  return __ig_error_pending() ? nullptr : *static_cast<char **>(Checked);
 }
 
 // Runs the program on a prepared factory; the same in both modes.
 static void program(Factory &F) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   assert(A);
-  char *Object1 = A + 3 * ObjectBytes, *Object2 = A + 6 * ObjectBytes;
-  // Two global pointer fields, each its own object; a generic load of the
-  // first afterwards reads what the first touch wrote.
+  char *Object1 = objectToken(A, 1), *Object2 = objectToken(A, 2);
+  // Two global pointer fields, each its own object, as tokens, which have no
+  // global form; a generic load of the first afterwards reads what the first
+  // touch wrote.
   assert(loadPointer(A, INPUTGEN_GPU_VALUE_GLOBAL_POINTER) == Object1);
   assert(loadPointer(A + 8, INPUTGEN_GPU_VALUE_GLOBAL_POINTER) == Object2);
   assert(loadPointer(A, INPUTGEN_GPU_VALUE_POINTER) == Object1);
@@ -57,7 +59,8 @@ int main(int, char **Argv) {
   Factory Replay = std::move(R).value();
   program(Replay);
 
-  // A global access into an object's mask region is checked like a generic one.
+  // A global access past an object's end, where its mask region is, is checked
+  // like a generic one.
   G = createGenerationFactory(Config);
   assert(G);
   F = std::move(G).value();

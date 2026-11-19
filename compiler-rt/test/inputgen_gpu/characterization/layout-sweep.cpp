@@ -1,4 +1,5 @@
-// Observe every slice and object address independently of the offset helpers.
+// Observe every slice and object address independently of the offset helpers,
+// through the real addresses the runtime gives for its tokens.
 // Use sizeof so a versioned header change does not freeze the old layout.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
@@ -7,6 +8,7 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "../Inputs/tokens.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -38,23 +40,26 @@ static void checkSlices(Factory &F) {
     // Preparing this slice cannot clobber the header or an earlier slice.
     const std::vector<uint8_t> Before(F.data(), Start);
     auto *Object = static_cast<uint8_t *>(__ig_prepare_thread(F.data(), 8));
-    assert(Object == Start + DataAt);
+    auto Real = [](uint8_t *Token) {
+      return static_cast<uint8_t *>(realAddress(Token));
+    };
+    assert(Real(Object) == Start + DataAt);
     // Object storage begins at the slice header plus its relations, rounded
     // up to 16 bytes, and is 16-byte aligned in the factory.
     assert(Start + ((sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes +
                      15) & ~uint64_t(15)) ==
-               Object &&
-           (uintptr_t)(Object - F.data()) % 16 == 0);
+               Real(Object) &&
+           (uintptr_t)(Real(Object) - F.data()) % 16 == 0);
     for (unsigned J = 1; J < C.ObjectsPerThread; ++J) {
       auto *Next = *static_cast<uint8_t **>(__ig_pre_load(
           Object, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
       // The preceding data, mask and saved-input regions all fit before Next.
-      assert(Next == Object + 3 * C.ObjectBytes);
+      assert(Real(Next) == Real(Object) + 3 * C.ObjectBytes);
       Object = Next;
     }
-    assert(Object + 3 * C.ObjectBytes == Start + SliceBytes);
+    assert(Real(Object) + 3 * C.ObjectBytes == Start + SliceBytes);
     if (I + 1 == Count)
-      assert(Object + 3 * C.ObjectBytes == F.data() + F.size());
+      assert(Real(Object) + 3 * C.ObjectBytes == F.data() + F.size());
     uint8_t *Last = Object + (C.ObjectsPerThread == 1 ? 8 : C.ObjectBytes) - 1;
     assert(*static_cast<uint8_t *>(__ig_pre_load(Last, 0, 1, 1,
                                                  INPUTGEN_GPU_VALUE_INTEGER,

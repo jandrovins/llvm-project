@@ -127,14 +127,15 @@ static std::vector<double> generateHalves(Factory &F, bool &Failed) {
   Failed = false;
   for (unsigned I = 0; I < HalfFields; ++I) {
     uint16_t Bits;
-    std::memcpy(&Bits,
-                __ig_pre_load(A + I * 2, 0, 2, 2, INPUTGEN_GPU_VALUE_HALF,
-                              INT64_MIN, INT64_MAX),
-                2);
+    // Read through what the callback gives only if it succeeded: a failed one
+    // gives back its token.
+    void *Checked = __ig_pre_load(A + I * 2, 0, 2, 2, INPUTGEN_GPU_VALUE_HALF,
+                                  INT64_MIN, INT64_MAX);
     if (__ig_error_pending()) {
       Failed = true;
       return Values;
     }
+    std::memcpy(&Bits, Checked, 2);
     double Value;
     assert(decodeHalf(Bits, Value));
     Values.push_back(Value);
@@ -277,7 +278,8 @@ int main(int, char **Argv) {
   }
 
   // Every object of every thread starts 16-byte aligned, for an odd and an
-  // even number of relations, so a 16-byte access at align 16 is accepted.
+  // even number of relations, so a 16-byte access at align 16 is accepted; the
+  // real address the callback gives is 16-byte aligned.
   for (uint32_t Slots : {3u, 4u}) {
     FactoryConfig Config = config(0, 16);
     Config.NumTeamsX = 2;
@@ -291,10 +293,11 @@ int main(int, char **Argv) {
       // Each object holds the integer at 0 and a pointer to the next at 16.
       char *Object = static_cast<char *>(__ig_prepare_thread(F.data(), 32));
       for (uint32_t J = 0; J < Slots; ++J) {
-        assert((Object - reinterpret_cast<char *>(F.data())) % 16 == 0);
-        __ig_pre_load(Object, 0, 16, 16, INPUTGEN_GPU_VALUE_INTEGER128,
-                      INT64_MIN, INT64_MAX);
+        char *Data = static_cast<char *>(
+            __ig_pre_load(Object, 0, 16, 16, INPUTGEN_GPU_VALUE_INTEGER128,
+                          INT64_MIN, INT64_MAX));
         assert(!__ig_error_pending());
+        assert((Data - reinterpret_cast<char *>(F.data())) % 16 == 0);
         if (J + 1 == Slots)
           break;
         Object = *static_cast<char **>(

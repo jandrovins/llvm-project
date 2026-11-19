@@ -7,6 +7,7 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "../Inputs/tokens.h"
 #include <cassert>
 #include <cstdint>
 #include <fstream>
@@ -34,7 +35,8 @@ static std::string bytes(const std::string &Path) {
   return std::string(std::istreambuf_iterator<char>(In), {});
 }
 
-static Factory generate(char *Nodes[4]) {
+// Nodes gets the four objects' tokens and Data their real addresses.
+static Factory generate(char *Nodes[4], char *Data[4]) {
   auto G = createGenerationFactory({1, 1, 64, 5, /*Seed=*/0});
   assert(G);
   Factory F = std::move(G).value();
@@ -54,23 +56,29 @@ static Factory generate(char *Nodes[4]) {
   Nodes[1] = Q;
   Nodes[2] = R;
   Nodes[3] = S;
+  for (int I = 0; I < 4; ++I)
+    Data[I] = static_cast<char *>(realAddress(Nodes[I]));
   return F;
 }
 
 int main(int, char **Argv) {
-  char *Old[4];
-  Factory F = generate(Old);
+  char *Old[4], *OldData[4];
+  Factory F = generate(Old, OldData);
   assert(!writeGenerationRecord(Argv[1], F));
 
   auto Replay = createReplayFactory(Argv[1]);
   assert(Replay);
   Factory RF = std::move(Replay).value();
   char *A = static_cast<char *>(__ig_prepare_thread(RF.data(), 16));
-  // Visit the second branch first. The factory remains live, so none of its
-  // old pointer values may be reused as an address in the new factory.
+  // Visit the second branch first. Each object keeps its token, since the
+  // record keeps the relations, but the old factory remains live, so none of
+  // its addresses may be reused as an object's address in the new factory.
   char *NewQ = pointer(A + 8), *NewS = pointer(NewQ + 8);
   char *NewP = pointer(A), *NewR = pointer(NewP + 8);
-  assert(NewP != Old[0] && NewQ != Old[1] && NewR != Old[2] && NewS != Old[3]);
+  assert(NewP == Old[0] && NewQ == Old[1] && NewR == Old[2] && NewS == Old[3]);
+  char *New[4] = {NewP, NewQ, NewR, NewS};
+  for (int I = 0; I < 4; ++I)
+    assert(realAddress(New[I]) != OldData[I]);
   assert(NewP != NewQ && NewR != NewS);
   assert(pointer(NewP + 8) == NewR && pointer(NewQ + 8) == NewS);
   assert(read(NewS + 4) == 7 && read(NewR + 4) == 11);
@@ -80,8 +88,8 @@ int main(int, char **Argv) {
   assert(read(NewR + 4) == 61 && read(NewS + 4) == 73);
   assert(!__ig_error_pending());
   // Independent generations have different addresses and identical records.
-  char *Other[4];
-  Factory Second = generate(Other);
+  char *Other[4], *OtherData[4];
+  Factory Second = generate(Other, OtherData);
   std::string Again = std::string(Argv[1]) + ".again";
   assert(!writeGenerationRecord(Again, Second));
   assert(bytes(Argv[1]) == bytes(Again));

@@ -8,6 +8,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 
 #include <algorithm>
@@ -196,26 +197,34 @@ static void floatingPoint() {
   }
 }
 
+// These read and write only through what a successful callback gives, as the
+// instrumented program does; a failed one gives back its token.
 static int64_t read8(char *P, int64_t HintMin, int64_t HintMax) {
-  int64_t V;
-  std::memcpy(
-      &V,
-      __ig_pre_load(P, 0, 8, 8, INPUTGEN_GPU_VALUE_INTEGER, HintMin, HintMax),
-      8);
+  int64_t V = 0;
+  void *Checked =
+      __ig_pre_load(P, 0, 8, 8, INPUTGEN_GPU_VALUE_INTEGER, HintMin, HintMax);
+  if (!__ig_error_pending())
+    std::memcpy(&V, Checked, 8);
   return V;
 }
 
 static void readBytes(char *P, unsigned Size, int64_t HintMin, int64_t HintMax,
                       unsigned char *Out) {
-  std::memcpy(Out,
-              __ig_pre_load(P, 0, Size, 1, INPUTGEN_GPU_VALUE_INTEGER, HintMin,
-                            HintMax),
-              Size);
+  void *Checked = __ig_pre_load(P, 0, Size, 1, INPUTGEN_GPU_VALUE_INTEGER,
+                                HintMin, HintMax);
+  if (!__ig_error_pending())
+    std::memcpy(Out, Checked, Size);
 }
 
 static void writeByte(char *P, unsigned char Value) {
-  *static_cast<unsigned char *>(
-      __ig_pre_store(P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) = Value;
+  void *Checked = __ig_pre_store(P, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER);
+  if (!__ig_error_pending())
+    *static_cast<unsigned char *>(Checked) = Value;
+}
+
+// Object 0's data, by its real address, for looking at its bytes.
+static char *data(Factory &F) {
+  return objectData(F.data(), 1, ObjectBytes, 0, 0);
 }
 
 static void checkMasks(char *P, std::vector<char> Expected) {
@@ -278,15 +287,15 @@ static void overlaps(const std::string &Path) {
     Factory F = makeFactory(Config);
     char *A = prepare(F);
     overlapTrace(A, Store, 7, 1);
-    checkMasks(A, {In, Store ? Out : In, In, In});
+    checkMasks(data(F), {In, Store ? Out : In, In, In});
     // Input bytes are what the record keeps.
-    assert(A[2 * ObjectBytes] == 1 && A[2 * ObjectBytes + 2] == 7);
+    assert(data(F)[2 * ObjectBytes] == 1 && data(F)[2 * ObjectBytes + 2] == 7);
 
     // Replay with conflicting hints reads the same bytes from the record.
     Factory R = replay(F, Path + (Store ? ".store" : ".read"));
     char *B = prepare(R);
     // The record holds input bytes only; the store supplies byte 1 again.
-    checkMasks(B, {In, Store ? Unseen : In, In, In});
+    checkMasks(data(R), {In, Store ? Unseen : In, In, In});
     unsigned char Seen[4];
     if (Store)
       writeByte(B + 1, 0x55);

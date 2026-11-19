@@ -9,6 +9,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
 #include <cstdint>
@@ -19,7 +20,7 @@ using namespace inputgen_gpu;
 // The pointer a load of size 8 and alignment 1 reads from Field.
 static char *loadUnaligned(char *Field, int32_t Kind) {
   void *Checked = __ig_pre_load(Field, 0, 8, 1, Kind, INT64_MIN, INT64_MAX);
-  assert(Checked == Field && !__ig_error_pending());
+  assert(!__ig_error_pending());
   char *Value;
   std::memcpy(&Value, Checked, 8);
   return Value;
@@ -32,13 +33,17 @@ static void program(Factory &F) {
   assert(A);
   char *Node = *static_cast<char **>(__ig_pre_load(
       A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
-  assert(Node == A + 3 * 64);
-  assert(loadUnaligned(Node + 1, INPUTGEN_GPU_VALUE_POINTER) == A + 6 * 64);
+  // Tokens, in either pointer kind: a token has no global form.
+  assert(Node == objectToken(A, 1));
+  assert(loadUnaligned(Node + 1, INPUTGEN_GPU_VALUE_POINTER) ==
+         objectToken(A, 2));
   assert(loadUnaligned(Node + 10, INPUTGEN_GPU_VALUE_GLOBAL_POINTER) ==
-         A + 9 * 64);
+         objectToken(A, 3));
   // The fields now hold what was written, and their neighbours are untouched.
-  assert(loadUnaligned(Node + 1, INPUTGEN_GPU_VALUE_POINTER) == A + 6 * 64);
-  assert(Node[0] == 0 && Node[9] == 0 && Node[18] == 0);
+  assert(loadUnaligned(Node + 1, INPUTGEN_GPU_VALUE_POINTER) ==
+         objectToken(A, 2));
+  char *Data = objectData(F.data(), 4, 64, 0, 1);
+  assert(Data[0] == 0 && Data[9] == 0 && Data[18] == 0);
 }
 
 int main(int, char **Argv) {

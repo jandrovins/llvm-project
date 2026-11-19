@@ -8,6 +8,7 @@
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "../Inputs/tokens.h"
 #include <cassert>
 #include <cstring>
 
@@ -18,9 +19,16 @@ static char *pointer(char *Field) {
       Field, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
 }
 
+// A failed load gives back its argument.
 static void load(char *P, int Size, int Align) {
-  assert(__ig_pre_load(P, 0, Size, Align, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN,
-                       INT64_MAX) == P);
+  void *Checked = __ig_pre_load(P, 0, Size, Align, INPUTGEN_GPU_VALUE_INTEGER,
+                                INT64_MIN, INT64_MAX);
+  assert(__ig_error_pending() ? Checked == P : Checked != P);
+}
+
+// The real address of a token, for looking at the object's bytes.
+static char *data(char *Token) {
+  return static_cast<char *>(realAddress(Token));
 }
 
 int main(int, char **Argv) {
@@ -31,7 +39,7 @@ int main(int, char **Argv) {
   assert(A);
   char *P = pointer(A);
   load(P, 4, 4);
-  assert(*reinterpret_cast<int *>(P) == 7 && !__ig_error_pending());
+  assert(*reinterpret_cast<int *>(data(P)) == 7 && !__ig_error_pending());
   assert(!writeGenerationRecord(Argv[1], Generated));
 
   for (int Operation = 0; Operation != 3; ++Operation) {
@@ -43,7 +51,8 @@ int main(int, char **Argv) {
       assert(A);
       P = pointer(A);
       load(P, 4, 4);
-      assert(*reinterpret_cast<int *>(P) == 7 && !__ig_error_pending());
+      char *PData = data(P);
+      assert(*reinterpret_cast<int *>(PData) == 7 && !__ig_error_pending());
 
       // The argument object's limit, another object's limit, a straddling
       // access, and a misaligned access. Memset has no alignment requirement,
@@ -53,7 +62,7 @@ int main(int, char **Argv) {
         Bad[3] = A + 14;
       // A failed callback must neither generate nor overwrite object data.
       char Before[64];
-      std::memcpy(Before, P, sizeof(Before));
+      std::memcpy(Before, PData, sizeof(Before));
       if (Operation == 0)
         load(Bad[Boundary], 4, Boundary == 2 ? 1 : 4);
       else if (Operation == 1)
@@ -61,7 +70,7 @@ int main(int, char **Argv) {
                               INPUTGEN_GPU_VALUE_INTEGER) == Bad[Boundary]);
       else
         __ig_pre_memset(Bad[Boundary], 0, 4);
-      assert(std::memcmp(Before, P, sizeof(Before)) == 0);
+      assert(std::memcmp(Before, PData, sizeof(Before)) == 0);
       assert(__ig_error_pending());
       auto Results = inspectThreadResults(Replay);
       assert(Results && Results.value()[0].ErrorCode == 3);
@@ -70,7 +79,7 @@ int main(int, char **Argv) {
       load(P + 8, 4, 4);
       Results = inspectThreadResults(Replay);
       assert(Results && Results.value()[0].ErrorCode == 3);
-      assert(std::memcmp(Before, P, sizeof(Before)) == 0);
+      assert(std::memcmp(Before, PData, sizeof(Before)) == 0);
     }
   }
 }

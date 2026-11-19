@@ -120,6 +120,34 @@ static void *prepareSlice(const InputGenGPUFactoryHeader *Factory,
   return getObject(Factory, Slice, 0);
 }
 
+// The id in a token of a thread's object zero; object K has this plus K.
+static uint64_t firstObjectId(const InputGenGPUFactoryHeader *Factory,
+                              uint64_t ThreadIndex) {
+  return ThreadIndex * Factory->ObjectsPerThread;
+}
+
+#if defined(__NVPTX__) || defined(__AMDGCN__)
+static __attribute__((address_space(3))) int SharedProbe;
+#endif
+
+// Whether a generic address of this thread's local or shared memory carries the
+// token tag, which the documented address ranges rule out (see the layout in
+// inputgen_gpu_runtime_internal.h): a guard against a target that breaks them.
+static int addressesCarryTag(void) {
+#if defined(INPUTGEN_GPU_TEST_ADDRESSES_CARRY_TAG)
+  // A host test stands in for a target that breaks the documented ranges.
+  return 1;
+#elif defined(__NVPTX__) || defined(__AMDGCN__)
+  volatile int Local = 0;
+  uint64_t LocalBits = (uint64_t)(uintptr_t)&Local;
+  uint64_t SharedBits = (uint64_t)(uintptr_t)(int *)&SharedProbe;
+  return inputgenGPUHasPointerTag(LocalBits) ||
+         inputgenGPUHasPointerTag(SharedBits);
+#else
+  return 0;
+#endif
+}
+
 void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
   InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
   InputGenGPUFactorySliceHeader *Slice = findSlice(Factory);
@@ -136,7 +164,13 @@ void *__ig_prepare_thread(void *Context, uint64_t ArgumentBytes) {
     Slice->ArgumentBytes = ArgumentBytes;
     Slice->ObjectCount = 1;
   }
-  return prepareSlice(Factory, Slice, ArgumentBytes);
+  if (!prepareSlice(Factory, Slice, ArgumentBytes))
+    return 0;
+  if (addressesCarryTag())
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
+  // The program gets object zero's token; the callbacks give real addresses.
+  return (void *)(uintptr_t)inputgenGPUEncodePointer(
+      firstObjectId(Factory, threadIndex(Factory)), 0);
 }
 
 void __ig_store_result(uint64_t Low, uint64_t High, uint32_t Kind) {
@@ -229,35 +263,58 @@ typedef struct ObjectAccess {
   char *Input;
 } ObjectAccess;
 
-// Check an access and describe it. Object slots are fixed, so the address gives
-// the object and the offset within it. Fails for anything else in the factory:
-// the slice header, the relation table, an unallocated object slot, an object's
-// mask or input region, a misaligned or overlong access, and every address
-// outside this thread's slice, where the computed index is past ObjectCount.
-static int findObject(const InputGenGPUFactoryHeader *Factory,
-                      InputGenGPUFactorySliceHeader *Slice, void *Pointer,
-                      int64_t Size, int64_t Alignment, ObjectAccess *Access) {
-  uint64_t Address = (uintptr_t)Pointer - (uintptr_t)Slice;
-  uint64_t Storage = inputgenGPUObjectOffset(Factory->ObjectsPerThread,
-                                             Factory->ObjectBytes, 0);
-  if (Address < Storage)
-    return 0;
-  uint64_t SlotBytes = 3 * Factory->ObjectBytes;
-  uint64_t Index = (Address - Storage) / SlotBytes;
-  if (Index >= Slice->ObjectCount)
-    return 0;
-  uint64_t Offset = (Address - Storage) % SlotBytes;
+// Whether object Index of this thread is one the program has been given a
+// pointer to in this run: object zero, and an object a relation's first touch
+// has supplied, which sets Live in the row of the target, whatever the row of
+// the relation.
+static int isLive(InputGenGPUFactorySliceHeader *Slice, uint64_t Index) {
+  return Index == 0 || (Index < Slice->ObjectCount &&
+                        inputgenGPURelations(Slice)[Index - 1].Live);
+}
+
+enum { RESOLVE_FAILED, RESOLVE_OUTSIDE, RESOLVE_OBJECT };
+
+// Resolve the pointer an access of Size bytes uses. A value without the token
+// tag is a real address: outside the factory it is left alone (RESOLVE_OUTSIDE),
+// and inside it is error 6, as the program is only ever given tokens of factory
+// objects. A token must name a live object of this thread (error 6 otherwise),
+// and the access must lie in the object's capacity at an offset that is a
+// multiple of Alignment (error 3 otherwise): the object's base is 16-byte
+// aligned, so alignment is the offset's. On success Access describes the bytes.
+static int resolve(const InputGenGPUFactoryHeader *Factory,
+                   InputGenGPUFactorySliceHeader *Slice, void *Pointer,
+                   uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
+  uint64_t Bits = (uint64_t)(uintptr_t)Pointer;
+  if (!inputgenGPUHasPointerTag(Bits)) {
+    if (!inFactory(Factory, Pointer))
+      return RESOLVE_OUTSIDE;
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_POINTER, 0);
+    return RESOLVE_FAILED;
+  }
+  uint64_t Id;
+  int64_t Offset;
+  uint64_t First = firstObjectId(Factory, threadIndex(Factory));
+  if (!inputgenGPUDecodePointer(Bits, &Id, &Offset) || Id < First ||
+      !isLive(Slice, Id - First)) {
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_POINTER, 0);
+    return RESOLVE_FAILED;
+  }
+  uint32_t Index = (uint32_t)(Id - First);
   uint64_t Capacity =
-      inputgenGPUObjectCapacity(Slice, Factory->ObjectBytes, (uint32_t)Index);
-  if (Offset > Capacity || (uint64_t)Size > Capacity - Offset ||
-      ((uintptr_t)Pointer & ((uintptr_t)Alignment - 1)) != 0)
-    return 0;
-  Access->Object = (uint32_t)Index;
+      inputgenGPUObjectCapacity(Slice, Factory->ObjectBytes, Index);
+  if (Offset < 0 || (uint64_t)Offset > Capacity ||
+      Size > Capacity - (uint64_t)Offset ||
+      (Alignment && (uint64_t)Offset % Alignment)) {
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return RESOLVE_FAILED;
+  }
+  char *Data = getObject(Factory, Slice, Index) + Offset;
+  Access->Object = Index;
   Access->Offset = (uint32_t)Offset;
-  Access->Data = (char *)Pointer;
-  Access->Mask = (unsigned char *)Pointer + Factory->ObjectBytes;
-  Access->Input = (char *)Pointer + 2 * Factory->ObjectBytes;
-  return 1;
+  Access->Data = Data;
+  Access->Mask = (unsigned char *)Data + Factory->ObjectBytes;
+  Access->Input = Data + 2 * Factory->ObjectBytes;
+  return RESOLVE_OBJECT;
 }
 
 // The relation of the pointer field being accessed. Generation creates it on
@@ -320,11 +377,11 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   (void)PointerAS;
-  if (!inFactory(Factory, Pointer))
-    return Pointer;
   ObjectAccess Access;
-  if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
-    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, Pointer);
+  int Resolved = resolve(Factory, Slice, Pointer, (uint64_t)ValueSize,
+                         (uint64_t)Alignment, &Access);
+  if (Resolved != RESOLVE_OBJECT)
+    return Pointer;
 
   if (ValueKind == INPUTGEN_GPU_VALUE_POINTER ||
       ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER) {
@@ -341,19 +398,23 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
       NotInput += Access.Mask[I] == INPUTGEN_GPU_BYTE_NOT_INPUT;
     }
     if (NotInput == (uint32_t)ValueSize)
-      return Pointer;
+      return Access.Data;
     if (Unseen != (uint32_t)ValueSize)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
     InputGenGPUFactoryPointerRelation *Relation =
         relationFor(Factory, Slice, &Access, ValueKind);
     if (!Relation)
-      return Pointer;
-    writePointer(Pointer,
-                 getObject(Factory, Slice, Relation->TargetObject) +
-                     Relation->TargetOffset,
-                 ValueKind);
+      return Access.Data;
+    // The field's first value is the target's token, the same for both pointer
+    // kinds, and the target is live from now on. The field may be anywhere,
+    // such as in a packed struct, so its bytes are copied.
+    uint64_t Token = inputgenGPUEncodePointer(
+        firstObjectId(Factory, threadIndex(Factory)) + Relation->TargetObject,
+        (int64_t)Relation->TargetOffset);
+    __builtin_memcpy(Access.Data, &Token, sizeof(Token));
+    inputgenGPURelations(Slice)[Relation->TargetObject - 1].Live = 1;
     markNotInput(&Access, ValueSize);
-    return Pointer;
+    return Access.Data;
   }
 
   if (ValueKind != INPUTGEN_GPU_VALUE_INTEGER &&
@@ -373,7 +434,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
          Access.Mask[First] != INPUTGEN_GPU_BYTE_UNSEEN)
     ++First;
   if (First == (uint32_t)ValueSize)
-    return Pointer;
+    return Access.Data;
   if (Factory->Mode == INPUTGEN_MODE_REPLAY)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
   uint64_t Bits[2] = {0, 0};
@@ -387,7 +448,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
     Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
-  return Pointer;
+  return Access.Data;
 }
 
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
@@ -396,13 +457,12 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   (void)PointerAS;
   (void)ValueKind;
-  if (!inFactory(Factory, Pointer))
-    return Pointer;
   ObjectAccess Access;
-  if (!findObject(Factory, Slice, Pointer, ValueSize, Alignment, &Access))
-    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, Pointer);
+  if (resolve(Factory, Slice, Pointer, (uint64_t)ValueSize, (uint64_t)Alignment,
+              &Access) != RESOLVE_OBJECT)
+    return Pointer;
   markNotInput(&Access, ValueSize);
-  return Pointer;
+  return Access.Data;
 }
 
 void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
@@ -412,20 +472,19 @@ void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
   (void)PointerAS;
   if (Size == 0)
     return Pointer;
+  ObjectAccess Access;
+  int Resolved = resolve(Factory, Slice, Pointer, Size, Alignment, &Access);
+  if (Resolved == RESOLVE_FAILED)
+    return Pointer;
   // A range starting outside the factory is left alone unless it wraps around
   // the address space or reaches the factory: its distance to the factory is
   // the most it may write.
-  if (!inFactory(Factory, Pointer)) {
+  if (Resolved == RESOLVE_OUTSIDE) {
     if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
         Size > (uintptr_t)Factory - (uintptr_t)Pointer)
       return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return Pointer;
   }
-  ObjectAccess Access;
-  if (Size > Factory->ObjectBytes ||
-      !findObject(Factory, Slice, Pointer, (int64_t)Size, (int64_t)Alignment,
-                  &Access))
-    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
   markNotInput(&Access, (int64_t)Size);
   return Access.Data;
 }
