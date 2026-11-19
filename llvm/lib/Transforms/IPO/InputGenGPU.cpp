@@ -937,9 +937,14 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
     warn(IIRB.Ctx, Message);
     return std::nullopt;
   };
-  if (!EntryFn || EntryFn->isDeclaration())
+  // An available_externally body is replaced at link time by code without
+  // callbacks, so it counts as a declaration, as for every callee.
+  if (!EntryFn || EntryFn->isDeclarationForLinker())
     return Reject("inputgen entry function '" + EntryFunctionName +
                   "' was not found or is only a declaration");
+  if (isUnsupportedLibraryCall(*EntryFn))
+    return Reject("InputGen GPU does not support '" + EntryFunctionName +
+                  "' as the entry function");
 
   if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
     return std::nullopt;

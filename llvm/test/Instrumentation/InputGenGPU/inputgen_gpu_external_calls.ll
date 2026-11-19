@@ -2,7 +2,8 @@
 ; operands, since in the generate image it could use any value as an address,
 ; read a pointer token from memory or a global it names, or get one split into
 ; halves: a call to a declaration (with a pointer, a local, an integer or no
-; argument), an available_externally body (replaced at link time), device
+; argument), an available_externally body (replaced at link time), as a
+; callee or as the entry function, device
 ; printf, assert and heap functions by name even when a library defines them,
 ; inline asm and callbr, and an indirect call that may reach a declaration. An
 ; indirect call whose targets are all defined is a call of instrumented code,
@@ -54,6 +55,9 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-helper.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_HELPER --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/available-entry.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_ENTRY --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/available-entry.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_ENTRY --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=malloc -S %t/defined-malloc.ll 2>&1 | FileCheck %s --check-prefix=MALLOC_ENTRY --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-recursion.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_RECURSION --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-recursion.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_RECURSION --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_ENTRY --implicit-check-not=warning:
@@ -79,6 +83,8 @@
 ; SHARED_FIELD: warning: InputGen GPU does not support reading a pointer outside the generic and global address spaces from memory that may be input in 'entry'
 ; BYVAL_HELPER: warning: InputGen GPU does not support passing memory that may be input by value in 'entry'
 ; BIG_ENDIAN: warning: InputGen GPU requires 64-bit little-endian generic and global pointers
+; AVAILABLE_ENTRY: warning: inputgen entry function 'entry' was not found or is only a declaration
+; MALLOC_ENTRY: warning: InputGen GPU does not support 'malloc' as the entry function
 ; BYVAL_RECURSION: warning: InputGen GPU does not support calling 'entry', which takes arguments by value, from code it reaches
 
 ; The generate image reads the struct through the entry argument, with
@@ -303,4 +309,10 @@ done:
 target datalayout = "E-p:64:64"
 define void @entry() {
   ret void
+}
+
+;--- available-entry.ll
+define available_externally i32 @entry(ptr %p) {
+  %v = load i32, ptr %p, align 4
+  ret i32 %v
 }
