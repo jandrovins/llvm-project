@@ -215,6 +215,11 @@ constexpr uint32_t AscendingKind = 0x100;
 // integer range, when the hint has none inside it. It must equal INPUTGEN_GPU_VALUE_EXACT_HINT in
 // inputgen_gpu_runtime_internal.h.
 constexpr uint32_t ExactHintKind = 0x200;
+// With ExactHintKind, the hint holds every value the program may hold, as
+// INPUTGEN_GPU_VALUE_LEGAL.
+constexpr uint32_t LegalKind = 0x400;
+// Every byte is a C bool, as INPUTGEN_GPU_VALUE_BOOL_BYTES.
+constexpr uint32_t BoolBytesKind = 0x800;
 
 Value *getValueKind(Value &V, Type &Ty, InstrumentationConfig &,
                     InstrumentorIRBuilderTy &) {
@@ -1398,56 +1403,92 @@ private:
   }
 
   // A load whose value the program may only hold in an interval draws from
-  // that interval, as an exact hint: the hint from comparisons where the two
-  // meet, else the interval alone. Any other value would be one the program
-  // never holds there, such as a C bool of 12, which an optimized read's
-  // !range makes poison.
+  // that interval, as a legal hint: the hint from comparisons where the two
+  // meet, its candidates in the interval if any are, else the interval alone.
+  // Any other value would be one the program never holds there, such as a C
+  // bool of 12, which an optimized read's !range makes poison.
   ValueHint hintFor(Value &V) const {
     auto *Load = dyn_cast<LoadInst>(&V);
     ValueHint Hint = Hints.lookup(Load);
-    std::optional<std::pair<int64_t, int64_t>> Interval =
-        Load ? legalInterval(*Load) : std::nullopt;
+    if (!Load)
+      return Hint;
+    if (isBoolTyped(*Load) && !Load->getType()->isIntegerTy(8)) {
+      ValueHint Bytes;
+      Bytes.BoolBytes = true;
+      return Bytes;
+    }
+    std::optional<std::pair<int64_t, int64_t>> Interval = legalInterval(*Load);
     if (!Interval)
       return Hint;
-    auto [Min, Max] = *Interval;
-    if (Hint.Candidates.empty() &&
-        std::max(Hint.Min, Min) <= std::min(Hint.Max, Max)) {
-      Hint.Min = std::max(Hint.Min, Min);
-      Hint.Max = std::min(Hint.Max, Max);
-    } else {
+    int64_t Min = Interval->first, Max = Interval->second;
+    erase_if(Hint.Candidates,
+             [&](int64_t C) { return C < Min || C > Max; });
+    if (!Hint.Candidates.empty() ||
+        std::max(Hint.Min, Min) > std::min(Hint.Max, Max)) {
       Hint.Min = Min;
       Hint.Max = Max;
-      Hint.Candidates.clear();
+    } else {
+      Hint.Min = std::max(Hint.Min, Min);
+      Hint.Max = std::min(Hint.Max, Max);
     }
-    Hint.Exact = true;
+    Hint.Exact = Hint.Legal = true;
     Hint.Bound = Hint.Ascending = false;
     return Hint;
   }
 
-  // The values a load may give the program: the single interval of its
-  // !range; 0 to 1 for an i1, for a byte whose TBAA type is clang's C or C++
-  // bool (an optimized copy's field keeps only that, and code after it may
-  // assume 0 or 1), and for a byte the program only reads as a bool, truncated
-  // to i1 or compared with zero, as clang reads a C bool at -O0.
+  // Whether a load's TBAA type is clang's C or C++ bool.
+  static bool isBoolTyped(LoadInst &Load) {
+    const MDNode *TBAAType =
+        tbaaAccessType(Load.getMetadata(LLVMContext::MD_tbaa));
+    return TBAAType &&
+           (tbaaName(TBAAType) == "_Bool" || tbaaName(TBAAType) == "bool");
+  }
+
+  // The values a load may give the program, as a signed interval of its
+  // stored bytes: one piece of its !range, the one holding 0 or else the
+  // lowest, read unsigned when the piece fits that way (an i1, a byte of 100
+  // to 200) and signed otherwise; 0 to 1 for an i1 and a byte that clang's
+  // TBAA calls a bool (an optimized copy's field keeps only that, and code
+  // after it may assume 0 or 1); and 0 to 1 for a byte with no TBAA type that
+  // the program only reads as a bool, truncated to i1 or compared with zero,
+  // as clang reads a C bool at -O0. A byte with a TBAA type that is no bool,
+  // as a char, keeps all its values.
   static std::optional<std::pair<int64_t, int64_t>>
   legalInterval(LoadInst &Load) {
     Type *Ty = Load.getType();
     if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() > 64)
       return std::nullopt;
-    if (MDNode *Range = Load.getMetadata(LLVMContext::MD_range);
-        Range && Range->getNumOperands() == 2) {
-      ConstantRange Allowed = getConstantRangeFromMetadata(*Range);
-      if (Allowed.isSignWrappedSet())
+    const DataLayout &DL = Load.getDataLayout();
+    int64_t Highest = std::numeric_limits<int64_t>::max();
+    if (uint64_t Bits = DL.getTypeStoreSizeInBits(Ty); Bits < 64)
+      Highest = (int64_t(1) << (Bits - 1)) - 1;
+    if (MDNode *Range = Load.getMetadata(LLVMContext::MD_range)) {
+      std::optional<ConstantRange> Chosen;
+      for (unsigned I = 0; I + 1 < Range->getNumOperands(); I += 2) {
+        ConstantRange Piece(
+            mdconst::extract<ConstantInt>(Range->getOperand(I))->getValue(),
+            mdconst::extract<ConstantInt>(Range->getOperand(I + 1))->getValue());
+        if (Piece.contains(APInt::getZero(Piece.getBitWidth()))) {
+          Chosen = Piece;
+          break;
+        }
+        if (!Chosen || Piece.getUnsignedMin().ult(Chosen->getUnsignedMin()))
+          Chosen = Piece;
+      }
+      if (!Chosen)
         return std::nullopt;
-      return std::make_pair(Allowed.getSignedMin().getSExtValue(),
-                            Allowed.getSignedMax().getSExtValue());
+      if (!Chosen->isWrappedSet() &&
+          Chosen->getUnsignedMin().ule(uint64_t(Highest)))
+        return std::make_pair(
+            int64_t(Chosen->getUnsignedMin().getZExtValue()),
+            int64_t(std::min<uint64_t>(Chosen->getUnsignedMax().getZExtValue(),
+                                       uint64_t(Highest))));
+      if (!Chosen->isSignWrappedSet() && Ty->getIntegerBitWidth() > 1)
+        return std::make_pair(Chosen->getSignedMin().getSExtValue(),
+                              Chosen->getSignedMax().getSExtValue());
+      return std::nullopt;
     }
-    if (Ty->isIntegerTy(1))
-      return std::make_pair(int64_t(0), int64_t(1));
-    if (const MDNode *TBAAType =
-            tbaaAccessType(Load.getMetadata(LLVMContext::MD_tbaa));
-        Ty->isIntegerTy(8) && TBAAType &&
-        (tbaaName(TBAAType) == "_Bool" || tbaaName(TBAAType) == "bool"))
+    if (Ty->isIntegerTy(1) || (Ty->isIntegerTy(8) && isBoolTyped(Load)))
       return std::make_pair(int64_t(0), int64_t(1));
     auto IsTruthTest = [](User *U) {
       if (auto *Trunc = dyn_cast<TruncInst>(U))
@@ -1455,8 +1496,8 @@ private:
       auto *Cmp = dyn_cast<ICmpInst>(U);
       return Cmp && Cmp->isEquality() && match(Cmp->getOperand(1), m_Zero());
     };
-    if (Ty->isIntegerTy(8) && !Load.use_empty() &&
-        all_of(Load.users(), IsTruthTest))
+    if (Ty->isIntegerTy(8) && !Load.getMetadata(LLVMContext::MD_tbaa) &&
+        !Load.use_empty() && all_of(Load.users(), IsTruthTest))
       return std::make_pair(int64_t(0), int64_t(1));
     return std::nullopt;
   }
@@ -1519,10 +1560,12 @@ private:
         // Only an integer can be an element of an ascending array, or have an
         // exact hint; the two never come together.
         ValueHint Hint = hintFor(V);
-        if (Kind == IntegerKind && Hint.Ascending)
+        if (Kind == IntegerKind && Hint.BoolBytes)
+          Kind |= BoolBytesKind;
+        else if (Kind == IntegerKind && Hint.Ascending)
           Kind |= AscendingKind;
         else if (Kind == IntegerKind && Hint.Exact)
-          Kind |= ExactHintKind;
+          Kind |= ExactHintKind | (Hint.Legal ? LegalKind : 0);
         return ConstantInt::get(cast<IntegerType>(&Ty), Kind);
       };
     if constexpr (std::is_same_v<IO, LoadIO>) {

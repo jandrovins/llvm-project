@@ -22,10 +22,23 @@
 // RUN: %inputgen-gpu replay-checked %t.copy.generate --inputgen-data=%t.copy.record | FileCheck %s --check-prefix=REPLAY
 // RUN: %inputgen-gpu generate %t.copy.generate --seed=1 | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu generate %t.copy.generate --seed=2 | FileCheck %s --check-prefix=GEN
+// Two adjacent bools copied as one 16-bit integer: each byte is drawn as 0 or
+// 1, even with the integer range fixed at 12.
+// RUN: %inputgen-gpu-build pair_flags -O2 %s %t.pair
+// RUN: %inputgen-gpu generate %t.pair.generate --int-min=12 --int-max=12 --inputgen-data=%t.pair.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.pair.replay --inputgen-data=%t.pair.record | FileCheck %s --check-prefix=REPLAY
+// RUN: %inputgen-gpu replay-checked %t.pair.generate --inputgen-data=%t.pair.record | FileCheck %s --check-prefix=REPLAY
+// A bool's byte read first as an unsigned char takes any value, here 12; the
+// bool read after it, at -O0 a separate load, is then not one the program may
+// hold, error 5. (At -O2 the optimizer reads the bool from the same byte.)
+// RUN: %inputgen-gpu-build char_first -O0 %s %t.charfirst
+// RUN: %not %inputgen-gpu generate %t.charfirst.generate --int-min=12 --int-max=12 --inputgen-data=%t.charfirst.record 2>&1 | FileCheck %s --check-prefix=TYPE
+// TYPE: device GPU thread 0 reported InputGen factory error 5
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
-// Every digit is a bool's 0 or 1, the last two the recorded bytes.
-// GEN: {{^}}result[0] = {{[01]?[01]?[01]?[01]?[01]?[01]}}{{$}}
-// REPLAY: {{^}}replay result[0] = {{[01]?[01]?[01]?[01]?[01]?[01]}}{{$}}
+// Every digit is a bool's 0 or 1, or a sum of two (pair_flags' first digit);
+// the last two are the recorded bytes.
+// GEN: {{^}}result[0] = {{[0-2]?[01]?[01]?[01]?[01]?[01]}}{{$}}
+// REPLAY: {{^}}replay result[0] = {{[0-2]?[01]?[01]?[01]?[01]?[01]}}{{$}}
 
 struct Flags {
   _Bool Ready;
@@ -54,4 +67,24 @@ int copy_flags(struct Flags *P) {
   struct Flags Copy = *P;
   int Copied = done(&Copy);
   return Copied * 1000 + Copy.Ready * 100 + bytes(P);
+}
+
+struct Pair {
+  _Bool A, B;
+};
+
+__attribute__((noinline)) static int sum(const struct Pair *P) {
+  return P->A + P->B;
+}
+
+// The flags, then the record's bytes.
+int pair_flags(struct Pair *P) {
+  struct Pair Copy = *P;
+  return sum(&Copy) * 100 + *(volatile unsigned char *)&P->A * 10 +
+         *(volatile unsigned char *)&P->B;
+}
+
+int char_first(struct Flags *P) {
+  int Byte = *(volatile unsigned char *)&P->Ready;
+  return Byte + P->Ready;
 }

@@ -370,6 +370,35 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
                               Bits);
 }
 
+// The bytes a load whose values the pass bounded is about to read, whoever
+// gave them: drawn now, drawn by another access, written by the program or
+// recorded. Outside the bound they are a value the program may not hold there,
+// such as a C bool of 12, so the load does not run (error 5).
+static void *legalRead(InputGenGPUFactorySliceHeader *Slice,
+                       const ObjectAccess *Access, int64_t Size,
+                       int32_t ValueKind, int64_t HintMin, int64_t HintMax,
+                       void *Pointer) {
+  if (!(ValueKind &
+        (INPUTGEN_GPU_VALUE_LEGAL | INPUTGEN_GPU_VALUE_BOOL_BYTES)))
+    return Access->Data;
+  uint64_t Value = 0;
+  for (uint32_t I = 0; I < (uint32_t)Size; ++I) {
+    unsigned char Byte = (unsigned char)Access->Data[I];
+    if ((ValueKind & INPUTGEN_GPU_VALUE_BOOL_BYTES) && Byte > 1)
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+    Value |= (uint64_t)Byte << (8 * I);
+  }
+  if (ValueKind & INPUTGEN_GPU_VALUE_LEGAL) {
+    // Sign-extended from the access's width, as the bound is.
+    int64_t Signed = Size < 8 ? (int64_t)(Value << (64 - 8 * Size)) >>
+                                    (64 - 8 * Size)
+                              : (int64_t)Value;
+    if (Signed < HintMin || Signed > HintMax)
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+  }
+  return Access->Data;
+}
+
 void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                     int64_t Alignment, int32_t ValueKind, int64_t HintMin,
                     int64_t HintMax, const int64_t *Candidates,
@@ -424,6 +453,13 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
           (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) &&
       ValueKind !=
           (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_EXACT_HINT) &&
+      !(ValueKind == (INPUTGEN_GPU_VALUE_INTEGER |
+                      INPUTGEN_GPU_VALUE_EXACT_HINT |
+                      INPUTGEN_GPU_VALUE_LEGAL) &&
+        ValueSize <= 8) &&
+      !(ValueKind ==
+            (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_BOOL_BYTES) &&
+        ValueSize <= 8) &&
       ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
       ValueKind != INPUTGEN_GPU_VALUE_DOUBLE &&
       !(ValueKind == INPUTGEN_GPU_VALUE_HALF && ValueSize == 2) &&
@@ -436,7 +472,8 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
          Access.Mask[First] != INPUTGEN_GPU_BYTE_UNSEEN)
     ++First;
   if (First == (uint32_t)ValueSize)
-    return Access.Data;
+    return legalRead(Slice, &Access, ValueSize, ValueKind, HintMin, HintMax,
+                     Pointer);
   if (Factory->Mode == INPUTGEN_MODE_REPLAY)
     return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
   uint64_t Bits[2] = {0, 0};
@@ -450,7 +487,8 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
     Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
-  return Access.Data;
+  return legalRead(Slice, &Access, ValueSize, ValueKind, HintMin, HintMax,
+                   Pointer);
 }
 
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,

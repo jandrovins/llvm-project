@@ -55,6 +55,13 @@ struct ValueHint {
   // against, ascending and distinct, at most MaxCandidates of them. Exact, with
   // Min and Max at no preference.
   SmallVector<int64_t, 0> Candidates;
+  // Min to Max, with Exact, holds every value the program may hold here, such
+  // as a C bool's 0 and 1: the runtime draws within it and checks bytes it did
+  // not draw against it.
+  bool Legal = false;
+  // Every byte is a C bool, 0 or 1: a copy of adjacent bools read as one wider
+  // integer.
+  bool BoolBytes = false;
 };
 
 using HintMap = DenseMap<const LoadInst *, ValueHint>;

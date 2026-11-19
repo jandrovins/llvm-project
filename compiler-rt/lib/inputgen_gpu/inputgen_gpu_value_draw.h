@@ -174,8 +174,16 @@ static inline int inputgenGPUDrawValue(
     const int64_t *Candidates, int32_t CandidateCount, uint64_t Bits[2]) {
   int Ascending = (ValueKind & INPUTGEN_GPU_VALUE_ASCENDING) != 0;
   int Exact = (ValueKind & INPUTGEN_GPU_VALUE_EXACT_HINT) != 0;
-  ValueKind &= ~(INPUTGEN_GPU_VALUE_ASCENDING | INPUTGEN_GPU_VALUE_EXACT_HINT);
+  int Legal = (ValueKind & INPUTGEN_GPU_VALUE_LEGAL) != 0;
+  int BoolBytes = (ValueKind & INPUTGEN_GPU_VALUE_BOOL_BYTES) != 0;
+  ValueKind &= ~(INPUTGEN_GPU_VALUE_ASCENDING | INPUTGEN_GPU_VALUE_EXACT_HINT |
+                 INPUTGEN_GPU_VALUE_LEGAL | INPUTGEN_GPU_VALUE_BOOL_BYTES);
   Bits[1] = 0;
+  if (BoolBytes) {
+    // Each byte a C bool.
+    Bits[0] = Random & 0x0101010101010101ULL;
+    return 1;
+  }
   if (ValueKind == INPUTGEN_GPU_VALUE_INTEGER128) {
     int64_t Min = Ranges->IntMin, Max = Ranges->IntMax;
     uint64_t Span = (uint64_t)Max - (uint64_t)Min;
@@ -220,6 +228,14 @@ static inline int inputgenGPUDrawValue(
     }
     int64_t Min = Ranges->IntMin > Lowest ? Ranges->IntMin : Lowest;
     int64_t Max = Ranges->IntMax < Highest ? Ranges->IntMax : Highest;
+    // A legal hint bounds every value, the one that avoids the candidates too:
+    // where it meets the range, else the hint alone.
+    if (Legal && HintMin <= HintMax) {
+      int64_t Lo = Min > HintMin ? Min : HintMin;
+      int64_t Hi = Max < HintMax ? Max : HintMax;
+      Min = Lo <= Hi ? Lo : HintMin;
+      Max = Lo <= Hi ? Hi : HintMax;
+    }
     if (CandidateCount > 0) {
       // The candidates the access holds.
       int32_t Usable = 0;
@@ -248,8 +264,9 @@ static inline int inputgenGPUDrawValue(
             if (Candidates[I] >= Lowest && Candidates[I] <= Highest)
               Start = Candidates[I];
         }
-        Bits[0] = (uint64_t)inputgenGPUNonCandidate(Candidates, CandidateCount,
-                                                    Start, Lowest, Highest);
+        Bits[0] = (uint64_t)inputgenGPUNonCandidate(
+            Candidates, CandidateCount, Start, Legal ? Min : Lowest,
+            Legal ? Max : Highest);
         return 1;
       }
       // No candidate fits, so the hint means nothing.

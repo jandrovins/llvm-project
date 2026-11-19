@@ -367,6 +367,13 @@ enum {
   // values even outside the integer range when the hint has none inside it.
   // Only for loads; never together with INPUTGEN_GPU_VALUE_ASCENDING.
   INPUTGEN_GPU_VALUE_EXACT_HINT = 0x200,
+  // Added with INPUTGEN_GPU_VALUE_EXACT_HINT when the hint holds every value
+  // the program may hold there, as a C bool's 0 and 1 or a !range: the value
+  // read, whoever gave its bytes, must lie in it (error 5 otherwise).
+  INPUTGEN_GPU_VALUE_LEGAL = 0x400,
+  // Added to INPUTGEN_GPU_VALUE_INTEGER on a load each of whose bytes is a C
+  // bool: each is drawn as 0 or 1 and must be 0 or 1 when read (error 5).
+  INPUTGEN_GPU_VALUE_BOOL_BYTES = 0x800,
 };
 
 // Input globals. A global the program may read as input, one clang marked
