@@ -8,9 +8,9 @@
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/target.ll 2>&1 | FileCheck %s --check-prefix=TARGET
 ; MISSING: warning: {{.*}}was not found or is only a declaration
 ; MISSING-NOT: @__ig_entry
-; EXTERNAL: warning: {{.*}}does not support passing pointer arguments
+; EXTERNAL: warning: {{.*}}does not support calling 'outside', which it cannot instrument
 ; EXTERNAL-NOT: @__ig_entry
-; INDIRECT: warning: {{.*}}does not support passing pointer arguments
+; INDIRECT: warning: {{.*}}does not support calling a function pointer that may come from input
 ; INDIRECT-NOT: @__ig_entry
 ; ADDRESS-SPACE: warning: {{.*}}require generic or global pointer arguments
 ; ADDRESS-SPACE-NOT: @__ig_entry

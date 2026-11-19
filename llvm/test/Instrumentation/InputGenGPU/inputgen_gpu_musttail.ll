@@ -6,7 +6,9 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
 
-declare i32 @external_scalar(i32)
+define internal i32 @scalar(i32 %x) {
+  ret i32 %x
+}
 
 define internal i32 @leaf(ptr %p) {
   %v = load i32, ptr %p, align 4
@@ -25,9 +27,9 @@ define internal i32 @outer(ptr %p) {
   ret i32 %r
 }
 
-; A musttail call to a declaration, which was never checked.
+; A musttail call to a function with no access. Declarations are rejected.
 define internal i32 @to_external(i32 %x) {
-  %r = musttail call i32 @external_scalar(i32 %x)
+  %r = musttail call i32 @scalar(i32 %x)
   ret i32 %r
 }
 
@@ -47,7 +49,7 @@ define i32 @entry(ptr %p) {
 ; CHECK-NEXT: %r = musttail call i32 @middle(ptr %p)
 ; CHECK-NEXT: ret i32 %r
 ; CHECK-LABEL: define internal i32 @to_external(
-; CHECK-NEXT: %r = musttail call i32 @external_scalar(i32 %x)
+; CHECK-NEXT: %r = musttail call i32 @scalar(i32 %x)
 ; CHECK-NEXT: ret i32 %r
 ; CHECK-LABEL: define {{.*}}i32 @entry(
 ; CHECK: %a = call i32 @middle(ptr %p)

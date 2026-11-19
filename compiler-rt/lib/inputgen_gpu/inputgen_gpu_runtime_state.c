@@ -430,6 +430,13 @@ void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
   return Access.Data;
 }
 
+void __ig_check_segment_cast(void *Pointer) {
+  // No real address carries the tag, so any value that does came from a token.
+  if (inputgenGPUHasPointerTag((uint64_t)(uintptr_t)Pointer))
+    fail(currentSlice(currentFactory()), INPUTGEN_GPU_FACTORY_ERROR_SEGMENT_CAST,
+         0);
+}
+
 void __ig_set_input_globals(const void *Table, uint32_t Count) {
   __atomic_store_n(&InputGlobalsBits, (uint64_t)(uintptr_t)Table,
                    __ATOMIC_RELAXED);

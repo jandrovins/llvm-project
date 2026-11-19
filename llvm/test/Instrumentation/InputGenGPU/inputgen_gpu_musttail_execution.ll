@@ -5,13 +5,13 @@
 ; the loaded value and runs the observer.
 ; RUN: split-file %s %t
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/nvptx.bc
-; RUN: llvm-extract --delete --func=__ig_entry %t/nvptx.bc -o %t/nvptx.functions.bc
+; RUN: llvm-extract --delete --func=__ig_entry --func=observe %t/nvptx.bc -o %t/nvptx.functions.bc
 ; RUN: llvm-link %t/nvptx.functions.bc %t/harness.ll -o %t/nvptx.linked.bc
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu --data-layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128" %t/nvptx.linked.bc -o %t/nvptx.host.bc
 ; RUN: llvm-dis %t/nvptx.host.bc -o - | FileCheck %s
 ; RUN: %lli %t/nvptx.host.bc
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/amdgpu.bc
-; RUN: llvm-extract --delete --func=__ig_entry %t/amdgpu.bc -o %t/amdgpu.functions.bc
+; RUN: llvm-extract --delete --func=__ig_entry --func=observe %t/amdgpu.bc -o %t/amdgpu.functions.bc
 ; RUN: llvm-link %t/amdgpu.functions.bc %t/harness.ll -o %t/amdgpu.linked.bc
 ; RUN: llvm-dis %t/amdgpu.linked.bc -o - | sed -e '/^target datalayout =/d' -e 's/amdgcn-amd-amdhsa/x86_64-unknown-linux-gnu/' | opt -mtriple=x86_64-unknown-linux-gnu --data-layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128" -o %t/amdgpu.host.bc
 ; RUN: llvm-dis %t/amdgpu.host.bc -o - | FileCheck %s
@@ -25,7 +25,9 @@
 ;--- program.ll
 target datalayout = "e-p:64:64-i64:64-n32:64"
 target triple = "nvptx64-nvidia-cuda"
-declare void @observe()
+define void @observe() {
+  ret void
+}
 
 define internal i32 @leaf(ptr %p) {
   %v = load i32, ptr %p, align 4

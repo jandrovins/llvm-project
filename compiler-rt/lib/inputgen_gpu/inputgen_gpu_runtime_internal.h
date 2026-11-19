@@ -536,6 +536,9 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 #endif
 void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
                       uint64_t Alignment INPUTGEN_GPU_NO_ALIGNMENT);
+// Error 7 when a pointer the program converts into a shared, private or
+// constant pointer is a token.
+void __ig_check_segment_cast(void *Pointer);
 
 #ifdef __cplusplus
 }

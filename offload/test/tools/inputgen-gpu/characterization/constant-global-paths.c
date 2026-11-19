@@ -1,5 +1,6 @@
 // Constant global data and function tables stay program supplied. Exercise an
-// interior address through a helper and printf, plus local pointer fields.
+// interior address through helpers, plus local pointer fields. (It went to
+// printf before virtual-pointers-simple, which does not support printf.)
 // RUN: %inputgen-gpu-build constant_paths -O0 %s %t.o0
 // RUN: %inputgen-gpu generate %t.o0.generate --num-teams=2 --num-threads=3 --objects-per-thread=1 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
@@ -9,30 +10,31 @@
 // RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu replay-checked %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
-// GEN-COUNT-6: {{^}}constant=ok{{$}}
-// GEN: {{^}}result[0] = 90{{$}}
-// GEN-NEXT: {{^}}result[1] = 90{{$}}
-// GEN-NEXT: {{^}}result[2] = 90{{$}}
-// GEN-NEXT: {{^}}result[3] = 90{{$}}
-// GEN-NEXT: {{^}}result[4] = 90{{$}}
-// GEN-NEXT: {{^}}result[5] = 90{{$}}
+// GEN: {{^}}result[0] = 91{{$}}
+// GEN-NEXT: {{^}}result[1] = 91{{$}}
+// GEN-NEXT: {{^}}result[2] = 91{{$}}
+// GEN-NEXT: {{^}}result[3] = 91{{$}}
+// GEN-NEXT: {{^}}result[4] = 91{{$}}
+// GEN-NEXT: {{^}}result[5] = 91{{$}}
 // GEN-NOT: result[6]
-// REP-COUNT-6: {{^}}constant=ok{{$}}
-// REP: {{^}}replay result[0] = 90{{$}}
-// REP-NEXT: {{^}}replay result[1] = 90{{$}}
-// REP-NEXT: {{^}}replay result[2] = 90{{$}}
-// REP-NEXT: {{^}}replay result[3] = 90{{$}}
-// REP-NEXT: {{^}}replay result[4] = 90{{$}}
-// REP-NEXT: {{^}}replay result[5] = 90{{$}}
+// REP: {{^}}replay result[0] = 91{{$}}
+// REP-NEXT: {{^}}replay result[1] = 91{{$}}
+// REP-NEXT: {{^}}replay result[2] = 91{{$}}
+// REP-NEXT: {{^}}replay result[3] = 91{{$}}
+// REP-NEXT: {{^}}replay result[4] = 91{{$}}
+// REP-NEXT: {{^}}replay result[5] = 91{{$}}
 // REP-NOT: result[6]
 
-int printf(const char *, ...);
 typedef int (*Fn)(int);
 static int twice(int x) { return 2 * x; }
 static int thrice(int x) { return 3 * x; }
 static Fn const Table[2] = {twice, thrice};
 static const int Values[] = {31, 47};
 static const char Text[] = "!ok";
+
+static __attribute__((noinline)) int ok(const char *s) {
+  return s[0] == 'o' && s[1] == 'k';
+}
 
 static __attribute__((noinline)) int from_slot(const int *volatile *slot) {
   const int *p = *slot;
@@ -49,6 +51,5 @@ int constant_paths(void) {
   Sum += from_slot(&Slot);
   Fn A = *(Fn const volatile *)(Table + 0);
   Fn B = *(Fn const volatile *)(Table + 1);
-  printf("constant=%s\n", Text + 1);
-  return Sum + A(4) + B(6);
+  return Sum + A(4) + B(6) + ok(Text + 1);
 }

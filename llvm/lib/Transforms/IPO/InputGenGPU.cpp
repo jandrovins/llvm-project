@@ -669,8 +669,65 @@ bool warnUnsupportedAddressSpace(LLVMContext &Ctx, Instruction &I,
                        " that may be input in '" + EntryName + "'");
 }
 
-// Instrument the selected function and every direct, defined callee it can
-// reach, since real pointers pass across those calls unchanged.
+// The masked and vector-predicated memory intrinsics: their lanes access memory
+// with no callback, so the pass rejects them.
+bool isMaskedOrVPMemoryIntrinsic(Intrinsic::ID ID) {
+  switch (ID) {
+  case Intrinsic::masked_load:
+  case Intrinsic::masked_store:
+  case Intrinsic::masked_gather:
+  case Intrinsic::masked_scatter:
+  case Intrinsic::masked_expandload:
+  case Intrinsic::masked_compressstore:
+  case Intrinsic::vp_load:
+  case Intrinsic::vp_store:
+  case Intrinsic::vp_gather:
+  case Intrinsic::vp_scatter:
+  case Intrinsic::experimental_vp_strided_load:
+  case Intrinsic::experimental_vp_strided_store:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Device printf, assert and heap functions, which the pass rejects by name, so
+// that it does whether or not a device library defines them.
+bool isUnsupportedLibraryCall(const Function &Fn) {
+  StringRef Name = Fn.getName();
+  return Name == "vprintf" || Name == "printf" ||
+         Name.starts_with("__ockl_printf_") || Name == "__assertfail" ||
+         Name == "__assert_fail" || Name == "malloc" || Name == "free";
+}
+
+// Why an instruction would put a pointer that may be a token where no callback
+// sees it, or null: a pointer outside the generic and global address spaces
+// read from memory that may be input, whose first touch would write a generic
+// pointer, or a vector cast of pointers out of the generic or global address
+// spaces.
+const char *unsupportedPointerFlow(Instruction &I) {
+  if (Value *Pointer = accessPointer(I);
+      Pointer && isa<LoadInst, AtomicRMWInst, AtomicCmpXchgInst>(I) &&
+      mayBeInputPointer(Pointer)) {
+    Type *Ty = accessedType(I)->getScalarType();
+    if (Ty->isPointerTy() && Ty->getPointerAddressSpace() > 1)
+      return "reading a pointer outside the generic and global address spaces "
+             "from memory that may be input";
+  }
+  if (auto *Cast = dyn_cast<AddrSpaceCastInst>(&I);
+      Cast && Cast->getType()->isVectorTy() && Cast->getSrcAddressSpace() <= 1 &&
+      !isa<Constant>(Cast->getPointerOperand()))
+    return "a vector address-space cast of generic or global pointers";
+  return nullptr;
+}
+
+// Instrument the selected function and every function it can call, directly
+// or through a program function pointer, since pointers, tokens included, pass
+// across those calls unchanged. Anything else that could see a token without a
+// callback is rejected: inline asm, calls of functions the pass cannot
+// instrument, intrinsics given a pointer that may be input, masked and
+// vector-predicated memory intrinsics, by-value copies of memory that may be
+// input, and the pointer flows unsupportedPointerFlow names.
 bool collectInstrumentedFunctions(Function *EntryFn,
                                   InstrumentorIRBuilderTy &IIRB,
                                   FunctionSet &Instrumented) {
@@ -693,6 +750,9 @@ bool collectInstrumentedFunctions(Function *EntryFn,
                                   I.getOpcodeName() +
                                   " of memory that may be input in '" +
                                   EntryFn->getName() + "'");
+      if (const char *Reason = unsupportedPointerFlow(I))
+        return warn(IIRB.Ctx, Twine("InputGen GPU does not support ") + Reason +
+                                  " in '" + EntryFn->getName() + "'");
       // A lifetime marker only describes a local, which is never input.
       auto *Call = dyn_cast<CallBase>(&I);
       if (!Call || isa<LifetimeIntrinsic>(Call))
@@ -731,33 +791,63 @@ bool collectInstrumentedFunctions(Function *EntryFn,
                                   "fields, which clang does not emit") +
                         ") in '" + EntryFn->getName() + "'");
       }
+      // Code the pass cannot see may use any value as an address, read a
+      // token from memory or a global it names, or get one split in halves,
+      // so it is rejected whatever its operands.
+      if (Call->isInlineAsm() || isa<CallBrInst>(Call))
+        return warn(IIRB.Ctx, "InputGen GPU does not support inline assembly "
+                              "in '" +
+                                  EntryFn->getName() + "'");
       Function *Callee = Call->getCalledFunction();
-      if (Callee && !Callee->isDeclaration()) {
-        Instrumented.insert(Callee);
-      } else if (any_of(Call->args(), [](Value *Arg) {
-                   return Arg->getType()->isPointerTy() &&
-                          mayPointIntoFactory(Arg);
-                 })) {
-        return warn(IIRB.Ctx,
-                    "InputGen GPU does not support passing pointer arguments "
-                    "to indirect or external calls in '" +
-                        EntryFn->getName() + "'");
-      } else if (!Callee && !Call->isInlineAsm()) {
+      if (Callee && Callee->isIntrinsic()) {
+        if (isMaskedOrVPMemoryIntrinsic(Callee->getIntrinsicID()))
+          return warn(IIRB.Ctx, "InputGen GPU does not support masked or "
+                                "vector-predicated memory intrinsics in '" +
+                                    EntryFn->getName() + "'");
+        // Intrinsics do not follow pointers stored in memory; one given a
+        // pointer into the factory would access it without a callback.
+        if (any_of(Call->args(), [](Value *Arg) {
+              return Arg->getType()->isPointerTy() && mayPointIntoFactory(Arg);
+            }))
+          return warn(IIRB.Ctx, "InputGen GPU does not support passing a "
+                                "pointer that may be input to the intrinsic '" +
+                                    Callee->getName() + "' in '" +
+                                    EntryFn->getName() + "'");
+        continue;
+      }
+      // The functions the call may run: its callee, or the program functions
+      // an indirect call may reach.
+      SmallSetVector<Function *, 8> Callees;
+      if (Callee) {
+        Callees.insert(Callee);
+      } else {
         if (!isProgramCallee(Call->getCalledOperand()))
           return warn(IIRB.Ctx,
                       "InputGen GPU does not support calling a function "
                       "pointer that may come from input in '" +
                           EntryFn->getName() + "'");
-        // The functions it may call run in this launch too, so they are
-        // checked and instrumented like direct callees: they may read input
-        // globals.
         SmallPtrSet<const Value *, 8> Seen;
-        SmallSetVector<Function *, 8> Callees;
         collectProgramCallees(Call->getCalledOperand(), Seen, Callees);
-        for (Function *Target : Callees)
-          if (!Target->isDeclaration())
-            Instrumented.insert(Target);
       }
+      for (Function *Target : Callees) {
+        // An available_externally body is replaced at link time by code
+        // without callbacks. printf and the device library's assert and heap
+        // are not supported even where a library defines them.
+        if (Target->isDeclarationForLinker() || isUnsupportedLibraryCall(*Target))
+          return warn(IIRB.Ctx, "InputGen GPU does not support calling '" +
+                                    Target->getName() +
+                                    "', which it cannot instrument, in '" +
+                                    EntryFn->getName() + "'");
+        Instrumented.insert(Target);
+      }
+      // The copy a byval argument implies runs in the call's lowering, with
+      // no callback.
+      for (unsigned ArgNo = 0; ArgNo < Call->arg_size(); ++ArgNo)
+        if (Call->getParamByValType(ArgNo) &&
+            mayBeInputPointer(Call->getArgOperand(ArgNo)))
+          return warn(IIRB.Ctx, "InputGen GPU does not support passing memory "
+                                "that may be input by value in '" +
+                                    EntryFn->getName() + "'");
     }
   }
   return true;
@@ -850,6 +940,19 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
     return Reject("InputGen GPU objects require AMDGPU or NVPTX, not target '" +
                   T.str() + "'");
   }
+  // A pointer token is 64 bits, little-endian, and moves by 64-bit offsets.
+  const DataLayout &Layout = M.getDataLayout();
+  for (unsigned AS : {0u, 1u})
+    if (!Layout.isLittleEndian() || Layout.getPointerSizeInBits(AS) != 64 ||
+        Layout.getIndexSizeInBits(AS) != 64)
+      return Reject("InputGen GPU requires 64-bit little-endian generic and "
+                    "global pointers");
+  // The copy a byval argument implies runs in the call's lowering, with no
+  // callback.
+  for (Argument &Arg : EntryFn->args())
+    if (Arg.hasByValAttr())
+      return Reject("InputGen GPU does not support by-value arguments of '" +
+                    EntryFunctionName + "'");
 
   // The replay image may not even declare what the pass adds to it, since the
   // pass leaves everything the module has as it is.
@@ -1466,6 +1569,48 @@ void convertProgramCasts(FunctionSet &Instrumented) {
   }
 }
 
+constexpr StringLiteral SegmentCheckName = "__ig_check_segment_cast";
+
+// A factory pointer is never in shared, private or constant memory, so a
+// conversion of one into such an address space, by addrspacecast of a pointer
+// that may be input or by inttoptr of a 64-bit integer, first asks the runtime,
+// which reports error 7 for a token. The error branch then skips the
+// conversion's uses (addInputGenGPUErrorPropagation).
+void addSegmentCastChecks(Module &M, FunctionSet &Instrumented) {
+  LLVMContext &Ctx = M.getContext();
+  Type *PtrTy = PointerType::get(Ctx, 0);
+  FunctionCallee Check = M.getOrInsertFunction(
+      SegmentCheckName, Type::getVoidTy(Ctx), PtrTy);
+  for (Function *Fn : Instrumented) {
+    SmallVector<Instruction *> Casts;
+    for (Instruction &I : instructions(Fn)) {
+      if (auto *Cast = dyn_cast<AddrSpaceCastInst>(&I);
+          Cast && !Cast->getType()->isVectorTy() &&
+          Cast->getSrcAddressSpace() <= 1 && Cast->getDestAddressSpace() > 1 &&
+          mayBeFactoryMemory(Cast->getPointerOperand()))
+        Casts.push_back(Cast);
+      if (auto *IntToPtr = dyn_cast<IntToPtrInst>(&I);
+          IntToPtr && !IntToPtr->getType()->isVectorTy() &&
+          IntToPtr->getAddressSpace() > 1 &&
+          IntToPtr->getOperand(0)->getType()->isIntegerTy(64))
+        Casts.push_back(IntToPtr);
+    }
+    for (Instruction *Cast : Casts) {
+      IRBuilder<> Builder(Cast);
+      Value *Source = Cast->getOperand(0);
+      Builder.CreateCall(Check, {Source->getType()->isPointerTy()
+                                     ? castKeepingTokens(Builder, Source, PtrTy)
+                                     : Builder.CreateIntToPtr(Source, PtrTy)});
+    }
+  }
+}
+
+bool isSegmentCastCheck(const Instruction &I) {
+  auto *Call = dyn_cast<CallInst>(&I);
+  Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+  return Callee && Callee->getName() == SegmentCheckName;
+}
+
 // What a pointer token, or the null or zero the error path returns, breaks in
 // the generate image. A token is no address, so nothing is dereferenceable or
 // initialized through it; the error path returns zero or null, whatever the
@@ -1636,7 +1781,7 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
       if (isa<LoadInst, StoreInst>(I)) {
         if (isInstrumentedAccess(I, Instrumented))
           Guarded.push_back(&I);
-      } else if (isGlobalPointerCheck(I)) {
+      } else if (isGlobalPointerCheck(I) || isSegmentCastCheck(I)) {
         Guarded.push_back(I.getNextNode());
       } else if (isInstrumentedMemset(I, Instrumented) ||
                  isInstrumentedAtomic(I, Instrumented)) {
@@ -1739,6 +1884,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   }
   lowerTypedCopies(Instrumented);
   convertProgramCasts(Instrumented);
+  addSegmentCastChecks(M, Instrumented);
   // A checked load reads bytes the callback may write just before, during the
   // launch, so they are not invariant. Kept, the metadata would let the backend
   // read them through a cache that does not see that write.

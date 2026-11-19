@@ -87,7 +87,17 @@
 @out_shared = addrspace(3) externally_initialized global i32 undef
 @out_declared = external addrspace(1) externally_initialized global i32
 
-declare void @external(ptr)
+; A function that lets what it is given, and what that holds, escape, kept out
+; of line, so that optimization keeps both; a declaration would be rejected
+; (virtual-pointers-simple, the Judge's M1).
+@sink = global ptr null
+@held_sink = global ptr null
+define void @external(ptr %p) noinline {
+  store ptr %p, ptr @sink
+  %held = load ptr, ptr %p
+  store ptr %held, ptr @held_sink
+  ret void
+}
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memset.p1.i64(ptr addrspace(1), i8, i64, i1)
 

@@ -1,279 +1,275 @@
-; A pointer argument of a call the pass does not instrument is accepted when it
-; cannot point into the factory: null, a local or a global, memory the launch
-; provides, or shared or private memory. What that memory holds is not looked
-; at. A pointer that may point into the factory stays rejected, as today.
+; Code the pass cannot instrument is rejected, in both images and whatever its
+; operands, since in the generate image it could use any value as an address,
+; read a pointer token from memory or a global it names, or get one split into
+; halves: a call to a declaration (with a pointer, a local, an integer or no
+; argument), an available_externally body (replaced at link time), device
+; printf, assert and heap functions by name even when a library defines them,
+; inline asm and callbr, and an indirect call that may reach a declaration. An
+; indirect call whose targets are all defined is a call of instrumented code,
+; and may take a pointer that may be input. The other forms rejected at the
+; boundary are here too: masked and vector-predicated memory intrinsics, an
+; intrinsic given a pointer that may be input, a vector address-space cast out
+; of generic memory, a shared pointer read from memory that may be input,
+; memory that may be input passed by value, a by-value entry argument, and a
+; datalayout whose generic or global pointers are not 64-bit little-endian.
 ; RUN: split-file %s %t
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/null.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/null.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/null.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/null.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/constant-gep.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/constant-gep.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/constant-gep.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/constant-gep.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/printf-O0.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/printf-O0.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/printf-O0.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/printf-O0.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/printf-O2.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/printf-O2.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/printf-O2.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/printf-O2.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/local-holding-input.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/local-holding-input.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/local-holding-input.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/local-holding-input.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/null-select.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/null-select.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/null-select.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/null-select.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/null-phi.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/null-phi.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/null-phi.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/null-phi.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/shared-private.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/shared-private.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/shared-private.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/shared-private.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/launch-pointer.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/launch-pointer.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/rebuilt-address.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/rebuilt-address.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/rebuilt-address.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/rebuilt-address.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/argument.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/argument.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/argument.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/argument.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/loaded.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/loaded.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/loaded.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/loaded.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/call-result.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/call-result.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/call-result.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/call-result.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/input-select.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/input-select.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/input-select.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/input-select.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/constant-parameter.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/constant-parameter.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/constant-parameter.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/constant-parameter.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; GENERATE: define {{(ptx_kernel|amdgpu_kernel)}} void @__ig_entry(
-; REPLAY: define {{(ptx_kernel|amdgpu_kernel)}} void @__ig_replay_entry(
-; REJECTED: warning: InputGen GPU does not support passing pointer arguments to indirect or external calls in 'entry'
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/declared-pointer.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_POINTER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/declared-pointer.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_POINTER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/declared-local.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_LOCAL --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/declared-local.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_LOCAL --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/declared-integer.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_INTEGER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/declared-integer.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_INTEGER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/declared-none.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_NONE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/declared-none.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_NONE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/available-externally.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_EXTERNALLY --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/available-externally.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_EXTERNALLY --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/assert.ll 2>&1 | FileCheck %s --check-prefix=ASSERT --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/assert.ll 2>&1 | FileCheck %s --check-prefix=ASSERT --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vprintf.ll 2>&1 | FileCheck %s --check-prefix=VPRINTF --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vprintf.ll 2>&1 | FileCheck %s --check-prefix=VPRINTF --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/defined-printf.ll 2>&1 | FileCheck %s --check-prefix=DEFINED_PRINTF --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/defined-printf.ll 2>&1 | FileCheck %s --check-prefix=DEFINED_PRINTF --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/defined-malloc.ll 2>&1 | FileCheck %s --check-prefix=DEFINED_MALLOC --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/defined-malloc.ll 2>&1 | FileCheck %s --check-prefix=DEFINED_MALLOC --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/inline-asm.ll 2>&1 | FileCheck %s --check-prefix=INLINE_ASM --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/inline-asm.ll 2>&1 | FileCheck %s --check-prefix=INLINE_ASM --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/callbr.ll 2>&1 | FileCheck %s --check-prefix=CALLBR --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/callbr.ll 2>&1 | FileCheck %s --check-prefix=CALLBR --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/indirect-declared.ll 2>&1 | FileCheck %s --check-prefix=INDIRECT_DECLARED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/indirect-declared.ll 2>&1 | FileCheck %s --check-prefix=INDIRECT_DECLARED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/masked-gather.ll 2>&1 | FileCheck %s --check-prefix=MASKED_GATHER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/masked-gather.ll 2>&1 | FileCheck %s --check-prefix=MASKED_GATHER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vp-load.ll 2>&1 | FileCheck %s --check-prefix=VP_LOAD --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vp-load.ll 2>&1 | FileCheck %s --check-prefix=VP_LOAD --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/intrinsic-pointer.ll 2>&1 | FileCheck %s --check-prefix=INTRINSIC_POINTER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/intrinsic-pointer.ll 2>&1 | FileCheck %s --check-prefix=INTRINSIC_POINTER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector-cast.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_CAST --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vector-cast.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_CAST --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/shared-field.ll 2>&1 | FileCheck %s --check-prefix=SHARED_FIELD --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/shared-field.ll 2>&1 | FileCheck %s --check-prefix=SHARED_FIELD --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-helper.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_HELPER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-helper.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_HELPER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_ENTRY --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_ENTRY --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/indirect-defined.ll 2>&1 | FileCheck %s --check-prefix=INDIRECT_DEFINED --implicit-check-not=warning:
 
-;--- null.ll
-; Accepted: null, and a format string with no arguments.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define i32 @entry(ptr %p) {
-  call void @consume(ptr null)
-  %c = call i32 @vprintf(ptr @.str, ptr null)
-  %v = load i32, ptr %p, align 4
-  ret i32 %v
-}
+; DECLARED_POINTER: warning: InputGen GPU does not support calling 'external', which it cannot instrument, in 'entry'
+; DECLARED_LOCAL: warning: InputGen GPU does not support calling 'external', which it cannot instrument, in 'entry'
+; DECLARED_INTEGER: warning: InputGen GPU does not support calling 'scalar', which it cannot instrument, in 'entry'
+; DECLARED_NONE: warning: InputGen GPU does not support calling 'nothing', which it cannot instrument, in 'entry'
+; AVAILABLE_EXTERNALLY: warning: InputGen GPU does not support calling 'inlined', which it cannot instrument, in 'entry'
+; ASSERT: warning: InputGen GPU does not support calling '__assertfail', which it cannot instrument, in 'entry'
+; VPRINTF: warning: InputGen GPU does not support calling 'vprintf', which it cannot instrument, in 'entry'
+; DEFINED_PRINTF: warning: InputGen GPU does not support calling '__ockl_printf_begin', which it cannot instrument, in 'entry'
+; DEFINED_MALLOC: warning: InputGen GPU does not support calling 'malloc', which it cannot instrument, in 'entry'
+; INLINE_ASM: warning: InputGen GPU does not support inline assembly in 'entry'
+; CALLBR: warning: InputGen GPU does not support inline assembly in 'entry'
+; INDIRECT_DECLARED: warning: InputGen GPU does not support calling 'declared', which it cannot instrument, in 'entry'
+; MASKED_GATHER: warning: InputGen GPU does not support masked or vector-predicated memory intrinsics in 'entry'
+; VP_LOAD: warning: InputGen GPU does not support masked or vector-predicated memory intrinsics in 'entry'
+; INTRINSIC_POINTER: warning: InputGen GPU does not support passing a pointer that may be input to the intrinsic 'llvm.prefetch.p0' in 'entry'
+; VECTOR_CAST: warning: InputGen GPU does not support a vector address-space cast of generic or global pointers in 'entry'
+; SHARED_FIELD: warning: InputGen GPU does not support reading a pointer outside the generic and global address spaces from memory that may be input in 'entry'
+; BYVAL_HELPER: warning: InputGen GPU does not support passing memory that may be input by value in 'entry'
+; BYVAL_ENTRY: warning: InputGen GPU does not support by-value arguments of 'entry'
+; BIG_ENDIAN: warning: InputGen GPU requires 64-bit little-endian generic and global pointers
 
-;--- constant-gep.ll
-; Accepted: A constant-expression GEP into a format string.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
+; The table's targets are instrumented, and the call checks the error after.
+; INDIRECT_DEFINED-LABEL: define internal i32 @first(
+; INDIRECT_DEFINED: call ptr @__ig_pre_load(ptr %p,
+; INDIRECT_DEFINED-LABEL: define internal i32 @second(
+; INDIRECT_DEFINED: call ptr @__ig_pre_load(ptr %p,
+; INDIRECT_DEFINED-LABEL: define i32 @entry(
+; INDIRECT_DEFINED: %r = call i32 %callee(ptr %p)
+; INDIRECT_DEFINED-NEXT: call i32 @__ig_error_pending()
+; INDIRECT_DEFINED: define ptx_kernel void @__ig_entry(
+
+;--- declared-pointer.ll
+declare void @external(ptr)
 define void @entry(ptr %p) {
-  call void @consume(ptr getelementptr inbounds (i8, ptr @.str, i64 2))
+  call void @external(ptr %p)
   ret void
 }
 
-;--- printf-O0.ll
-; Accepted: printf at -O0: the arguments go through a GEP into a local buffer.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-%printf_args = type { i32 }
-define i32 @entry(ptr %p) {
-  %buf.storage = alloca %printf_args, align 8, addrspace(5)
-  %buf = addrspacecast ptr addrspace(5) %buf.storage to ptr
-  %v = load i32, ptr %p, align 4
-  %field = getelementptr inbounds nuw %printf_args, ptr %buf, i32 0, i32 0
-  store i32 %v, ptr %field, align 8
-  %c = call i32 @vprintf(ptr @.str, ptr %buf)
-  ret i32 %v
-}
-
-;--- printf-O2.ll
-; Accepted: printf at -O2: the value is stored straight into the buffer.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define i32 @entry(ptr %p) {
-  %buf.storage = alloca i32, align 8, addrspace(5)
-  %buf = addrspacecast ptr addrspace(5) %buf.storage to ptr
-  %v = load i32, ptr %p, align 4
-  store i32 %v, ptr %buf, align 8
-  %c = call i32 @vprintf(ptr nonnull @.str, ptr nonnull %buf)
-  ret i32 %v
-}
-
-;--- local-holding-input.ll
-; Accepted: A local holding an input pointer: accepted, since what a local holds is not looked at.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(ptr %p) {
-  %l.storage = alloca ptr, align 8, addrspace(5)
-  %l = addrspacecast ptr addrspace(5) %l.storage to ptr
-  store ptr %p, ptr %l, align 8
-  call void @consume(ptr %l)
+;--- declared-local.ll
+declare void @external(ptr)
+define void @entry() {
+  %local = alloca i32
+  call void @external(ptr %local)
   ret void
 }
 
-;--- null-select.ll
-; Accepted: A select of a global and null.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(i1 %c) {
-  %a = select i1 %c, ptr @global, ptr null
-  call void @consume(ptr %a)
+;--- declared-integer.ll
+declare i64 @scalar(i64)
+define i64 @entry(i64 %x) {
+  %r = call i64 @scalar(i64 %x)
+  ret i64 %r
+}
+
+;--- declared-none.ll
+declare void @nothing()
+define void @entry() {
+  call void @nothing()
   ret void
 }
 
-;--- null-phi.ll
-; Accepted: A PHI of a local and null.
-declare void @consume(ptr)
+;--- available-externally.ll
+define available_externally i32 @inlined(i32 %x) {
+  ret i32 %x
+}
+define i32 @entry(i32 %x) {
+  %r = call i32 @inlined(i32 %x)
+  ret i32 %r
+}
+
+;--- assert.ll
+@message = private constant [6 x i8] c"x > 0\00"
+@file = private constant [4 x i8] c"a.c\00"
+@function = private constant [6 x i8] c"entry\00"
+declare void @__assertfail(ptr, ptr, i32, ptr, i64)
+define void @entry(i32 %x) {
+  %ok = icmp sgt i32 %x, 0
+  br i1 %ok, label %done, label %fail
+fail:
+  call void @__assertfail(ptr @message, ptr @file, i32 3, ptr @function, i64 1)
+  br label %done
+done:
+  ret void
+}
+
+;--- vprintf.ll
+@format = private constant [4 x i8] c"hi\0A\00"
 declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(i1 %c) {
-start:
-  %l.storage = alloca i32, align 8, addrspace(5)
-  %l = addrspacecast ptr addrspace(5) %l.storage to ptr
-  br i1 %c, label %join, label %other
+define void @entry() {
+  %r = call i32 @vprintf(ptr @format, ptr null)
+  ret void
+}
+
+;--- defined-printf.ll
+define i64 @__ockl_printf_begin(i64 %version) {
+  ret i64 %version
+}
+define void @entry() {
+  %desc = call i64 @__ockl_printf_begin(i64 0)
+  ret void
+}
+
+;--- defined-malloc.ll
+define ptr @malloc(i64 %size) {
+  ret ptr null
+}
+define void @entry(i64 %n) {
+  %m = call ptr @malloc(i64 %n)
+  ret void
+}
+
+;--- inline-asm.ll
+define i32 @entry(i32 %x) {
+  %r = call i32 asm "mov.u32 $0, $1;", "=r,r"(i32 %x)
+  ret i32 %r
+}
+
+;--- callbr.ll
+define void @entry() {
+  callbr void asm "", "!i"() to label %normal [label %other]
+normal:
+  ret void
 other:
-  br label %join
-join:
-  %a = phi ptr [ %l, %start ], [ null, %other ]
-  call void @consume(ptr %a)
   ret void
 }
 
-;--- shared-private.ll
-; Accepted: Shared and private pointers of any origin, here helper parameters.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-@lds = internal addrspace(3) global i32 undef
-declare void @consume3(ptr addrspace(3))
-declare void @consume5(ptr addrspace(5))
-define internal void @pass_shared(ptr addrspace(3) %s) {
-  call void @consume3(ptr addrspace(3) %s)
+;--- indirect-declared.ll
+@table = internal constant [2 x ptr] [ptr @defined, ptr @declared]
+declare i32 @declared(ptr)
+define internal i32 @defined(ptr %p) {
+  ret i32 0
+}
+define i32 @entry(ptr %p, i1 %c) {
+  %index = zext i1 %c to i64
+  %slot = getelementptr [2 x ptr], ptr @table, i64 0, i64 %index
+  %callee = load ptr, ptr %slot, align 8
+  %r = call i32 %callee(ptr %p)
+  ret i32 %r
+}
+
+;--- indirect-defined.ll
+@table = internal constant [2 x ptr] [ptr @first, ptr @second]
+define internal i32 @first(ptr %p) {
+  %v = load i32, ptr %p, align 4
+  ret i32 %v
+}
+define internal i32 @second(ptr %p) {
+  %v = load i32, ptr %p, align 4
+  %w = add i32 %v, 1
+  ret i32 %w
+}
+define i32 @entry(ptr %p, i1 %c) {
+  %index = zext i1 %c to i64
+  %slot = getelementptr [2 x ptr], ptr @table, i64 0, i64 %index
+  %callee = load ptr, ptr %slot, align 8
+  %r = call i32 %callee(ptr %p)
+  ret i32 %r
+}
+
+;--- masked-gather.ll
+define <2 x i32> @entry(ptr %p) {
+  %lanes = insertelement <2 x ptr> poison, ptr %p, i64 0
+  %all = shufflevector <2 x ptr> %lanes, <2 x ptr> poison, <2 x i32> zeroinitializer
+  %v = call <2 x i32> @llvm.masked.gather.v2i32.v2p0(<2 x ptr> align 4 %all, <2 x i1> <i1 true, i1 false>, <2 x i32> zeroinitializer)
+  ret <2 x i32> %v
+}
+
+;--- vp-load.ll
+define void @entry(i32 %n) {
+  %local = alloca [2 x i32]
+  %v = call <2 x i32> @llvm.vp.load.v2i32.p0(ptr align 4 %local, <2 x i1> <i1 true, i1 true>, i32 %n)
   ret void
 }
-define internal void @pass_private(ptr addrspace(5) %s) {
-  call void @consume5(ptr addrspace(5) %s)
+
+;--- intrinsic-pointer.ll
+define void @entry(ptr %p) {
+  call void @llvm.prefetch.p0(ptr %p, i32 0, i32 3, i32 1)
   ret void
 }
+
+;--- vector-cast.ll
+define i32 @entry(ptr %p) {
+  %lanes = insertelement <2 x ptr> poison, ptr %p, i64 0
+  %global = addrspacecast <2 x ptr> %lanes to <2 x ptr addrspace(1)>
+  %lane = extractelement <2 x ptr addrspace(1)> %global, i64 0
+  %v = load i32, ptr addrspace(1) %lane, align 4
+  ret i32 %v
+}
+
+;--- shared-field.ll
+define i32 @entry(ptr %p) {
+  %shared = load ptr addrspace(3), ptr %p, align 8
+  %v = load i32, ptr addrspace(3) %shared, align 4
+  ret i32 %v
+}
+
+;--- byval-helper.ll
+%struct = type { i32, i32 }
+define internal i32 @helper(ptr byval(%struct) %s) {
+  %v = load i32, ptr %s, align 4
+  ret i32 %v
+}
+define i32 @entry(ptr %p) {
+  %r = call i32 @helper(ptr byval(%struct) %p)
+  ret i32 %r
+}
+
+;--- byval-entry.ll
+%struct = type { i32, i32 }
+define i32 @entry(ptr byval(%struct) %s) {
+  %v = load i32, ptr %s, align 4
+  ret i32 %v
+}
+
+;--- big-endian.ll
+target datalayout = "E-p:64:64"
 define void @entry() {
-  %l = alloca i32, align 4, addrspace(5)
-  call void @pass_shared(ptr addrspace(3) @lds)
-  call void @pass_private(ptr addrspace(5) %l)
-  ret void
-}
-
-;--- launch-pointer.ll
-; Accepted on AMDGPU: Memory the AMDGPU launch provides.
-declare void @consume4(ptr addrspace(4))
-declare ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()
-define void @entry() {
-  %k = call ptr addrspace(4) @llvm.amdgcn.implicitarg.ptr()
-  call void @consume4(ptr addrspace(4) %k)
-  ret void
-}
-
-;--- rebuilt-address.ll
-; Rejected: An address rebuilt from an input pointer's bits by a GEP on null.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(ptr %p) {
-  %bits = ptrtoint ptr %p to i64
-  %q = getelementptr i8, ptr null, i64 %bits
-  call void @consume(ptr %q)
-  ret void
-}
-
-;--- argument.ll
-; Rejected: An entry argument.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(ptr %p) {
-  call void @consume(ptr %p)
-  ret void
-}
-
-;--- loaded.ll
-; Rejected: A pointer loaded from input.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(ptr %p) {
-  %q = load ptr, ptr %p, align 8
-  call void @consume(ptr %q)
-  ret void
-}
-
-;--- call-result.ll
-; Rejected: A pointer an external function returns.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-declare ptr @get()
-define void @entry() {
-  %q = call ptr @get()
-  call void @consume(ptr %q)
-  ret void
-}
-
-;--- input-select.ll
-; Rejected: A select of an input pointer and a global.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-define void @entry(ptr %p, i1 %c) {
-  %a = select i1 %c, ptr %p, ptr @global
-  call void @consume(ptr %a)
-  ret void
-}
-
-;--- constant-parameter.ll
-; Rejected: A constant-memory pointer that is a helper's parameter, given input.
-declare void @consume(ptr)
-declare i32 @vprintf(ptr, ptr)
-@.str = private unnamed_addr constant [6 x i8] c"v=%d\0A\00", align 1
-@global = internal global i32 0
-declare void @consume4(ptr addrspace(4))
-define internal void @pass_constant(ptr addrspace(4) %c) {
-  call void @consume4(ptr addrspace(4) %c)
-  ret void
-}
-define void @entry(ptr %p) {
-  %c = addrspacecast ptr %p to ptr addrspace(4)
-  call void @pass_constant(ptr addrspace(4) %c)
   ret void
 }

@@ -27,7 +27,7 @@
 ; CHECK: define {{.*}} @__ig_entry
 ; WIDE: warning: InputGen GPU does not support a memset length wider than 64 bits in 'entry'
 ; WIDE-NOT: @__ig_entry
-; CALL: warning: InputGen GPU does not support passing pointer arguments to indirect or external calls in 'entry'
+; CALL: warning: InputGen GPU does not support passing a pointer that may be input to the intrinsic '{{.*}}' in 'entry'
 ; CALL-NOT: @__ig_entry
 
 ;--- accepted.ll

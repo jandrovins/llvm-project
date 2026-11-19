@@ -43,10 +43,10 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/table-of-globals.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/table-of-globals.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/table-of-globals.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/exported-table.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/inttoptr-initializer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/inttoptr-initializer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/inttoptr-initializer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
@@ -67,10 +67,10 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/stored-into-input.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/stored-into-input.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/stored-into-input.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=REJECTED --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/opaque-writer.ll 2>&1 | FileCheck %s --check-prefix=OPAQUE --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/functions.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/functions.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/functions.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
@@ -100,6 +100,9 @@
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=generate -inputgen-gpu-entry-function=entry -S %t/used-list.ll 2>&1 | FileCheck %s --check-prefix=GENERATE --implicit-check-not=warning:
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/used-list.ll 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
 ; REJECTED: warning: InputGen GPU does not support calling a function pointer that may come from input in 'entry'
+; Since virtual-pointers-simple the opaque writer is itself a call the pass
+; cannot instrument, which is rejected first.
+; OPAQUE: warning: InputGen GPU does not support calling '{{write_slot|write_bits}}', which it cannot instrument, in 'entry'
 ; GENERATE: define {{(ptx_kernel|amdgpu_kernel)}} void @__ig_entry(
 ; REPLAY: define {{(ptx_kernel|amdgpu_kernel)}} void @__ig_replay_entry(
 

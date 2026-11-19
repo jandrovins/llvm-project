@@ -18,14 +18,11 @@ static __constant__ int Hidden[2] = {5, 6};
 
 extern "C" __device__ int constants(int *p) {
   int I = p[0] & 1;
-  printf("Coeffs=%g,%g,%g Fixed=%d Hidden=%d\n", Coeffs[0], Coeffs[1],
-         Coeffs[2], Fixed[I], Hidden[I]);
-  return int(Coeffs[0] * 16) * 100 + Fixed[I] * 10 + Hidden[I];
+  return (int(Coeffs[1] * 16) + int(Coeffs[2] * 16)) * 10000 +
+         int(Coeffs[0] * 16) * 100 + Fixed[I] * 10 + Hidden[I];
 }
 
-// Coeffs are generated multiples of 1/16; Fixed and Hidden keep theirs:
-// -4.6875 * 16 * 100 + 1 * 10 + 5.
-// GEN: {{^}}Coeffs=-4.6875,-12.5,-11.75 Fixed=1 Hidden=5{{$}}
-// GEN: {{^}}result[0] = -7485{{$}}
-// REP: {{^}}Coeffs=-4.6875,-12.5,-11.75 Fixed=1 Hidden=5{{$}}
-// REP: {{^}}replay result[0] = -7485{{$}}
+// Coeffs are generated multiples of 1/16, -4.6875, -12.5 and -11.75; Fixed and
+// Hidden keep theirs: (-200 - 188) * 10000 + -4.6875 * 16 * 100 + 1 * 10 + 5.
+// GEN: {{^}}result[0] = -3887485{{$}}
+// REP: {{^}}replay result[0] = -3887485{{$}}

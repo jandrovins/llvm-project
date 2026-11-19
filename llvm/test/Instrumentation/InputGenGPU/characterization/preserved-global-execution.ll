@@ -4,8 +4,8 @@
 ; RUN: split-file %s %t
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/nv.bc
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/amd.bc
-; RUN: llvm-extract --delete --func=__ig_entry %t/nv.bc -o %t/nv.functions.bc
-; RUN: llvm-extract --delete --func=__ig_entry %t/amd.bc -o %t/amd.functions.bc
+; RUN: llvm-extract --delete --func=__ig_entry --func=consume %t/nv.bc -o %t/nv.functions.bc
+; RUN: llvm-extract --delete --func=__ig_entry --func=consume %t/amd.bc -o %t/amd.functions.bc
 ; RUN: llvm-link %t/nv.functions.bc %t/harness.ll -o %t/nv.linked.bc
 ; RUN: llvm-link %t/amd.functions.bc %t/harness.ll -o %t/amd.linked.bc
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu -data-layout=e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128 -passes=verify %t/nv.linked.bc -o %t/nv.host.bc
@@ -26,7 +26,9 @@ target datalayout = "e-p:64:64-i64:64-n32:64"
 @shared = internal addrspace(3) global i32 0
 @functions = internal constant [2 x ptr] [ptr @twice, ptr @thrice]
 
-declare i32 @consume(ptr)
+define i32 @consume(ptr %p) {
+  ret i32 0
+}
 
 define internal i32 @twice(i32 %v) {
   %r = mul i32 %v, 2

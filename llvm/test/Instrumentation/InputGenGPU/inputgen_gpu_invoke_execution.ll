@@ -3,7 +3,7 @@
 ; are linked after instrumentation; nothing throws.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/instrumented.bc
-; RUN: llvm-extract --delete --func=__ig_entry %t/instrumented.bc -o %t/functions.bc
+; RUN: llvm-extract --delete --func=__ig_entry --func=observe %t/instrumented.bc -o %t/functions.bc
 ; RUN: llvm-link %t/functions.bc %t/harness.ll -o %t/linked.bc
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu --data-layout="e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128" %t/linked.bc -o %t/host.bc
 ; RUN: %lli %t/host.bc
@@ -12,7 +12,9 @@
 ;--- program.ll
 target triple = "nvptx64-nvidia-cuda"
 declare i32 @personality(...)
-declare void @observe()
+define void @observe() {
+  ret void
+}
 define internal i32 @helper(ptr %p) {
   %v = load i32, ptr %p, align 4
   ret i32 %v

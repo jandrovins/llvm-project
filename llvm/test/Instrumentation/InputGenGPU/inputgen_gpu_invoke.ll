@@ -3,8 +3,8 @@
 ; predecessors, which keep reaching it unchecked, with its PHIs updated; the
 ; unwind edge and the landing pad are left alone, since a failing function
 ; returns normally. A callbr can only call inline asm (asm goto), never an
-; instrumented function: with a pointer operand it rejects the program like any
-; call InputGen cannot see, and without one it is used directly.
+; instrumented function, and is rejected with or without a pointer operand,
+; like any inline asm.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/invoke.ll 2>&1 | FileCheck %s
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/callbr-pointer.ll 2>&1 | FileCheck %s --check-prefix=CALLBR-POINTER
@@ -30,7 +30,7 @@
 ; CHECK: [[OK2]]:
 ; CHECK-NEXT: br label %only
 ; CHECK: only:
-; CHECK-NEXT: call void @observe(i32 %b)
+; CHECK-NEXT: store volatile i32 %b, ptr addrspace(3) @observed
 ; The other predecessor still reaches the join unchecked.
 ; CHECK: join:
 ; CHECK-NEXT: %r = phi i32 [ %a, %[[OK1]] ], [ %b, %only ]
@@ -41,17 +41,15 @@
 ; CHECK: inputgen.error:
 ; CHECK-NEXT: ret i32 0
 ; CHECK: define {{.*}} @__ig_entry
-; CALLBR-POINTER: warning: InputGen GPU does not support passing pointer arguments to indirect or external calls in 'entry'
+; CALLBR-POINTER: warning: InputGen GPU does not support inline assembly in 'entry'
 ; CALLBR-POINTER-NOT: @__ig_entry
-; CALLBR-NOT: warning:
-; CALLBR: callbr void asm "", "r,!i"(i32 %n)
-; CALLBR-NOT: __ig_error_pending
-; CALLBR: define {{.*}} @__ig_entry
+; CALLBR: warning: InputGen GPU does not support inline assembly in 'entry'
+; CALLBR-NOT: @__ig_entry
 
 ;--- invoke.ll
 target triple = "nvptx64-nvidia-cuda"
 declare i32 @personality(...)
-declare void @observe(i32)
+@observed = addrspace(3) global i32 0
 define internal i32 @helper(ptr %p) {
   %v = load i32, ptr %p, align 4
   ret i32 %v
@@ -64,11 +62,11 @@ first:
 second:
   %b = invoke i32 @helper(ptr %p) to label %only unwind label %lpad
 only:
-  call void @observe(i32 %b)
+  store volatile i32 %b, ptr addrspace(3) @observed
   br label %join
 join:
   %r = phi i32 [ %a, %first ], [ %b, %only ]
-  call void @observe(i32 %r)
+  store volatile i32 %r, ptr addrspace(3) @observed
   ret i32 %r
 lpad:
   %lp = landingpad { ptr, i32 } cleanup

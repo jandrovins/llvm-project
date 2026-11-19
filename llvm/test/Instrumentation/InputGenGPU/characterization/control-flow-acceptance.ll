@@ -5,9 +5,13 @@
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --implicit-check-not=warning:
 ; CHECK: define {{(ptx_kernel|amdgpu_kernel)}} void @__ig_entry(
 
-declare i32 @opaque_scalar(i32)
+define internal i32 @opaque_scalar(i32 %x) {
+  %y = mul i32 %x, 3
+  ret i32 %y
+}
 
-; Scalar calls, including indirect calls, are currently accepted. An indirect
+; Scalar calls of defined functions, including indirect calls, are accepted
+; (a declaration is rejected since virtual-pointers-simple). An indirect
 ; call through a function pointer that may come from input, such as the
 ; helper's own %fn parameter, is rejected, so the callee comes from a constant
 ; table of functions (edit approved by the user).
