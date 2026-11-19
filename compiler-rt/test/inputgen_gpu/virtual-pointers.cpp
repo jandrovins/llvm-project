@@ -16,6 +16,7 @@
 #include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -227,6 +228,35 @@ static void checkReplayLiveness(const std::string &Path) {
   }
 }
 
+// A record may give a field a pointer back to object zero, which is always
+// live; checked replay follows it without touching the liveness table.
+static void checkRelationToObjectZero(const std::string &Path) {
+  Factory F = generation({1, 1, 64, 3, /*Seed=*/0});
+  char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+  loadPointer(A);
+  assert(!__ig_error_pending());
+  __ig_store_result(0, 0, INPUTGEN_GPU_VALUE_INTEGER);
+  assert(!writeGenerationRecord(Path, F));
+  std::ifstream In(Path, std::ios::binary);
+  std::string Bytes((std::istreambuf_iterator<char>(In)), {});
+  In.close();
+  const size_t Target = sizeof(InputGenGPUInputFileHeader) +
+                        sizeof(InputGenGPUFactorySliceHeader) +
+                        offsetof(InputGenGPUFactoryPointerRelation, TargetObject);
+  uint32_t Zero = 0;
+  Bytes.replace(Target, 4, reinterpret_cast<const char *>(&Zero), 4);
+  const std::string ZeroPath = Path + ".zero";
+  {
+    std::ofstream Out(ZeroPath, std::ios::binary);
+    Out.write(Bytes.data(), Bytes.size());
+  }
+  Factory R = replayOf(ZeroPath);
+  A = static_cast<char *>(__ig_prepare_thread(R.data(), 16));
+  assert(loadPointer(A) == A && !__ig_error_pending());
+  storeInt(A + 8);
+  assert(!__ig_error_pending());
+}
+
 // Alignment is checked on a token's offset: an object whose real address is
 // 16 modulo 32 still takes an access aligned to 32 at offset 0, and not at
 // offset 16. Slots of 3 * 48 bytes alternate between 0 and 16 modulo 32.
@@ -284,6 +314,7 @@ int main(int, char **Argv) {
 #if !defined(INPUTGEN_GPU_TEST_ADDRESSES_CARRY_TAG)
   checkObjectTokens(Argv[1]);
   checkReplayLiveness(Argv[1]);
+  checkRelationToObjectZero(Argv[1]);
   checkAlignment();
   checkRealAddresses();
   checkSegmentCasts();

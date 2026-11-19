@@ -404,7 +404,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     InputGenGPUFactoryPointerRelation *Relation =
         relationFor(Factory, Slice, &Access, ValueKind);
     if (!Relation)
-      return Access.Data;
+      return Pointer;
     // The field's first value is the target's token, the same for both pointer
     // kinds, and the target is live from now on. The field may be anywhere,
     // such as in a packed struct, so its bytes are copied.
@@ -412,7 +412,9 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
         firstObjectId(Factory, threadIndex(Factory)) + Relation->TargetObject,
         (int64_t)Relation->TargetOffset);
     __builtin_memcpy(Access.Data, &Token, sizeof(Token));
-    inputgenGPURelations(Slice)[Relation->TargetObject - 1].Live = 1;
+    // Object zero, a target a record may name, is always live.
+    if (Relation->TargetObject)
+      inputgenGPURelations(Slice)[Relation->TargetObject - 1].Live = 1;
     markNotInput(&Access, ValueSize);
     return Access.Data;
   }
