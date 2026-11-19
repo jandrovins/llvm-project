@@ -7,7 +7,9 @@
 // object and past the factory, in both modes), a select and a helper, and a
 // pointer cast to global memory and back keeps its object. A pointer that
 // leaves its object and comes back, past -O2, reads its object; a pointer
-// rounded up to 32 bytes keeps the alignment the program computed. Errors
+// rounded up to 32 bytes stays in its object, and what it stores reads back.
+// (Which element it lands on may differ from native replay: a token is aligned
+// as its offset, the object behind it only to 16 bytes.) Errors
 // reach the host across what the optimizer knows of a helper: at -O2 the
 // helper's parameter is marked returned, its error path returns null instead,
 // and the generate image drops the attribute.
