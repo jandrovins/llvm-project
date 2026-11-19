@@ -10,8 +10,11 @@
 ; boundary are here too: masked and vector-predicated memory intrinsics, an
 ; intrinsic given a pointer that may be input, a vector address-space cast out
 ; of generic memory, a shared pointer read from memory that may be input,
-; memory that may be input passed by value, a by-value entry argument, and a
-; datalayout whose generic or global pointers are not 64-bit little-endian.
+; memory that may be input passed by value, a call back into an entry function
+; that takes arguments by value, and a datalayout whose generic or global
+; pointers are not 64-bit little-endian. An entry function's by-value argument
+; is passed by reference in the generate image, so that its reads get
+; callbacks; the replay image keeps the copy.
 ; RUN: split-file %s %t
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/declared-pointer.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_POINTER --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/declared-pointer.ll 2>&1 | FileCheck %s --check-prefix=DECLARED_POINTER --implicit-check-not=define{{.*}}@__ig_
@@ -49,10 +52,12 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/shared-field.ll 2>&1 | FileCheck %s --check-prefix=SHARED_FIELD --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-helper.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_HELPER --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-helper.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_HELPER --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_ENTRY --implicit-check-not=define{{.*}}@__ig_
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_ENTRY --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-recursion.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_RECURSION --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-recursion.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_RECURSION --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_ENTRY --implicit-check-not=warning:
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%S/runtimes/inputgen_gpu_replay_rt.ll -inputgen-gpu-entry-function=entry -S %t/byval-entry.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_REPLAY --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %t/indirect-defined.ll 2>&1 | FileCheck %s --check-prefix=INDIRECT_DEFINED --implicit-check-not=warning:
 
 ; DECLARED_POINTER: warning: InputGen GPU does not support calling 'external', which it cannot instrument, in 'entry'
@@ -73,8 +78,18 @@
 ; VECTOR_CAST: warning: InputGen GPU does not support a vector address-space cast of generic or global pointers in 'entry'
 ; SHARED_FIELD: warning: InputGen GPU does not support reading a pointer outside the generic and global address spaces from memory that may be input in 'entry'
 ; BYVAL_HELPER: warning: InputGen GPU does not support passing memory that may be input by value in 'entry'
-; BYVAL_ENTRY: warning: InputGen GPU does not support by-value arguments of 'entry'
 ; BIG_ENDIAN: warning: InputGen GPU requires 64-bit little-endian generic and global pointers
+; BYVAL_RECURSION: warning: InputGen GPU does not support calling 'entry', which takes arguments by value, from code it reaches
+
+; The generate image reads the struct through the entry argument, with
+; callbacks; the program's own kernel calls it without the attribute too.
+; BYVAL_ENTRY-LABEL: define i32 @entry(ptr %s)
+; BYVAL_ENTRY: call ptr @__ig_pre_load(ptr %s, i32 0, i64 4,
+; BYVAL_ENTRY-LABEL: define ptx_kernel void @kernel(
+; BYVAL_ENTRY: call i32 @entry(ptr %s)
+; BYVAL_ENTRY: define ptx_kernel void @__ig_entry(
+; BYVAL_REPLAY-LABEL: define i32 @entry(ptr byval(%struct) %s)
+; BYVAL_REPLAY: call i32 @entry(ptr byval(%struct) %s)
 
 ; The table's targets are instrumented, and the call checks the error after.
 ; INDIRECT_DEFINED-LABEL: define internal i32 @first(
@@ -265,6 +280,22 @@ define i32 @entry(ptr %p) {
 %struct = type { i32, i32 }
 define i32 @entry(ptr byval(%struct) %s) {
   %v = load i32, ptr %s, align 4
+  ret i32 %v
+}
+define ptx_kernel void @kernel(ptr byval(%struct) %s) {
+  %r = call i32 @entry(ptr byval(%struct) %s)
+  ret void
+}
+
+;--- byval-recursion.ll
+%struct = type { i32, i32 }
+define i32 @entry(ptr byval(%struct) %s, i1 %again) {
+  %v = load i32, ptr %s, align 4
+  br i1 %again, label %recurse, label %done
+recurse:
+  %r = call i32 @entry(ptr byval(%struct) %s, i1 false)
+  ret i32 %r
+done:
   ret i32 %v
 }
 

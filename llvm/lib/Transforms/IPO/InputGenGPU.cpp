@@ -830,6 +830,16 @@ bool collectInstrumentedFunctions(Function *EntryFn,
         collectProgramCallees(Call->getCalledOperand(), Seen, Callees);
       }
       for (Function *Target : Callees) {
+        // The generate image passes the entry function's by-value arguments
+        // by reference (dropEntryByVal), which only the entry kernel's call
+        // may do.
+        if (Target == EntryFn && any_of(EntryFn->args(), [](Argument &Arg) {
+              return Arg.hasByValAttr();
+            }))
+          return warn(IIRB.Ctx, "InputGen GPU does not support calling '" +
+                                    EntryFn->getName() +
+                                    "', which takes arguments by value, from "
+                                    "code it reaches");
         // An available_externally body is replaced at link time by code
         // without callbacks. printf and the device library's assert and heap
         // are not supported even where a library defines them.
@@ -947,12 +957,6 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
         Layout.getIndexSizeInBits(AS) != 64)
       return Reject("InputGen GPU requires 64-bit little-endian generic and "
                     "global pointers");
-  // The copy a byval argument implies runs in the call's lowering, with no
-  // callback.
-  for (Argument &Arg : EntryFn->args())
-    if (Arg.hasByValAttr())
-      return Reject("InputGen GPU does not support by-value arguments of '" +
-                    EntryFunctionName + "'");
 
   // The replay image may not even declare what the pass adds to it, since the
   // pass leaves everything the module has as it is.
@@ -1569,6 +1573,27 @@ void convertProgramCasts(FunctionSet &Instrumented) {
   }
 }
 
+// The copy a byval argument of the entry function implies runs in the call's
+// lowering, with no callback, from object 0's pointer. In the generate image
+// the function takes the object itself instead: it reads and writes the struct
+// through its pointer, with callbacks, and the object is private to the entry
+// kernel's call, so a by-value copy's semantics are kept. Every call site
+// loses the attribute too; the program's own kernels never run in the generate
+// image, and admission rejects any other call of the entry function. The
+// replay image keeps the attribute and copies the recorded bytes natively.
+void dropEntryByVal(Function &EntryFn) {
+  for (Argument &Arg : EntryFn.args()) {
+    if (!Arg.hasByValAttr())
+      continue;
+    unsigned ArgNo = Arg.getArgNo();
+    EntryFn.removeParamAttr(ArgNo, Attribute::ByVal);
+    for (User *U : EntryFn.users())
+      if (auto *Call = dyn_cast<CallBase>(U);
+          Call && Call->getCalledFunction() == &EntryFn)
+        Call->removeParamAttr(ArgNo, Attribute::ByVal);
+  }
+}
+
 constexpr StringLiteral SegmentCheckName = "__ig_check_segment_cast";
 
 // A factory pointer is never in shared, private or constant memory, so a
@@ -1878,6 +1903,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.
+  dropEntryByVal(*Entry->EntryFn);
   for (Function *Fn : Instrumented) {
     dropInvalidatedAttributes(*Fn);
     dropTokenPromises(*Fn);
