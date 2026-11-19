@@ -1793,9 +1793,13 @@ bool isSegmentCastCheck(const Instruction &I) {
 // to. Parameters keep align and nonnull, which hold of tokens.
 void dropTokenPromises(Function &Fn) {
   AttributeMask ParamMask, RetMask;
+  // sret and byref imply dereferenceable storage too; every instrumented
+  // function and every call of one loses them alike, so caller and callee
+  // still agree.
   for (Attribute::AttrKind Kind :
        {Attribute::Dereferenceable, Attribute::DereferenceableOrNull,
-        Attribute::Initializes, Attribute::Returned})
+        Attribute::Initializes, Attribute::Returned, Attribute::StructRet,
+        Attribute::ByRef})
     ParamMask.addAttribute(Kind);
   for (Attribute::AttrKind Kind :
        {Attribute::Dereferenceable, Attribute::DereferenceableOrNull,

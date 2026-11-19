@@ -4,7 +4,8 @@
 ; results, !dereferenceable and !dereferenceable_or_null on loads and
 ; inttoptr, the dereferenceability bundles of llvm.assume, the result's
 ; nonnull, noundef, range, align and nofpclass and the calls' !range, !nonnull
-; and !noundef, the parameter attribute returned, and noreturn. A parameter's
+; and !noundef, the parameter attributes returned, sret and byref (which imply
+; dereferenceable storage), and noreturn. A parameter's
 ; align and nonnull stay, as tokens keep them. The replay image keeps all.
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%S/runtimes/inputgen_gpu_replay_rt.ll -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --check-prefix=REPLAY
@@ -16,11 +17,15 @@
 ; CHECK-LABEL: define void @fill(ptr %p)
 ; CHECK-LABEL: define void @stop(ptr %p)
 ; CHECK-NOT: noreturn
+; CHECK-LABEL: define void @make(ptr %out)
+; CHECK-LABEL: define i32 @look(ptr %q)
 ; CHECK-LABEL: define i64 @entry(
 ; CHECK: %d = call ptr @deref(ptr %p)
 ; CHECK: %r = call i64 @ranged(ptr %p){{$}}
 ; CHECK: %i = call ptr @identity(ptr %p)
 ; CHECK: call void @fill(ptr %p)
+; CHECK: call void @make(ptr %p){{$}}
+; CHECK: call i32 @look(ptr %p){{$}}
 ; CHECK: %field = load ptr, ptr {{%.*}}, align 8{{$}}
 ; CHECK: %cast = inttoptr i64 %bits to ptr{{$}}
 ; CHECK: call void @llvm.assume(i1 true){{$}}
@@ -31,6 +36,8 @@
 ; REPLAY-LABEL: define nonnull ptr @identity(ptr returned %p)
 ; REPLAY-LABEL: define void @fill(ptr initializes((0, 4)) %p)
 ; REPLAY-LABEL: define void @stop(ptr %p) #{{[0-9]+}}
+; REPLAY-LABEL: define void @make(ptr sret([4 x i32]) %out)
+; REPLAY-LABEL: define i32 @look(ptr byref(i32) %q)
 ; REPLAY-LABEL: define i64 @entry(
 ; REPLAY: %r = call i64 @ranged(ptr %p), !range
 ; REPLAY: %field = load ptr, ptr %p, align 8, !dereferenceable
@@ -64,11 +71,23 @@ define void @stop(ptr %p) noreturn {
   unreachable
 }
 
+define void @make(ptr sret([4 x i32]) %out) {
+  store i32 42, ptr %out
+  ret void
+}
+
+define i32 @look(ptr byref(i32) %q) {
+  %v = load i32, ptr %q
+  ret i32 %v
+}
+
 define i64 @entry(ptr %p, i1 %c) {
   %d = call ptr @deref(ptr %p)
   %r = call i64 @ranged(ptr %p), !range !0
   %i = call ptr @identity(ptr %p)
   call void @fill(ptr %p)
+  call void @make(ptr sret([4 x i32]) %p)
+  %l = call i32 @look(ptr byref(i32) %p)
   %field = load ptr, ptr %p, align 8, !dereferenceable !1, !dereferenceable_or_null !1
   %bits = ptrtoint ptr %field to i64
   %cast = inttoptr i64 %bits to ptr, !dereferenceable !1, !dereferenceable_or_null !1
