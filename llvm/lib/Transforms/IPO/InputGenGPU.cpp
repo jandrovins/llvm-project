@@ -728,6 +728,14 @@ const char *unsupportedPointerFlow(Instruction &I) {
   // va_arg reads and advances the argument list without a callback.
   if (isa<VAArgInst>(I))
     return "va_arg";
+  // A segment pointer made from integers the runtime cannot check as one
+  // 64-bit value.
+  if (auto *IntToPtr = dyn_cast<IntToPtrInst>(&I);
+      IntToPtr && IntToPtr->getAddressSpace() > 1 &&
+      (IntToPtr->getType()->isVectorTy() ||
+       IntToPtr->getOperand(0)->getType()->getIntegerBitWidth() > 64))
+    return "converting a vector or an integer wider than 64 bits into a "
+           "pointer outside the generic and global address spaces";
   if (auto *Cast = dyn_cast<AddrSpaceCastInst>(&I);
       Cast && Cast->getType()->isVectorTy() && Cast->getSrcAddressSpace() <= 1 &&
       !isa<Constant>(Cast->getPointerOperand()))
@@ -1679,7 +1687,8 @@ constexpr StringLiteral SegmentCheckName = "__ig_check_segment_cast";
 // A factory pointer is never in shared, private or constant memory, so a
 // conversion of one into such an address space, by addrspacecast of a pointer
 // that may be input or by inttoptr of a 64-bit integer, first asks the runtime,
-// which reports error 7 for a token. The error branch then skips the
+// which reports error 7 for a token; so does a 64-bit pointer of such an
+// address space read from generic or global memory, once read. The error branch then skips the
 // conversion's uses (addInputGenGPUErrorPropagation).
 void addSegmentCastChecks(Module &M, FunctionSet &Instrumented) {
   LLVMContext &Ctx = M.getContext();
@@ -1688,6 +1697,7 @@ void addSegmentCastChecks(Module &M, FunctionSet &Instrumented) {
       SegmentCheckName, Type::getVoidTy(Ctx), PtrTy);
   for (Function *Fn : Instrumented) {
     SmallVector<Instruction *> Casts;
+    SmallVector<LoadInst *> Loaded;
     for (Instruction &I : instructions(Fn)) {
       if (auto *Cast = dyn_cast<AddrSpaceCastInst>(&I);
           Cast && !Cast->getType()->isVectorTy() &&
@@ -1699,6 +1709,16 @@ void addSegmentCastChecks(Module &M, FunctionSet &Instrumented) {
           IntToPtr->getAddressSpace() > 1 &&
           IntToPtr->getOperand(0)->getType()->isIntegerTy(64))
         Casts.push_back(IntToPtr);
+      // A 64-bit segment pointer read back from memory may hold a token's
+      // bits, as when a struct with such a field is copied from input as an
+      // integer; it is checked once read, before any use.
+      if (auto *Load = dyn_cast<LoadInst>(&I);
+          Load && Load->getType()->isPointerTy() &&
+          Load->getPointerAddressSpace() <= 1 &&
+          Load->getType()->getPointerAddressSpace() > 1 &&
+          M.getDataLayout().getPointerSizeInBits(
+              Load->getType()->getPointerAddressSpace()) == 64)
+        Loaded.push_back(Load);
     }
     for (Instruction *Cast : Casts) {
       IRBuilder<> Builder(Cast);
@@ -1706,6 +1726,13 @@ void addSegmentCastChecks(Module &M, FunctionSet &Instrumented) {
       Builder.CreateCall(Check, {Source->getType()->isPointerTy()
                                      ? castKeepingTokens(Builder, Source, PtrTy)
                                      : Builder.CreateIntToPtr(Source, PtrTy)});
+    }
+    for (LoadInst *Load : Loaded) {
+      IRBuilder<> Builder(Load->getNextNode());
+      Builder.CreateCall(Check, {Builder.CreateIntToPtr(
+                                    Builder.CreatePtrToInt(Load,
+                                                           Builder.getInt64Ty()),
+                                    PtrTy)});
     }
   }
 }
