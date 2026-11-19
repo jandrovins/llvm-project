@@ -176,9 +176,22 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
 
 } // namespace
 
+Error checkPointerIds(const FactoryConfig &Config) {
+  if ((uint64_t)numGPUThreads(Config) * Config.ObjectsPerThread >
+      INPUTGEN_GPU_MAX_OBJECT_SLOTS)
+    return Error("too many object slots for the generate image: " +
+                 std::to_string((uint64_t)numGPUThreads(Config) *
+                                Config.ObjectsPerThread) +
+                 " threads times objects per thread, at most " +
+                 std::to_string(INPUTGEN_GPU_MAX_OBJECT_SLOTS));
+  return Error();
+}
+
 Error validateGenerationConfig(const FactoryConfig &Config) {
   if (!isValidGeometry(Config))
     return Error("invalid InputGen factory layout");
+  if (Error TooMany = checkPointerIds(Config))
+    return TooMany;
   if (Config.IntMin > Config.IntMax)
     return Error("invalid integer range: minimum " +
                  std::to_string(Config.IntMin) + " is above maximum " +
@@ -226,8 +239,7 @@ bool hasValidRelations(const FactoryConfig &Config,
     if (Relation.OwnerObject >= Slice.ObjectCount ||
         Relation.TargetObject >= Slice.ObjectCount ||
         (Relation.ValueKind != INPUTGEN_GPU_VALUE_POINTER &&
-         Relation.ValueKind != INPUTGEN_GPU_VALUE_GLOBAL_POINTER) ||
-        Relation.Reserved)
+         Relation.ValueKind != INPUTGEN_GPU_VALUE_GLOBAL_POINTER))
       return false;
     uint64_t OwnerCapacity = inputgenGPUObjectCapacity(
         &Slice, Config.ObjectBytes, Relation.OwnerObject);
@@ -258,6 +270,10 @@ bool isValidRecordedSlice(const FactoryConfig &Config,
       Slice.ResultBits[0] || Slice.ResultBits[1] ||
       !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
     return false;
+  // Live is the runtime's: a record holds it as zero.
+  for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
+    if (inputgenGPURelations(&Slice)[I].Live)
+      return false;
   const uint8_t *Start = reinterpret_cast<const uint8_t *>(&Slice);
   // The relation entries and object slots that are not live.
   if (!isZero(reinterpret_cast<const uint8_t *>(inputgenGPURelations(&Slice) +
@@ -468,6 +484,8 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
     std::memcpy(inputgenGPURelations(Recorded), inputgenGPURelations(&Slice),
                 (Slice.ObjectCount - 1) *
                     sizeof(InputGenGPUFactoryPointerRelation));
+    for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
+      inputgenGPURelations(Recorded)[I].Live = 0;
 
     for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
          ++ObjectIndex) {

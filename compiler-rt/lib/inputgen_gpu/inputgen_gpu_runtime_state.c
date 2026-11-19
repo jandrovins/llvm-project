@@ -283,7 +283,7 @@ relationFor(const InputGenGPUFactoryHeader *Factory,
   Relation->TargetObject = Slice->ObjectCount++;
   Relation->TargetOffset = 0;
   Relation->ValueKind = (uint32_t)ValueKind;
-  Relation->Reserved = 0;
+  Relation->Live = 0;
   return Relation;
 }
 

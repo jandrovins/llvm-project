@@ -123,7 +123,7 @@ enum : size_t {
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
   KindAt = OwnerAt + 16,
-  ReservedAt = OwnerAt + 20,
+  LiveAt = OwnerAt + 20,
   Relation1At = OwnerAt + 24,
   PaddingAt = OwnerAt + 2 * 24,
   Object0At = PaddingAt + 8,
@@ -237,7 +237,7 @@ static void checkReplayFactory() {
   assert(Relation->OwnerObject == 0 && Relation->FieldOffset == 0);
   assert(Relation->TargetObject == 1 && Relation->TargetOffset == 0);
   assert(Relation->ValueKind == INPUTGEN_GPU_VALUE_POINTER &&
-         Relation->Reserved == 0);
+         Relation->Live == 0);
 
   const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
                                                        Layout->ObjectBytes, 0);
@@ -498,11 +498,11 @@ static void checkMalformed(const Bytes &Good) {
   assert(createReplayFactory(Name));
   writeFile(Name, with32(Good, TargetOffsetAt, 64));
   assert(createReplayFactory(Name));
-  // A relation's kind is one of the two pointer kinds, and its reserved word is
-  // zero.
+  // A relation's kind is one of the two pointer kinds, and its Live word, the
+  // runtime's, is zero.
   for (uint32_t Kind : {0, 1, 3, 6, 0x104})
     rejects(with32(Good, KindAt, Kind), Invalid);
-  rejects(with32(Good, ReservedAt, 1), Invalid);
+  rejects(with32(Good, LiveAt, 1), Invalid);
   writeFile(Name, with32(Good, KindAt, 5));
   assert(createReplayFactory(Name));
 
@@ -664,7 +664,7 @@ static void checkRejectedWrites() {
             ->TargetObject = 2;
       },
       "generated an invalid InputGen record");
-  // So would a relation of no pointer kind, or with its reserved word set.
+  // So would a relation of no pointer kind.
   auto Relation0 = [](Factory &F) {
     return reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
         reinterpret_cast<char *>(sliceHeader(F, 0)) +
@@ -672,8 +672,17 @@ static void checkRejectedWrites() {
   };
   rejectedWrite([&](Factory &F) { Relation0(F)->ValueKind = 1; },
                 "generated an invalid InputGen record");
-  rejectedWrite([&](Factory &F) { Relation0(F)->Reserved = 1; },
-                "generated an invalid InputGen record");
+  // Live is runtime state: a run sets it, and the record holds it as zero.
+  {
+    Factory F = generate();
+    Relation0(F)->Live = 1;
+    std::string Live = Path + ".live";
+    assert(!writeGenerationRecord(Live, F));
+    auto Replay = createReplayFactory(Live);
+    assert(Replay);
+    Factory Recorded = std::move(Replay).value();
+    assert(Relation0(Recorded)->Live == 0);
+  }
 }
 
 // Input globals follow the slices in a record, each once, by name, and after

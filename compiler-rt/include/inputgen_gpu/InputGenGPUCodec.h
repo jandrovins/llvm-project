@@ -92,6 +92,9 @@ struct Factory {
 // Whether a generation configuration is valid, as createGenerationFactory
 // checks it, without allocating a factory.
 Error validateGenerationConfig(const FactoryConfig &Config);
+// Whether every object slot of the launch has its own id in a pointer token, as
+// generate and checked replay need; native replay has no tokens.
+Error checkPointerIds(const FactoryConfig &Config);
 Result<Factory> createGenerationFactory(const FactoryConfig &Config,
                                         std::vector<InputGlobal> Globals = {});
 Result<Factory> createReplayFactory(const std::string &Filename);

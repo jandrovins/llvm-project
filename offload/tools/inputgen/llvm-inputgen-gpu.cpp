@@ -272,6 +272,10 @@ int runInputGenGPU() {
     if (!FactoryOrErr)
       return fail(FactoryOrErr.error().message());
     HostFactory = std::move(FactoryOrErr).value();
+    if (!IsNativeReplay)
+      if (inputgen_gpu::Error TooMany =
+              inputgen_gpu::checkPointerIds(HostFactory.Config))
+        return fail(TooMany.message());
   }
   // Nothing checks the program's own code as it runs, so the record must be one
   // it can start from.

@@ -89,15 +89,20 @@ typedef struct InputGenGPUFactoryGlobal {
 // describes the field's first value: ValueKind is the kind of pointer the field
 // was first read as, INPUTGEN_GPU_VALUE_POINTER or
 // INPUTGEN_GPU_VALUE_GLOBAL_POINTER, and so the form its address is written in
-// when replay sets the field up before the program runs. Reserved is zero, and
-// keeps every region after the relation table 8-byte aligned.
+// when replay sets the field up before the program runs.
+//
+// Live belongs to the table, not to its own row: row K - 1's Live is set once a
+// relation, in any row, has given the program a pointer to object K in this
+// run, so that only an object the program has been given counts as live. It is
+// runtime state: a record holds it as zero. It also keeps every region after
+// the relation table 8-byte aligned.
 typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t OwnerObject;
   uint32_t FieldOffset;
   uint32_t TargetObject;
   uint32_t TargetOffset;
   uint32_t ValueKind;
-  uint32_t Reserved;
+  uint32_t Live;
 } InputGenGPUFactoryPointerRelation;
 
 enum {
@@ -107,6 +112,13 @@ enum {
   INPUTGEN_GPU_FACTORY_ERROR_ACCESS = 3u,
   INPUTGEN_GPU_FACTORY_ERROR_REPLAY = 4u,
   INPUTGEN_GPU_FACTORY_ERROR_TYPE = 5u,
+  // A pointer value that is not a pointer the program was given into one of
+  // this thread's live objects: a token with wrong check bits, of another
+  // thread's object or of one not given yet, or an untagged address inside the
+  // factory.
+  INPUTGEN_GPU_FACTORY_ERROR_POINTER = 6u,
+  // A token converted into a shared, private or constant pointer.
+  INPUTGEN_GPU_FACTORY_ERROR_SEGMENT_CAST = 7u,
 };
 
 // Records one GPU thread's fixed slice, allocator state, and return value.
@@ -223,6 +235,79 @@ static inline uint64_t
 inputgenGPUObjectCapacity(const InputGenGPUFactorySliceHeader *Slice,
                           uint64_t ObjectBytes, uint32_t ObjectIndex) {
   return ObjectIndex == 0 ? Slice->ArgumentBytes : ObjectBytes;
+}
+
+// A pointer into a factory object, as the generate image gives it to the
+// program in generate and in checked replay. Native replay gives real
+// addresses.
+//
+//   bits 63:62  tag, 01. Only 01 is ever made; values with 00, 10 or 11 are
+//               real addresses, so a later scheme may claim 10 or 11.
+//   bits 61:36  object id, ThreadIndex * ObjectsPerThread + ObjectIndex,
+//               unique in the launch, so a pointer handed to another thread
+//               names an object that thread does not own.
+//   bits 35:33  check bits, 101. Arithmetic whose offset leaves its field
+//               carries into them or borrows from them.
+//   bits 32:0   offset, biased by 2^32: offsets from -2^32 to 2^32 - 1. At
+//               offset 0 the low 32 bits are zero, so a pointer's alignment is
+//               its offset's, and pointers into one object compare and
+//               subtract as their offsets, one-past and negative ones too.
+//
+// Limits it sets: at most 2^26 object slots in a launch, which the host checks
+// for generate and checked replay, and an offset within +-4 GiB, which holds
+// every object up to the largest --object-bytes (0xfffffff0) and its one-past
+// pointer. Arithmetic that moves the id field without changing the check bits
+// lands in another object unnoticed: equal offsets of adjacent ids are 2^36
+// bytes (64 GiB) apart.
+//
+// A token's alignment is its offset's, while the object behind it is only
+// 16-byte aligned, so accesses check alignment on the offset and claim at most
+// 16 bytes of alignment.
+//
+// Telling it from real addresses. NVPTX generic addresses lie below 2^49, the
+// widest CUDA virtual address. On AMDGPU, global addresses are canonical (bits
+// 63:47 all equal), and the LDS and private apertures are named by their top 16
+// bits, read from hardware registers (AMDGPUUsage, "Address Spaces"). So no
+// documented address starts with 01, and each thread checks when it starts
+// that a shared and a local address of its own do not either.
+//
+// Room for later: an allocator can map the id through a table to an owner,
+// base and size, and a token keeps naming its object when the object grows or
+// moves, downwards through negative offsets.
+#define INPUTGEN_GPU_POINTER_TAG 1ull
+#define INPUTGEN_GPU_POINTER_ID_BITS 26u
+#define INPUTGEN_GPU_POINTER_CHECK 5ull
+#define INPUTGEN_GPU_POINTER_OFFSET_BITS 33u
+#define INPUTGEN_GPU_POINTER_OFFSET_BIAS ((int64_t)1 << 32)
+#define INPUTGEN_GPU_MAX_OBJECT_SLOTS (1ull << INPUTGEN_GPU_POINTER_ID_BITS)
+
+// Whether Value carries the tag.
+static inline int inputgenGPUHasPointerTag(uint64_t Value) {
+  return Value >> 62 == INPUTGEN_GPU_POINTER_TAG;
+}
+
+// The token of Offset in object Id. Id is below INPUTGEN_GPU_MAX_OBJECT_SLOTS
+// and Offset within the offset field's range.
+static inline uint64_t inputgenGPUEncodePointer(uint64_t Id, int64_t Offset) {
+  return INPUTGEN_GPU_POINTER_TAG << 62 |
+         Id << (INPUTGEN_GPU_POINTER_OFFSET_BITS + 3) |
+         INPUTGEN_GPU_POINTER_CHECK << INPUTGEN_GPU_POINTER_OFFSET_BITS |
+         (uint64_t)(Offset + INPUTGEN_GPU_POINTER_OFFSET_BIAS);
+}
+
+// The object id and offset of a tagged Value, or 0 when its check bits are
+// wrong.
+static inline int inputgenGPUDecodePointer(uint64_t Value, uint64_t *Id,
+                                           int64_t *Offset) {
+  if ((Value >> INPUTGEN_GPU_POINTER_OFFSET_BITS & 7) !=
+      INPUTGEN_GPU_POINTER_CHECK)
+    return 0;
+  *Id = Value >> (INPUTGEN_GPU_POINTER_OFFSET_BITS + 3) &
+        (INPUTGEN_GPU_MAX_OBJECT_SLOTS - 1);
+  *Offset = (int64_t)(Value &
+                      (((uint64_t)1 << INPUTGEN_GPU_POINTER_OFFSET_BITS) - 1)) -
+            INPUTGEN_GPU_POINTER_OFFSET_BIAS;
+  return 1;
 }
 
 // Begins the on-disk input record and fixes replay-compatible geometry. Every
