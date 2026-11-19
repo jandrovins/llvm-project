@@ -22,6 +22,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/AttributeMask.h"
 #include "llvm/IR/CallingConv.h"
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IRBuilder.h"
@@ -30,6 +31,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
@@ -48,6 +50,7 @@
 using namespace llvm;
 using namespace llvm::inputgengpu;
 using namespace llvm::instrumentor;
+using namespace llvm::PatternMatch;
 
 #define DEBUG_TYPE "inputgen-gpu"
 
@@ -1369,8 +1372,68 @@ private:
     addMemoryCallback<StoreIO>(IIRB);
   }
 
+  // A load whose value the program may only hold in an interval draws from
+  // that interval, as an exact hint: the hint from comparisons where the two
+  // meet, else the interval alone. Any other value would be one the program
+  // never holds there, such as a C bool of 12, which an optimized read's
+  // !range makes poison.
   ValueHint hintFor(Value &V) const {
-    return Hints.lookup(dyn_cast<LoadInst>(&V));
+    auto *Load = dyn_cast<LoadInst>(&V);
+    ValueHint Hint = Hints.lookup(Load);
+    std::optional<std::pair<int64_t, int64_t>> Interval =
+        Load ? legalInterval(*Load) : std::nullopt;
+    if (!Interval)
+      return Hint;
+    auto [Min, Max] = *Interval;
+    if (Hint.Candidates.empty() &&
+        std::max(Hint.Min, Min) <= std::min(Hint.Max, Max)) {
+      Hint.Min = std::max(Hint.Min, Min);
+      Hint.Max = std::min(Hint.Max, Max);
+    } else {
+      Hint.Min = Min;
+      Hint.Max = Max;
+      Hint.Candidates.clear();
+    }
+    Hint.Exact = true;
+    Hint.Bound = Hint.Ascending = false;
+    return Hint;
+  }
+
+  // The values a load may give the program: the single interval of its
+  // !range; 0 to 1 for an i1, for a byte whose TBAA type is clang's C or C++
+  // bool (an optimized copy's field keeps only that, and code after it may
+  // assume 0 or 1), and for a byte the program only reads as a bool, truncated
+  // to i1 or compared with zero, as clang reads a C bool at -O0.
+  static std::optional<std::pair<int64_t, int64_t>>
+  legalInterval(LoadInst &Load) {
+    Type *Ty = Load.getType();
+    if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() > 64)
+      return std::nullopt;
+    if (MDNode *Range = Load.getMetadata(LLVMContext::MD_range);
+        Range && Range->getNumOperands() == 2) {
+      ConstantRange Allowed = getConstantRangeFromMetadata(*Range);
+      if (Allowed.isSignWrappedSet())
+        return std::nullopt;
+      return std::make_pair(Allowed.getSignedMin().getSExtValue(),
+                            Allowed.getSignedMax().getSExtValue());
+    }
+    if (Ty->isIntegerTy(1))
+      return std::make_pair(int64_t(0), int64_t(1));
+    if (const MDNode *TBAAType =
+            tbaaAccessType(Load.getMetadata(LLVMContext::MD_tbaa));
+        Ty->isIntegerTy(8) && TBAAType &&
+        (tbaaName(TBAAType) == "_Bool" || tbaaName(TBAAType) == "bool"))
+      return std::make_pair(int64_t(0), int64_t(1));
+    auto IsTruthTest = [](User *U) {
+      if (auto *Trunc = dyn_cast<TruncInst>(U))
+        return Trunc->getType()->isIntegerTy(1);
+      auto *Cmp = dyn_cast<ICmpInst>(U);
+      return Cmp && Cmp->isEquality() && match(Cmp->getOperand(1), m_Zero());
+    };
+    if (Ty->isIntegerTy(8) && !Load.use_empty() &&
+        all_of(Load.users(), IsTruthTest))
+      return std::make_pair(int64_t(0), int64_t(1));
+    return std::nullopt;
   }
 
   // The generic address of a constant array of the load's candidates, one per

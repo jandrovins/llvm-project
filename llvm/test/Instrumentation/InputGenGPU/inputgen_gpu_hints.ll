@@ -155,7 +155,8 @@
 ; CHECK: [[P_recursive:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: %recursive = load i32, ptr [[P_recursive]]
 ; An i1 is accepted, with no hint.
-; CHECK: [[P_flag:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
+; An i1 argument is drawn as 0 or 1, an exact hint (kind 513).
+; CHECK: [[P_flag:%.*]] = call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 1, i64 1, i32 513, i64 0, i64 1, ptr null, i32 0)
 ; CHECK: %flag = load i1, ptr [[P_flag]]
 
 ; With hints off, every load passes no hint.

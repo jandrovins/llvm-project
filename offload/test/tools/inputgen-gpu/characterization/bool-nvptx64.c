@@ -1,4 +1,5 @@
-// i1 arguments use the generated value's low bit. Both possible return values
+// i1 arguments are drawn as 0 or 1 (since virtual-pointers-simple; they used
+// the generated value's low bit before). Both possible return values
 // must print as Boolean numbers, including after the result-kind ABI changes.
 // RUN: %inputgen-gpu-build identity -O0 %s %t.true
 // RUN: %inputgen-gpu-build negate -O0 %s %t.false
