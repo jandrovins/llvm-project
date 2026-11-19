@@ -405,28 +405,29 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   return Pointer;
 }
 
-void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size) {
+void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
+                      uint64_t Alignment) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
   InputGenGPUFactorySliceHeader *Slice = currentSlice(Factory);
   (void)PointerAS;
   if (Size == 0)
-    return;
+    return Pointer;
   // A range starting outside the factory is left alone unless it wraps around
   // the address space or reaches the factory: its distance to the factory is
   // the most it may write.
   if (!inFactory(Factory, Pointer)) {
     if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
         Size > (uintptr_t)Factory - (uintptr_t)Pointer)
-      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-    return;
+      return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return Pointer;
   }
   ObjectAccess Access;
   if (Size > Factory->ObjectBytes ||
-      !findObject(Factory, Slice, Pointer, (int64_t)Size, 1, &Access)) {
-    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-    return;
-  }
+      !findObject(Factory, Slice, Pointer, (int64_t)Size, (int64_t)Alignment,
+                  &Access))
+    return fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
   markNotInput(&Access, (int64_t)Size);
+  return Access.Data;
 }
 
 void __ig_set_input_globals(const void *Table, uint32_t Count) {

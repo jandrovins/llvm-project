@@ -526,8 +526,16 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind);
 // Checks the Size bytes a memset is about to write and marks them written.
-// The range must lie wholly outside the factory or wholly in one object's data.
-void __ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size);
+// The range must lie wholly outside the factory or wholly in one object's data,
+// at an offset that is a multiple of Alignment. Returns the address the memset
+// writes through. C++ callers, the host tests, may leave out the alignment.
+#ifdef __cplusplus
+#define INPUTGEN_GPU_NO_ALIGNMENT = 1
+#else
+#define INPUTGEN_GPU_NO_ALIGNMENT
+#endif
+void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
+                      uint64_t Alignment INPUTGEN_GPU_NO_ALIGNMENT);
 
 #ifdef __cplusplus
 }

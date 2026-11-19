@@ -18,10 +18,12 @@
 ; CHECK: %pair = cmpxchg ptr [[CAS]], i32 9, i32 10 monotonic monotonic, align 4
 ; CHECK: [[XCHG:%.*]] = call ptr @__ig_pre_load(ptr %pp, i32 0, i64 8, i64 8, i32 4,
 ; CHECK: %swapped = atomicrmw xchg ptr [[XCHG]], ptr %q seq_cst, align 8
-; CHECK: [[G:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; CHECK: [[G_REAL:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; CHECK-NEXT: [[G:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[G_REAL]]
 ; CHECK-NEXT: [[GADD:%.*]] = call ptr @__ig_pre_load(ptr [[G]], i32 1, i64 4, i64 4, i32 1,
 ; CHECK: %gold = atomicrmw add ptr [[GADD]], i32 2 monotonic, align 4
-; CHECK: [[G2:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; CHECK: [[G2_REAL:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; CHECK-NEXT: [[G2:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[G2_REAL]]
 ; CHECK-NEXT: [[GCAS:%.*]] = call ptr @__ig_pre_load(ptr [[G2]], i32 1, i64 8, i64 8, i32 5,
 ; CHECK: %gpair = cmpxchg weak volatile ptr [[GCAS]], ptr addrspace(1) null, ptr addrspace(1) %g syncscope("block") acq_rel monotonic, align 8
 ; Shared memory is never input, so its atomics are used directly.

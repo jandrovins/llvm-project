@@ -187,7 +187,7 @@ attributes #2 = { "frame-pointer"="none" }
 ; GENERATE: define hidden i32 @vvv_foo(ptr %in, ptr %out, float %scale) personality
 ; GENERATE-NOT: call void @llvm.memcpy
 ; GENERATE: call ptr @__ig_pre_store(ptr %out, i32 0, i64 8, i64 8, i32 4)
-; GENERATE: call void @__ig_pre_memset(ptr %tail, i32 0, i64 8)
+; GENERATE: call ptr @__ig_pre_memset(ptr %tail, i32 0, i64 8, i64 {{[0-9]+}})
 ; GENERATE: [[CHECKED:%.*]] = call ptr @__ig_pre_load(ptr %out, i32 0, i64 4, i64 4, i32 1,
 ; GENERATE: %old = atomicrmw add ptr [[CHECKED]], i32 1 seq_cst
 ; GENERATE: %c = invoke i32 @program_helper(ptr %in)

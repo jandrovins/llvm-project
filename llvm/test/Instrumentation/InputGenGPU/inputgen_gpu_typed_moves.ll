@@ -10,7 +10,8 @@ target triple = "nvptx64-nvidia-cuda"
 define void @entry(ptr %d, ptr addrspace(1) %s) {
 ; CHECK-LABEL: define void @entry(
 ; CHECK-NOT: call void @llvm.memmove
-; CHECK: [[S:%.*]] = addrspacecast ptr addrspace(1) %s to ptr
+; CHECK: [[S_REAL:%.*]] = addrspacecast ptr addrspace(1) %s to ptr
+; CHECK-NEXT: [[S:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[S_REAL]]
 ; CHECK-NEXT: call ptr @__ig_pre_load(ptr [[S]], i32 1, i64 8, i64 8, i32 4,
 ; CHECK: [[P:%.*]] = load ptr, ptr {{%.*}}, align 8, !tbaa
 ; CHECK: call ptr @__ig_pre_load(ptr {{%.*}}, i32 1, i64 4, i64 8, i32 1,

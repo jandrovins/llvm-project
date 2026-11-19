@@ -16,17 +16,17 @@ define double @entry(i8 %a, ptr %p, i16 %b, float %c, double %d, i8 %e) {
 ; CHECK-NEXT: br i1 [[BAD]], label %[[ABORT:[^, ]+]], label %{{.*}}
 ; CHECK: [[ABORT]]:
 ; CHECK-NEXT: ret void
-; CHECK: [[A:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 0
+; CHECK: [[A:%.*]] = getelementptr i8, ptr [[ARGS]], i64 0
 ; CHECK: call ptr @__ig_pre_load(ptr [[A]], i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
-; CHECK: [[P:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 8
+; CHECK: [[P:%.*]] = getelementptr i8, ptr [[ARGS]], i64 8
 ; CHECK: call ptr @__ig_pre_load(ptr [[P]], i32 0, i64 8, i64 8, i32 4, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
-; CHECK: [[B:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 16
+; CHECK: [[B:%.*]] = getelementptr i8, ptr [[ARGS]], i64 16
 ; CHECK: call ptr @__ig_pre_load(ptr [[B]], i32 0, i64 2, i64 2, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
-; CHECK: [[C:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 20
+; CHECK: [[C:%.*]] = getelementptr i8, ptr [[ARGS]], i64 20
 ; CHECK: call ptr @__ig_pre_load(ptr [[C]], i32 0, i64 4, i64 4, i32 2, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
-; CHECK: [[D:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 24
+; CHECK: [[D:%.*]] = getelementptr i8, ptr [[ARGS]], i64 24
 ; CHECK: call ptr @__ig_pre_load(ptr [[D]], i32 0, i64 8, i64 8, i32 3, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
-; CHECK: [[E:%.*]] = getelementptr inbounds i8, ptr [[ARGS]], i64 32
+; CHECK: [[E:%.*]] = getelementptr i8, ptr [[ARGS]], i64 32
 ; CHECK: call ptr @__ig_pre_load(ptr [[E]], i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; CHECK: call double @entry(i8 {{.*}}, ptr {{.*}}, i16 {{.*}}, float {{.*}}, double {{.*}}, i8 {{.*}})
 ; CHECK: call void @__ig_store_result(i64 {{.*}}, i32 3)

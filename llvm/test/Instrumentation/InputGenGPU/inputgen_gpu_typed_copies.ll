@@ -12,7 +12,7 @@ define void @entry(ptr %d, ptr %s) {
 ; CHECK-NOT: call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 32
 ; CHECK: call ptr @__ig_pre_load(ptr %s, i32 0, i64 8, i64 8, i32 4,
 ; CHECK: load ptr, ptr {{%.*}}, align 8, !tbaa [[POINTER:![0-9]+]]
-; CHECK: [[INT:%.*]] = getelementptr inbounds i8, ptr %s, i64 8
+; CHECK: [[INT:%.*]] = getelementptr i8, ptr %s, i64 8
 ; CHECK: call ptr @__ig_pre_load(ptr [[INT]], i32 0, i64 4, i64 8, i32 1,
 ; CHECK: load i32, ptr {{%.*}}, align 8, !tbaa [[INTTAG:![0-9]+]]
 ; CHECK: call ptr @__ig_pre_load(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 2,
@@ -29,7 +29,7 @@ define void @entry(ptr %d, ptr %s) {
 ; CHECK: call ptr @__ig_pre_store(ptr {{%.*}}, i32 0, i64 4, i64 4, i32 2)
 ; CHECK: call ptr @__ig_pre_store(ptr {{%.*}}, i32 0, i64 8, i64 8, i32 3)
 ; CHECK: call ptr @__ig_pre_store(ptr {{%.*}}, i32 0, i64 1, i64 8, i32 1)
-; CHECK: [[SHORT:%.*]] = getelementptr inbounds i8, ptr %d, i64 26
+; CHECK: [[SHORT:%.*]] = getelementptr i8, ptr %d, i64 26
 ; CHECK: call ptr @__ig_pre_store(ptr [[SHORT]], i32 0, i64 2, i64 2, i32 1)
 ; CHECK-NOT: call ptr @__ig_pre_
 ; CHECK: call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 0, i1 false)

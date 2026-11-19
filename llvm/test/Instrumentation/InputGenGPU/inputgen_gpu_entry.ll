@@ -20,7 +20,7 @@ entry:
 ; NVPTX-LABEL: define ptx_kernel void @__ig_entry(
 ; COMMON-SAME: ptr %context)
 ; COMMON: [[ARGUMENTS:%.*]] = call ptr @__ig_prepare_thread(ptr %context, i64 8)
-; COMMON: [[FIELD:%.*]] = getelementptr inbounds i8, ptr [[ARGUMENTS]], i64 0
+; COMMON: [[FIELD:%.*]] = getelementptr i8, ptr [[ARGUMENTS]], i64 0
 ; COMMON: [[FIELD_ADDRESS:%.*]] = call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 8, i64 8, i32 4, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; COMMON: call i32 @__ig_error_pending()
 ; COMMON: [[ARG:%.*]] = load ptr, ptr [[FIELD_ADDRESS]], align 8

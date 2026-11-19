@@ -1298,9 +1298,16 @@ private:
     Callback->CB = [this](Value &V) {
       return isInstrumentedAccess(cast<Instruction>(V), Instrumented);
     };
+    // A global pointer reaches the callback through castKeepingTokens, so a
+    // token keeps its bits; what the callback returns is a real address.
+    auto GetPointer = [](Value &V, Type &Ty, InstrumentationConfig &IConf,
+                         InstrumentorIRBuilderTy &IIRB) -> Value * {
+      return castKeepingTokens(IIRB.IRB, IO::getPointer(V, Ty, IConf, IIRB),
+                               &Ty);
+    };
     Callback->IRTArgs = {
         IRTArg(IIRB.PtrTy, "pointer", "The accessed pointer.",
-               IRTArg::REPLACABLE, IO::getPointer, IO::setPointer),
+               IRTArg::REPLACABLE, GetPointer, IO::setPointer),
         IRTArg(IIRB.Int32Ty, "pointer_as", "The pointer's address space.",
                IRTArg::NONE, IO::getPointerAS),
         IRTArg(IIRB.Int64Ty, "value_size", "The size of the accessed value.",
@@ -1413,22 +1420,151 @@ void lowerTypedCopies(FunctionSet &Instrumented) {
 // space; error propagation then stops it on an error.
 void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
   LLVMContext &Ctx = M.getContext();
+  Type *PtrTy = PointerType::get(Ctx, 0);
   FunctionCallee PreMemset = M.getOrInsertFunction(
-      "__ig_pre_memset", Type::getVoidTy(Ctx), PointerType::get(Ctx, 0),
-      Type::getInt32Ty(Ctx), Type::getInt64Ty(Ctx));
+      "__ig_pre_memset", PtrTy, PtrTy, Type::getInt32Ty(Ctx),
+      Type::getInt64Ty(Ctx), Type::getInt64Ty(Ctx));
   for (Function *Fn : Instrumented)
     for (Instruction &I : instructions(Fn))
       if (isInstrumentedMemset(I, Instrumented)) {
         auto &Memset = cast<MemSetInst>(I);
         IRBuilder<> Builder(&Memset);
         Value *Dest = Memset.getRawDest();
-        Builder.CreateCall(
+        Value *Real = Builder.CreateCall(
             PreMemset,
-            {Builder.CreatePointerBitCastOrAddrSpaceCast(
-                 Dest, PointerType::get(Ctx, 0)),
+            {castKeepingTokens(Builder, Dest, PtrTy),
              Builder.getInt32(Dest->getType()->getPointerAddressSpace()),
-             Builder.CreateZExt(Memset.getLength(), Builder.getInt64Ty())});
+             Builder.CreateZExt(Memset.getLength(), Builder.getInt64Ty()),
+             Builder.getInt64(Memset.getDestAlign().valueOrOne().value())});
+        // The callback gives the real generic address, which the target's
+        // cast converts back.
+        Memset.setDest(
+            Builder.CreatePointerBitCastOrAddrSpaceCast(Real, Dest->getType()));
       }
+}
+
+// The program's own casts between the generic and global address spaces of a
+// pointer that may be a token keep its bits (castKeepingTokens): PTX defines
+// cvta only for real addresses.
+void convertProgramCasts(FunctionSet &Instrumented) {
+  for (Function *Fn : Instrumented) {
+    SmallVector<AddrSpaceCastInst *> Casts;
+    for (Instruction &I : instructions(Fn))
+      if (auto *Cast = dyn_cast<AddrSpaceCastInst>(&I);
+          Cast && !Cast->getType()->isVectorTy() &&
+          Cast->getSrcAddressSpace() <= 1 && Cast->getDestAddressSpace() <= 1 &&
+          mayBeFactoryMemory(Cast->getPointerOperand()))
+        Casts.push_back(Cast);
+    for (AddrSpaceCastInst *Cast : Casts) {
+      IRBuilder<> Builder(Cast);
+      Value *Kept =
+          castKeepingTokens(Builder, Cast->getPointerOperand(), Cast->getType());
+      Kept->takeName(Cast);
+      Cast->replaceAllUsesWith(Kept);
+      Cast->eraseFromParent();
+    }
+  }
+}
+
+// What a pointer token, or the null or zero the error path returns, breaks in
+// the generate image. A token is no address, so nothing is dereferenceable or
+// initialized through it; the error path returns zero or null, whatever the
+// function promised of its result, and returns where a function promised not
+// to. Parameters keep align and nonnull, which hold of tokens.
+void dropTokenPromises(Function &Fn) {
+  AttributeMask ParamMask, RetMask;
+  for (Attribute::AttrKind Kind :
+       {Attribute::Dereferenceable, Attribute::DereferenceableOrNull,
+        Attribute::Initializes, Attribute::Returned})
+    ParamMask.addAttribute(Kind);
+  for (Attribute::AttrKind Kind :
+       {Attribute::Dereferenceable, Attribute::DereferenceableOrNull,
+        Attribute::NonNull, Attribute::NoUndef, Attribute::Range,
+        Attribute::Alignment, Attribute::NoFPClass})
+    RetMask.addAttribute(Kind);
+  auto Drop = [&](auto &Target, FunctionType *Ty) {
+    for (unsigned ArgNo = 0; ArgNo < Ty->getNumParams(); ++ArgNo)
+      Target.removeParamAttrs(ArgNo, ParamMask);
+    Target.removeRetAttrs(RetMask);
+    Target.removeFnAttr(Attribute::NoReturn);
+  };
+  auto DropCall = [&](CallBase &Call) {
+    Drop(Call, Call.getFunctionType());
+    for (unsigned Kind : {LLVMContext::MD_range, LLVMContext::MD_nonnull,
+                          LLVMContext::MD_noundef})
+      Call.setMetadata(Kind, nullptr);
+  };
+  Drop(Fn, Fn.getFunctionType());
+  for (User *U : Fn.users())
+    if (auto *Call = dyn_cast<CallBase>(U);
+        Call && Call->getCalledFunction() == &Fn)
+      DropCall(*Call);
+
+  SmallVector<AssumeInst *> Assumes;
+  for (Instruction &I : instructions(Fn)) {
+    if (isa<LoadInst, IntToPtrInst>(I)) {
+      I.setMetadata(LLVMContext::MD_dereferenceable, nullptr);
+      I.setMetadata(LLVMContext::MD_dereferenceable_or_null, nullptr);
+    }
+    // An indirect call reaches only instrumented functions.
+    if (auto *Call = dyn_cast<CallBase>(&I);
+        Call && !Call->getCalledFunction() && !Call->isInlineAsm())
+      DropCall(*Call);
+    if (auto *Assume = dyn_cast<AssumeInst>(&I))
+      Assumes.push_back(Assume);
+  }
+  for (AssumeInst *Assume : Assumes) {
+    SmallVector<OperandBundleDef> Kept;
+    for (unsigned Index = 0; Index < Assume->getNumOperandBundles(); ++Index) {
+      OperandBundleUse Bundle = Assume->getOperandBundleAt(Index);
+      if (Bundle.getTagName() != "dereferenceable" &&
+          Bundle.getTagName() != "dereferenceable_or_null")
+        Kept.emplace_back(Bundle);
+    }
+    if (Kept.size() == Assume->getNumOperandBundles())
+      continue;
+    CallInst *Replacement =
+        CallInst::Create(Assume, Kept, Assume->getIterator());
+    Replacement->takeName(Assume);
+    Assume->replaceAllUsesWith(Replacement);
+    Assume->eraseFromParent();
+  }
+}
+
+// The object behind a token is only 16-byte aligned, while the token is
+// aligned as its offset, so an access through a callback's result claims at
+// most 16 bytes of alignment. The callback checks the original alignment on
+// the offset.
+void capCheckedAlignment(FunctionSet &Instrumented) {
+  const Align Max(16);
+  auto IsCallbackResult = [](Value *Pointer) {
+    auto *Call = dyn_cast<CallInst>(Pointer->stripPointerCasts());
+    Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+    return Callee && Callee->getName().starts_with("__ig_pre_");
+  };
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn)) {
+      if (auto *Load = dyn_cast<LoadInst>(&I)) {
+        if (IsCallbackResult(Load->getPointerOperand()) &&
+            Load->getAlign() > Max)
+          Load->setAlignment(Max);
+      } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
+        if (IsCallbackResult(Store->getPointerOperand()) &&
+            Store->getAlign() > Max)
+          Store->setAlignment(Max);
+      } else if (auto *RMW = dyn_cast<AtomicRMWInst>(&I)) {
+        if (IsCallbackResult(RMW->getPointerOperand()) && RMW->getAlign() > Max)
+          RMW->setAlignment(Max);
+      } else if (auto *CmpXchg = dyn_cast<AtomicCmpXchgInst>(&I)) {
+        if (IsCallbackResult(CmpXchg->getPointerOperand()) &&
+            CmpXchg->getAlign() > Max)
+          CmpXchg->setAlignment(Max);
+      } else if (auto *Memset = dyn_cast<MemSetInst>(&I)) {
+        if (IsCallbackResult(Memset->getRawDest()) &&
+            Memset->getDestAlign().valueOrOne() > Max)
+          Memset->setDestAlignment(Max);
+      }
+    }
 }
 
 // Give each atomicrmw and cmpxchg of memory that may be input __ig_pre_load,
@@ -1458,7 +1594,7 @@ void addAtomicCallbacks(Module &M, FunctionSet &Instrumented) {
       IRBuilder<> Builder(&I);
       Value *Generic = Builder.CreateCall(
           PreLoad,
-          {Builder.CreatePointerBitCastOrAddrSpaceCast(Pointer, PtrTy),
+          {castKeepingTokens(Builder, Pointer, PtrTy),
            Builder.getInt32(Pointer->getType()->getPointerAddressSpace()),
            Builder.getInt64(DL.getTypeStoreSize(Ty).getFixedValue()),
            Builder.getInt64(Alignment.value()), Builder.getInt32(valueKind(Ty)),
@@ -1597,9 +1733,12 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
 
   // Do this before the Instrumentor runs so no consumer, in this pipeline or a
   // later one, ever sees a function whose attributes contradict its body.
-  for (Function *Fn : Instrumented)
+  for (Function *Fn : Instrumented) {
     dropInvalidatedAttributes(*Fn);
+    dropTokenPromises(*Fn);
+  }
   lowerTypedCopies(Instrumented);
+  convertProgramCasts(Instrumented);
   // A checked load reads bytes the callback may write just before, during the
   // launch, so they are not invariant. Kept, the metadata would let the backend
   // read them through a cache that does not see that write.
@@ -1622,6 +1761,13 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   addMemsetCallbacks(M, Instrumented);
   addAtomicCallbacks(M, Instrumented);
   addInputGenGPUErrorPropagation(M, Instrumented);
+  // A GEP of a token may cross what LLVM takes for an object's end, so no GEP
+  // keeps a wrap flag. Last, so that the pass's own GEPs are covered.
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn))
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(&I))
+        GEP->setNoWrapFlags(GEPNoWrapFlags::none());
+  capCheckedAlignment(Instrumented);
   // Wrapper creation itself mutates the module even when no callback is
   // inserted, so the Instrumentor's change result alone is insufficient.
   return PreservedAnalyses::none();

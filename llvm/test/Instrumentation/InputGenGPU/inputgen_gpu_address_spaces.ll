@@ -26,10 +26,12 @@
 ; CHECK-NOT: warning:
 ; CHECK-LABEL: define i32 @entry(
 ; An AS1 load and store through an argument.
-; CHECK: [[A:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
+; CHECK: [[A_REAL:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
+; CHECK-NEXT: [[A:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[A_REAL]]
 ; CHECK-NEXT: [[AR:%.*]] = call ptr @__ig_pre_load(ptr [[A]], i32 1, i64 4, i64 4, i32 1,
 ; CHECK: %x = load i32, ptr [[AR]], align 4
-; CHECK: [[A1:%.*]] = addrspacecast ptr addrspace(1) %a1 to ptr
+; CHECK: [[A1_REAL:%.*]] = addrspacecast ptr addrspace(1) %a1 to ptr
+; CHECK-NEXT: [[A1:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[A1_REAL]]
 ; CHECK-NEXT: [[A1R:%.*]] = call ptr @__ig_pre_store(ptr [[A1]], i32 1, i64 4, i64 4, i32 1)
 ; CHECK: store i32 %x, ptr [[A1R]], align 4
 ; A global pointer field: kind 5 for its load and its store.
@@ -37,21 +39,29 @@
 ; CHECK: %q = load ptr addrspace(1), ptr
 ; CHECK: call ptr @__ig_pre_store(ptr {{%.*}}, i32 1, i64 8, i64 8, i32 5)
 ; CHECK: store ptr addrspace(1) %q, ptr
-; What clang emits for __ldg: the load is checked and loses !invariant.load.
-; CHECK: %c = addrspacecast ptr %g to ptr addrspace(1)
-; CHECK: [[C:%.*]] = addrspacecast ptr addrspace(1) %c to ptr
+; What clang emits for __ldg: the program's cast keeps a token's bits, and the
+; load is checked and loses !invariant.load.
+; CHECK: [[GBITS:%.*]] = ptrtoint ptr %g to i64
+; CHECK: [[GTOKEN:%.*]] = inttoptr i64 [[GBITS]] to ptr addrspace(1)
+; CHECK-NEXT: [[GREAL:%.*]] = addrspacecast ptr %g to ptr addrspace(1)
+; CHECK-NEXT: %c = select i1 {{%.*}}, ptr addrspace(1) [[GTOKEN]], ptr addrspace(1) [[GREAL]]
+; CHECK: [[C_REAL:%.*]] = addrspacecast ptr addrspace(1) %c to ptr
+; CHECK-NEXT: [[C:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[C_REAL]]
 ; CHECK-NEXT: [[CR:%.*]] = call ptr @__ig_pre_load(ptr [[C]], i32 1, i64 4, i64 4, i32 1,
 ; CHECK: %y = load i32, ptr [[CR]], align 4{{$}}
 ; A memset of global memory: the callback gets the generic address and AS 1,
-; and the memset itself stays global.
-; CHECK: [[M:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
-; CHECK-NEXT: call void @__ig_pre_memset(ptr [[M]], i32 1, i64 %n)
-; CHECK: call void @llvm.memset.p1.i64(ptr addrspace(1) %a, i8 0, i64 %n, i1 false)
+; and the memset stays global, through the returned address.
+; CHECK: [[M_REAL:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
+; CHECK-NEXT: [[M:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[M_REAL]]
+; CHECK-NEXT: [[MR:%.*]] = call ptr @__ig_pre_memset(ptr [[M]], i32 1, i64 %n, i64 {{[0-9]+}})
+; CHECK-NEXT: [[MG:%.*]] = addrspacecast ptr [[MR]] to ptr addrspace(1)
+; CHECK: call void @llvm.memset.p1.i64(ptr addrspace(1) [[MG]], i8 0, i64 %n, i1 false)
 ; Global variables and shared memory are used directly.
 ; CHECK-NEXT: %d = load i32, ptr addrspace(1) @dev, align 4
 ; CHECK-NEXT: %s = load i32, ptr addrspace(3) @shared, align 4
 ; An index into global memory that may be input gets the index hint.
-; CHECK-NEXT: [[Q:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; CHECK: [[Q_REAL:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; CHECK-NEXT: [[Q:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[Q_REAL]]
 ; CHECK-NEXT: call ptr @__ig_pre_load(ptr [[Q]], i32 1, i64 4, i64 4, i32 1, i64 0, i64 8, ptr null, i32 0)
 ; The entry kernel loads the global pointer argument with kind 5.
 ; CHECK-LABEL: define ptx_kernel void @__ig_entry(
@@ -63,13 +73,16 @@
 ; load and an atomic.
 ; AMDGCN-NOT: warning:
 ; AMDGCN-LABEL: define i32 @entry(
-; AMDGCN: [[A:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
+; AMDGCN: [[A_REAL:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
+; AMDGCN-NEXT: [[A:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[A_REAL]]
 ; AMDGCN-NEXT: [[AR:%.*]] = call ptr @__ig_pre_load(ptr [[A]], i32 1, i64 8, i64 8, i32 5,
 ; AMDGCN: %q = load ptr addrspace(1), ptr [[AR]], align 8
-; AMDGCN: [[Q:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; AMDGCN: [[Q_REAL:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; AMDGCN-NEXT: [[Q:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[Q_REAL]]
 ; AMDGCN-NEXT: [[QR:%.*]] = call ptr @__ig_pre_load(ptr [[Q]], i32 1, i64 4, i64 4, i32 1,
 ; AMDGCN: %x = load i32, ptr [[QR]], align 4{{$}}
-; AMDGCN: [[R:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; AMDGCN: [[R_REAL:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
+; AMDGCN-NEXT: [[R:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[R_REAL]]
 ; AMDGCN-NEXT: [[RR:%.*]] = call ptr @__ig_pre_load(ptr [[R]], i32 1, i64 4, i64 4, i32 1,
 ; AMDGCN: %old = atomicrmw add ptr [[RR]], i32 1 monotonic, align 4
 ; AMDGCN-LABEL: define amdgpu_kernel void @__ig_entry(
@@ -80,10 +93,12 @@
 ; the AMDGPU target is built): both accesses became AS1, and both are checked.
 ; INFERRED-NOT: warning:
 ; INFERRED-LABEL: define i32 @entry(
-; INFERRED: [[E:%.*]] = addrspacecast ptr addrspace(1) %e to ptr
+; INFERRED: [[E_REAL:%.*]] = addrspacecast ptr addrspace(1) %e to ptr
+; INFERRED-NEXT: [[E:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[E_REAL]]
 ; INFERRED-NEXT: [[ER:%.*]] = call ptr @__ig_pre_load(ptr [[E]], i32 1, i64 4, i64 4, i32 1,
 ; INFERRED: %v = load i32, ptr [[ER]], align 4
-; INFERRED: [[G:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; INFERRED: [[G_REAL:%.*]] = addrspacecast ptr addrspace(1) %g to ptr
+; INFERRED-NEXT: [[G:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[G_REAL]]
 ; INFERRED-NEXT: [[GR:%.*]] = call ptr @__ig_pre_store(ptr [[G]], i32 1, i64 4, i64 4, i32 1)
 ; INFERRED: store i32 1, ptr [[GR]], align 4
 

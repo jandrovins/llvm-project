@@ -36,7 +36,10 @@ namespace llvm {
 class Function;
 class GlobalVariable;
 class Instruction;
+class IRBuilderBase;
 class Module;
+class Type;
+class Value;
 
 namespace inputgengpu {
 
@@ -85,6 +88,12 @@ void emitGlobalLayout(Module &M, ArrayRef<InputGlobal> Globals);
 // pointer. Before the instrumentation, so the checks see the program's own
 // addresses.
 void insertGlobalPointerChecks(Module &M, ArrayRef<InputGlobal> Globals);
+
+// Pointer converted between the generic and global address spaces (0 and 1)
+// without losing a pointer token's bits: PTX defines cvta only for real
+// addresses, so a token is moved as an integer and a real pointer with the
+// target's cast. Any other conversion is the target's cast.
+Value *castKeepingTokens(IRBuilderBase &IRB, Value *Pointer, Type *DestTy);
 
 // Emits the table of the input globals and their pointer fields that the
 // checks read, and passes it to the runtime first thing in the entry kernel.

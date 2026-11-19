@@ -40,10 +40,10 @@
 ; the AMDGPU layout opt uses here.
 ; ACCESS-LABEL: define {{.*}} @__ig_entry(
 ; ACCESS-NVPTX: call ptr @__ig_prepare_thread(ptr %context, i64 32)
-; ACCESS-NVPTX: [[FIELD:%.*]] = getelementptr inbounds i8, ptr {{%.*}}, i64 16
+; ACCESS-NVPTX: [[FIELD:%.*]] = getelementptr i8, ptr {{%.*}}, i64 16
 ; ACCESS-NVPTX: call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 16, i64 16, i32 7,
 ; ACCESS-AMDGPU: call ptr @__ig_prepare_thread(ptr %context, i64 24)
-; ACCESS-AMDGPU: [[FIELD:%.*]] = getelementptr inbounds i8, ptr {{%.*}}, i64 8
+; ACCESS-AMDGPU: [[FIELD:%.*]] = getelementptr i8, ptr {{%.*}}, i64 8
 ; ACCESS-AMDGPU: call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 16, i64 8, i32 7,
 
 ; WIDE-RESULT-LABEL: define {{.*}} @__ig_entry(
@@ -77,7 +77,7 @@
 ; HALF: call ptr @__ig_pre_load(ptr %p, i32 0, i64 2, i64 2, i32 6, i64 -9223372036854775808, i64 9223372036854775807, ptr null, i32 0)
 ; HALF: call ptr @__ig_pre_store(ptr %p, i32 0, i64 2, i64 2, i32 6)
 ; HALF-LABEL: define {{.*}} @__ig_entry(
-; HALF: [[FIELD:%.*]] = getelementptr inbounds i8, ptr {{%.*}}, i64 8
+; HALF: [[FIELD:%.*]] = getelementptr i8, ptr {{%.*}}, i64 8
 ; HALF: call ptr @__ig_pre_load(ptr [[FIELD]], i32 0, i64 2, i64 2, i32 6,
 ; HALF: [[R:%.*]] = call half @half_access(
 ; HALF: [[BITS:%.*]] = bitcast half [[R]] to i16

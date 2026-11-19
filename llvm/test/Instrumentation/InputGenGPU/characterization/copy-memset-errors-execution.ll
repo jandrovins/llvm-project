@@ -64,11 +64,11 @@ define ptr @__ig_pre_load(ptr %p, i32 %as, i64 %size, i64 %align,
 define ptr @__ig_pre_store(ptr %p, i32 %as, i64 %size, i64 %align, i32 %kind) {
   ret ptr %p
 }
-define void @__ig_pre_memset(ptr %p, i32 %as, i64 %size) {
+define ptr @__ig_pre_memset(ptr %p, i32 %as, i64 %size, i64 %alignment) {
   %fail = load i1, ptr @fail
   %error = zext i1 %fail to i32
   store i32 %error, ptr @pending
-  ret void
+  ret ptr %p
 }
 define i32 @__ig_error_pending() {
   %error = load i32, ptr @pending

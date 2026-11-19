@@ -737,11 +737,27 @@ bool mayBeReadAsPointer(const Value *Dest, unsigned Depth = 4) {
   return false;
 }
 
+// The generic address the checks take. A global pointer may hold a token,
+// which the runtime then leaves to the access's own callback.
 Value *genericAddress(IRBuilder<> &IRB, Value *Pointer) {
-  return IRB.CreatePointerBitCastOrAddrSpaceCast(Pointer, IRB.getPtrTy());
+  return castKeepingTokens(IRB, Pointer, IRB.getPtrTy());
 }
 
 } // namespace
+
+Value *inputgengpu::castKeepingTokens(IRBuilderBase &IRB, Value *Pointer,
+                                      Type *DestTy) {
+  unsigned From = Pointer->getType()->getPointerAddressSpace();
+  unsigned To = DestTy->getPointerAddressSpace();
+  if (From == To || From > 1 || To > 1 || isa<Constant>(Pointer))
+    return IRB.CreatePointerBitCastOrAddrSpaceCast(Pointer, DestTy);
+  Value *Bits = IRB.CreatePtrToInt(Pointer, IRB.getInt64Ty(), "inputgen.bits");
+  Value *Tagged = IRB.CreateICmpEQ(IRB.CreateLShr(Bits, 62),
+                                   IRB.getInt64(1), "inputgen.token");
+  Value *Token = IRB.CreateIntToPtr(Bits, DestTy, "inputgen.as.token");
+  Value *Real = IRB.CreateAddrSpaceCast(Pointer, DestTy, "inputgen.as.real");
+  return IRB.CreateSelect(Tagged, Token, Real, "inputgen.cast");
+}
 
 void inputgengpu::insertGlobalPointerChecks(Module &M,
                                             ArrayRef<InputGlobal> Globals) {
