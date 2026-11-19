@@ -948,6 +948,28 @@ struct EntryCall {
   uint64_t ArgumentBytes;
 };
 
+// Whether the address of a by-value argument, through GEPs and casts, is
+// converted into a shared, private or constant pointer. In the generate image
+// the argument is the generated object itself (dropEntryByVal), whose token
+// cannot be such a pointer, while the program's own copy is private memory.
+bool castsByValIntoSegment(Argument &Arg) {
+  SmallVector<const Value *> Worklist = {&Arg};
+  SmallPtrSet<const Value *, 16> Seen = {&Arg};
+  while (!Worklist.empty()) {
+    const Value *V = Worklist.pop_back_val();
+    for (const User *U : V->users()) {
+      if (auto *Cast = dyn_cast<AddrSpaceCastInst>(U);
+          Cast && Cast->getDestAddressSpace() > 1)
+        return true;
+      if (isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst, PHINode,
+              SelectInst>(U) &&
+          Seen.insert(U).second)
+        Worklist.push_back(U);
+    }
+  }
+  return false;
+}
+
 // Check that the pass can run the entry function, for either image, and say how
 // to call it. Rejects with a warning and changes nothing.
 std::optional<EntryCall> checkEntryFunction(Module &M,
@@ -983,6 +1005,12 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
     return Reject("InputGen GPU objects require AMDGPU or NVPTX, not target '" +
                   T.str() + "'");
   }
+  for (Argument &Arg : EntryFn->args())
+    if (Arg.hasByValAttr() && castsByValIntoSegment(Arg))
+      return Reject("InputGen GPU does not support converting the address of "
+                    "a by-value argument of '" +
+                    EntryFunctionName +
+                    "' into a shared, private or constant pointer");
   // A pointer token is 64 bits, little-endian, and moves by 64-bit offsets.
   const DataLayout &Layout = M.getDataLayout();
   for (unsigned AS : {0u, 1u})

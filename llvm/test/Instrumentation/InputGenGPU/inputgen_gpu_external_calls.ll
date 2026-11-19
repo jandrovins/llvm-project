@@ -14,7 +14,8 @@
 ; intrinsic given a pointer that may be input, a vector address-space cast out
 ; of generic memory, a shared pointer read from memory that may be input,
 ; memory that may be input passed by value, a call back into an entry function
-; that takes arguments by value, and a datalayout whose generic or global
+; that takes arguments by value, a by-value argument's address cast into
+; private memory, and a datalayout whose generic or global
 ; pointers are not 64-bit little-endian. An entry function's by-value argument
 ; is passed by reference in the generate image, so that its reads get
 ; callbacks; the replay image keeps the copy.
@@ -69,6 +70,8 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vector-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/wide-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=WIDE_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/wide-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=WIDE_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-private.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_PRIVATE --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-private.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_PRIVATE --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/available-entry.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_ENTRY --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/available-entry.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_ENTRY --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=malloc -S %t/defined-malloc.ll 2>&1 | FileCheck %s --check-prefix=MALLOC_ENTRY --implicit-check-not=define{{.*}}@__ig_
@@ -105,6 +108,7 @@
 ; BIG_ENDIAN: warning: InputGen GPU requires 64-bit little-endian generic and global pointers
 ; AVAILABLE_ENTRY: warning: inputgen entry function 'entry' was not found or is only a declaration
 ; MALLOC_ENTRY: warning: InputGen GPU does not support 'malloc' as the entry function
+; BYVAL_PRIVATE: warning: InputGen GPU does not support converting the address of a by-value argument of 'entry' into a shared, private or constant pointer
 ; BYVAL_RECURSION: warning: InputGen GPU does not support calling 'entry', which takes arguments by value, from code it reaches
 
 ; The generate image reads the struct through the entry argument, with
@@ -376,4 +380,17 @@ define i32 @entry(i128 %bits) {
   %shared = inttoptr i128 %bits to ptr addrspace(3)
   %v = load i32, ptr addrspace(3) %shared, align 4
   ret i32 %v
+}
+
+;--- byval-private.ll
+%struct.S = type { [8 x i32] }
+define internal i32 @read_local(ptr addrspace(5) %p) {
+  %v = load volatile i32, ptr addrspace(5) %p, align 4
+  ret i32 %v
+}
+define i32 @entry(ptr byval(%struct.S) align 4 %s) {
+  store i32 7, ptr %s, align 4
+  %private = addrspacecast ptr %s to ptr addrspace(5)
+  %r = call i32 @read_local(ptr addrspace(5) %private)
+  ret i32 %r
 }
