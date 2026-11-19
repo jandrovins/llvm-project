@@ -672,26 +672,34 @@ bool warnUnsupportedAddressSpace(LLVMContext &Ctx, Instruction &I,
                        " that may be input in '" + EntryName + "'");
 }
 
-// The masked and vector-predicated memory intrinsics: their lanes access memory
-// with no callback, so the pass rejects them.
-bool isMaskedOrVPMemoryIntrinsic(Intrinsic::ID ID) {
+// Intrinsics that access memory through something other than a scalar pointer
+// operand, which admission checks: masked and vector-predicated accesses,
+// whose lanes have no callback; anything taking a vector of pointers, such as
+// a gather or a histogram update; and AMDGPU's buffer accesses, which address
+// memory through a resource descriptor. The pass rejects them.
+bool accessesMemoryUnseen(const IntrinsicInst &II) {
+  Intrinsic::ID ID = II.getIntrinsicID();
   switch (ID) {
   case Intrinsic::masked_load:
   case Intrinsic::masked_store:
-  case Intrinsic::masked_gather:
-  case Intrinsic::masked_scatter:
   case Intrinsic::masked_expandload:
   case Intrinsic::masked_compressstore:
-  case Intrinsic::vp_load:
-  case Intrinsic::vp_store:
-  case Intrinsic::vp_gather:
-  case Intrinsic::vp_scatter:
-  case Intrinsic::experimental_vp_strided_load:
-  case Intrinsic::experimental_vp_strided_store:
     return true;
   default:
-    return false;
+    break;
   }
+  if (VPIntrinsic::getMemoryPointerParamPos(ID))
+    return true;
+  if (any_of(II.args(), [](const Value *Arg) {
+        return Arg->getType()->isVectorTy() &&
+               Arg->getType()->getScalarType()->isPointerTy();
+      }))
+    return true;
+  StringRef Name = II.getCalledFunction()->getName();
+  return Name.starts_with("llvm.amdgcn.raw.") ||
+         Name.starts_with("llvm.amdgcn.struct.") ||
+         Name.starts_with("llvm.amdgcn.s.buffer.") ||
+         Name.starts_with("llvm.amdgcn.buffer.");
 }
 
 // Device printf, assert and heap functions, which the pass rejects by name, so
@@ -717,6 +725,9 @@ const char *unsupportedPointerFlow(Instruction &I) {
       return "reading a pointer outside the generic and global address spaces "
              "from memory that may be input";
   }
+  // va_arg reads and advances the argument list without a callback.
+  if (isa<VAArgInst>(I))
+    return "va_arg";
   if (auto *Cast = dyn_cast<AddrSpaceCastInst>(&I);
       Cast && Cast->getType()->isVectorTy() && Cast->getSrcAddressSpace() <= 1 &&
       !isa<Constant>(Cast->getPointerOperand()))
@@ -803,9 +814,10 @@ bool collectInstrumentedFunctions(Function *EntryFn,
                                   EntryFn->getName() + "'");
       Function *Callee = Call->getCalledFunction();
       if (Callee && Callee->isIntrinsic()) {
-        if (isMaskedOrVPMemoryIntrinsic(Callee->getIntrinsicID()))
-          return warn(IIRB.Ctx, "InputGen GPU does not support masked or "
-                                "vector-predicated memory intrinsics in '" +
+        if (accessesMemoryUnseen(*cast<IntrinsicInst>(Call)))
+          return warn(IIRB.Ctx, "InputGen GPU does not support the memory "
+                                "intrinsic '" +
+                                    Callee->getName() + "' in '" +
                                     EntryFn->getName() + "'");
         // Intrinsics do not follow pointers stored in memory; one given a
         // pointer into the factory would access it without a callback.

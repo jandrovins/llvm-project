@@ -8,7 +8,9 @@
 ; inline asm and callbr, and an indirect call that may reach a declaration. An
 ; indirect call whose targets are all defined is a call of instrumented code,
 ; and may take a pointer that may be input. The other forms rejected at the
-; boundary are here too: masked and vector-predicated memory intrinsics, an
+; boundary are here too: memory intrinsics that access memory other than
+; through a scalar pointer (masked and vector-predicated accesses, a vector of
+; pointers as in a histogram update, an AMDGPU buffer descriptor), va_arg, an
 ; intrinsic given a pointer that may be input, a vector address-space cast out
 ; of generic memory, a shared pointer read from memory that may be input,
 ; memory that may be input passed by value, a call back into an entry function
@@ -55,6 +57,14 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/byval-helper.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_HELPER --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/big-endian.ll 2>&1 | FileCheck %s --check-prefix=BIG_ENDIAN --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vp-load-ff.ll 2>&1 | FileCheck %s --check-prefix=VP_LOAD_FF --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vp-load-ff.ll 2>&1 | FileCheck %s --check-prefix=VP_LOAD_FF --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/histogram.ll 2>&1 | FileCheck %s --check-prefix=HISTOGRAM --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/histogram.ll 2>&1 | FileCheck %s --check-prefix=HISTOGRAM --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/buffer.ll 2>&1 | FileCheck %s --check-prefix=BUFFER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/buffer.ll 2>&1 | FileCheck %s --check-prefix=BUFFER --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/va-arg.ll 2>&1 | FileCheck %s --check-prefix=VA_ARG --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/va-arg.ll 2>&1 | FileCheck %s --check-prefix=VA_ARG --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/available-entry.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_ENTRY --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/available-entry.ll 2>&1 | FileCheck %s --check-prefix=AVAILABLE_ENTRY --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=malloc -S %t/defined-malloc.ll 2>&1 | FileCheck %s --check-prefix=MALLOC_ENTRY --implicit-check-not=define{{.*}}@__ig_
@@ -76,8 +86,12 @@
 ; INLINE_ASM: warning: InputGen GPU does not support inline assembly in 'entry'
 ; CALLBR: warning: InputGen GPU does not support inline assembly in 'entry'
 ; INDIRECT_DECLARED: warning: InputGen GPU does not support calling 'declared', which it cannot instrument, in 'entry'
-; MASKED_GATHER: warning: InputGen GPU does not support masked or vector-predicated memory intrinsics in 'entry'
-; VP_LOAD: warning: InputGen GPU does not support masked or vector-predicated memory intrinsics in 'entry'
+; MASKED_GATHER: warning: InputGen GPU does not support the memory intrinsic 'llvm.masked.gather.v2i32.v2p0' in 'entry'
+; VP_LOAD: warning: InputGen GPU does not support the memory intrinsic 'llvm.vp.load.v2i32.p0' in 'entry'
+; VP_LOAD_FF: warning: InputGen GPU does not support the memory intrinsic 'llvm.vp.load.ff.v2i32.p0' in 'entry'
+; HISTOGRAM: warning: InputGen GPU does not support the memory intrinsic 'llvm.experimental.vector.histogram.add.v2p0.i32' in 'entry'
+; BUFFER: warning: InputGen GPU does not support the memory intrinsic 'llvm.amdgcn.raw.buffer.load.i32' in 'entry'
+; VA_ARG: warning: InputGen GPU does not support va_arg in 'entry'
 ; INTRINSIC_POINTER: warning: InputGen GPU does not support passing a pointer that may be input to the intrinsic 'llvm.prefetch.p0' in 'entry'
 ; VECTOR_CAST: warning: InputGen GPU does not support a vector address-space cast of generic or global pointers in 'entry'
 ; SHARED_FIELD: warning: InputGen GPU does not support reading a pointer outside the generic and global address spaces from memory that may be input in 'entry'
@@ -314,5 +328,31 @@ define void @entry() {
 ;--- available-entry.ll
 define available_externally i32 @entry(ptr %p) {
   %v = load i32, ptr %p, align 4
+  ret i32 %v
+}
+
+;--- vp-load-ff.ll
+define void @entry(i32 %n) {
+  %local = alloca [2 x i32]
+  %v = call { <2 x i32>, i32 } @llvm.vp.load.ff.v2i32.p0(ptr align 4 %local, <2 x i1> <i1 true, i1 true>, i32 %n)
+  ret void
+}
+
+;--- histogram.ll
+define void @entry(ptr %p) {
+  %lanes = insertelement <2 x ptr> poison, ptr %p, i64 0
+  call void @llvm.experimental.vector.histogram.add.v2p0.i32(<2 x ptr> %lanes, i32 1, <2 x i1> <i1 true, i1 false>)
+  ret void
+}
+
+;--- buffer.ll
+define i32 @entry(<4 x i32> %rsrc) {
+  %v = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %rsrc, i32 0, i32 0, i32 0)
+  ret i32 %v
+}
+
+;--- va-arg.ll
+define i32 @entry(ptr %p) {
+  %v = va_arg ptr %p, i32
   ret i32 %v
 }
