@@ -37,26 +37,27 @@ extern "C" __device__ long globals(int *p) {
   __atomic_fetch_add(&Counter, 0, __ATOMIC_RELAXED);
   // Every element of Table is read, and its sum kept in the result.
   long Sum = Table[0] + Table[1] + Table[2] + Table[3];
-  return Sum * 100000000L + Config * 1000000L + Table[p[0] & 3] * 10000L +
-         P.Count * 100L + (long)P.Scale + Fixed;
+  // Scale in sixteenths, so its fraction is checked too.
+  return Sum * 10000000000L + Config * 100000000L + Table[p[0] & 3] * 1000000L +
+         P.Count * 10000L + (long)(P.Scale * 16) * 10 + Fixed;
 }
 
 // Every thread reads the same generated globals, Config=14 Table=1,13,8,0
-// Count=9 Scale=7.1875; Fixed keeps its 7. Table's sum is 22.
-// GEN: {{^}}result[0] = 2214010914{{$}}
-// GEN-NEXT: {{^}}result[1] = 2214010914{{$}}
-// GEN-NEXT: {{^}}result[2] = 2214080914{{$}}
-// GEN-NEXT: {{^}}result[3] = 2214010914{{$}}
-// GEN-NEXT: {{^}}result[4] = 2214010914{{$}}
-// GEN-NEXT: {{^}}result[5] = 2214000914{{$}}
-// REP: {{^}}replay result[0] = 2214010914{{$}}
-// REP-NEXT: {{^}}replay result[1] = 2214010914{{$}}
-// REP-NEXT: {{^}}replay result[2] = 2214080914{{$}}
-// REP-NEXT: {{^}}replay result[3] = 2214010914{{$}}
-// REP-NEXT: {{^}}replay result[4] = 2214010914{{$}}
-// REP-NEXT: {{^}}replay result[5] = 2214000914{{$}}
+// Count=9 Scale=7.1875 (115 sixteenths); Fixed keeps its 7. Table's sum is 22.
+// GEN: {{^}}result[0] = 221401091157{{$}}
+// GEN-NEXT: {{^}}result[1] = 221401091157{{$}}
+// GEN-NEXT: {{^}}result[2] = 221408091157{{$}}
+// GEN-NEXT: {{^}}result[3] = 221401091157{{$}}
+// GEN-NEXT: {{^}}result[4] = 221401091157{{$}}
+// GEN-NEXT: {{^}}result[5] = 221400091157{{$}}
+// REP: {{^}}replay result[0] = 221401091157{{$}}
+// REP-NEXT: {{^}}replay result[1] = 221401091157{{$}}
+// REP-NEXT: {{^}}replay result[2] = 221408091157{{$}}
+// REP-NEXT: {{^}}replay result[3] = 221401091157{{$}}
+// REP-NEXT: {{^}}replay result[4] = 221401091157{{$}}
+// REP-NEXT: {{^}}replay result[5] = 221400091157{{$}}
 // NAMED: 1
-// Seed 1 draws other values, Config=2 Table=5,5,9,11 Count=3 Scale=-8.25, and
-// replay repeats them. Table's sum is 30.
-// SEEDED: {{^}}result[0] = 3002050299{{$}}
-// SEEDED-REP: {{^}}replay result[0] = 3002050299{{$}}
+// Seed 1 draws other values, Config=2 Table=5,5,9,11 Count=3 Scale=-8.25
+// (-132 sixteenths), and replay repeats them. Table's sum is 30.
+// SEEDED: {{^}}result[0] = 300205028687{{$}}
+// SEEDED-REP: {{^}}replay result[0] = 300205028687{{$}}
