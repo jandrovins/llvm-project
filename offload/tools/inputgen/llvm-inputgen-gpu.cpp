@@ -82,6 +82,14 @@ cl::opt<uint64_t> PoolBytesOpt(
              "multiple of 16 (default: the thread count times the larger of 6 "
              "and --objects-per-thread, times --object-bytes)"),
     cl::init(0));
+cl::opt<uint64_t> MaxPoolBytesOpt(
+    "max-pool-bytes",
+    cl::desc("The largest pool a generation runs with: when a pool runs out, "
+             "generation runs again with one twice as large, up to this, and "
+             "an access past this many bytes of an object is an error, a "
+             "multiple of 16 (default: the larger of 500 MiB and the first "
+             "pool)"),
+    cl::init(0));
 cl::opt<uint32_t> ObjectsPerThreadOpt(
     "objects-per-thread",
     cl::desc("Objects per GPU thread, including the argument object"),
@@ -225,6 +233,15 @@ int writeInputGlobals(ol_program_handle_t Program, ol_device_handle_t Device,
   return 0;
 }
 
+// The first thread that reported an error, as the record writer names it.
+size_t firstError(const inputgen_gpu::Factory &Factory) {
+  auto Results = inputgen_gpu::inspectThreadResults(Factory);
+  for (size_t Thread = 0; Results && Thread < Results.value().size(); ++Thread)
+    if (Results.value()[Thread].ErrorCode)
+      return Thread;
+  return 0;
+}
+
 // Read the generation options into Config, or give the error.
 std::optional<std::string>
 readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
@@ -243,6 +260,9 @@ readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
   if (PoolBytesOpt.getNumOccurrences() && !PoolBytesOpt)
     return "--pool-bytes must be a nonzero multiple of 16";
   Config.PoolBytes = PoolBytesOpt;
+  if (MaxPoolBytesOpt.getNumOccurrences() && !MaxPoolBytesOpt)
+    return "--max-pool-bytes must be a nonzero multiple of 16";
+  Config.MaxPoolBytes = MaxPoolBytesOpt;
   Config.Seed = SeedOpt;
   Config.IntMin = IntMinOpt;
   Config.IntMax = IntMaxOpt;
@@ -323,130 +343,157 @@ int runInputGenGPU() {
   ol_context_handle_t Context;
   if (ol_result_t Result = olCreateContext(1, &Device, &Context))
     return fail("failed to create a context on the device", Result);
-  ol_program_handle_t Program;
-  if (ol_result_t Result =
-          olCreateProgram(Context, Device, Image, ImageSize, &Program))
-    return fail("failed to load image '" + ImageFilename + "'", Result);
-  // Find the kernels this mode launches before anything runs or is written, so
-  // that the wrong image of a program fails here.
-  SmallVector<StringLiteral, 2> KernelNames;
-  if (IsNativeReplay)
-    KernelNames = {ReplaySetupName, ReplayEntryPointName};
-  else
-    KernelNames = {SetupName, InputGenGPUEntryPointName};
-  SmallVector<ol_symbol_handle_t, 2> Kernels;
-  for (StringLiteral Name : KernelNames) {
-    ol_symbol_handle_t Kernel;
-    ol_result_t Result =
-        olGetSymbol(Program, Name.data(), OL_SYMBOL_KIND_KERNEL, &Kernel);
-    if (!Result) {
-      Kernels.push_back(Kernel);
-      continue;
-    }
-    // A generate image without input globals has no setup kernel.
-    if (Name == SetupName) {
-      Kernels.push_back(nullptr);
-      continue;
-    }
-    // Say so when the image is the program's other one.
-    ol_symbol_handle_t Other;
-    if (!olGetSymbol(
-            Program,
-            (IsNativeReplay ? InputGenGPUEntryPointName : ReplayEntryPointName)
-                .data(),
-            OL_SYMBOL_KIND_KERNEL, &Other))
-      return fail("image '" + ImageFilename + "' is a " +
-                  (IsNativeReplay ? "generate" : "replay") + " image; " +
-                  ModeArg + " needs the " +
-                  (IsNativeReplay ? "replay image, and replay-checked "
-                                    "replays with the generate image"
-                                  : "generate image"));
-    return fail("failed to find kernel '" + Name + "' in image '" +
-                    ImageFilename + "'",
-                Result);
-  }
-
-  // The generate image's input globals: generated for generation, and for
-  // checked replay the same globals the record holds, by name and size.
-  // An image without the layout has no input globals.
-  if (!IsNativeReplay) {
-    std::vector<inputgen_gpu::InputGlobal> Globals;
-    if (auto LayoutOrErr = readSymbol(Program, Device, GlobalLayoutName)) {
-      auto GlobalsOrErr = inputgen_gpu::generateInputGlobals(
-          LayoutOrErr.value(), IsGenerate ? Config : HostFactory.Config);
-      if (!GlobalsOrErr)
-        return fail(GlobalsOrErr.error().message());
-      Globals = std::move(GlobalsOrErr.value());
-    }
-    if (IsGenerate) {
-      auto FactoryOrErr =
-          inputgen_gpu::createGenerationFactory(Config, std::move(Globals));
-      if (!FactoryOrErr)
-        return fail(FactoryOrErr.error().message());
-      HostFactory = std::move(FactoryOrErr).value();
-    } else if (std::optional<std::string> Difference =
-                   compareInputGlobals(HostFactory.Globals, Globals)) {
-      return fail(*Difference);
-    }
-  }
-
-  // Copy the factory to the device.
-  void *DeviceFactory;
-  if (ol_result_t Result = olMemAlloc(Context, Device, OL_ALLOC_TYPE_DEVICE,
-                                      HostFactory.size(), &DeviceFactory))
-    return fail("failed to allocate the factory on the device", Result);
-  if (ol_result_t Result =
-          olMemcpy(/*Queue=*/nullptr, DeviceFactory, Device, HostFactory.data(),
-                   /*SrcDevice=*/nullptr, HostFactory.size()))
-    return fail("failed to copy factory to device", Result);
-
-  // Launch the kernels in order. Without a queue the call returns when the
-  // kernel has finished, so the replay image's program starts after every
-  // write of its setup kernel. Each element of Args points to an argument's
-  // value, so pass the address of this host variable, which holds the device
-  // allocation.
-  const inputgen_gpu::FactoryConfig &Launch = HostFactory.Config;
-  ol_kernel_launch_size_args_t LaunchSize{};
-  LaunchSize.Dimensions = 3;
-  LaunchSize.NumGroups = {Launch.NumTeamsX, Launch.NumTeamsY, Launch.NumTeamsZ};
-  LaunchSize.GroupSize = {Launch.NumThreadsX, Launch.NumThreadsY,
-                          Launch.NumThreadsZ};
-  void *Args[] = {&DeviceFactory};
-  size_t ArgSizes[] = {sizeof(DeviceFactory)};
-  auto LaunchKernel = [&](size_t Index) -> int {
-    if (ol_result_t Result = olLaunchKernel(
-            /*Queue=*/nullptr, Device, Kernels[Index], &LaunchSize,
-            /*Properties=*/nullptr, 1, Args, ArgSizes))
-      return fail("failed to launch kernel '" + KernelNames[Index] + "'",
+  // Generation runs again with a pool twice as large while every error of a
+  // run is that the pool ran out, up to the largest pool. Each run loads the
+  // image again, so that the program's globals start as they were, on a new
+  // factory, freeing the last one's.
+  for (;;) {
+    ol_program_handle_t Program;
+    if (ol_result_t Result =
+            olCreateProgram(Context, Device, Image, ImageSize, &Program))
+      return fail("failed to load image '" + ImageFilename + "'", Result);
+    // Find the kernels this mode launches before anything runs or is written, so
+    // that the wrong image of a program fails here.
+    SmallVector<StringLiteral, 2> KernelNames;
+    if (IsNativeReplay)
+      KernelNames = {ReplaySetupName, ReplayEntryPointName};
+    else
+      KernelNames = {SetupName, InputGenGPUEntryPointName};
+    SmallVector<ol_symbol_handle_t, 2> Kernels;
+    for (StringLiteral Name : KernelNames) {
+      ol_symbol_handle_t Kernel;
+      ol_result_t Result =
+          olGetSymbol(Program, Name.data(), OL_SYMBOL_KIND_KERNEL, &Kernel);
+      if (!Result) {
+        Kernels.push_back(Kernel);
+        continue;
+      }
+      // A generate image without input globals has no setup kernel.
+      if (Name == SetupName) {
+        Kernels.push_back(nullptr);
+        continue;
+      }
+      // Say so when the image is the program's other one.
+      ol_symbol_handle_t Other;
+      if (!olGetSymbol(
+              Program,
+              (IsNativeReplay ? InputGenGPUEntryPointName : ReplayEntryPointName)
+                  .data(),
+              OL_SYMBOL_KIND_KERNEL, &Other))
+        return fail("image '" + ImageFilename + "' is a " +
+                    (IsNativeReplay ? "generate" : "replay") + " image; " +
+                    ModeArg + " needs the " +
+                    (IsNativeReplay ? "replay image, and replay-checked "
+                                      "replays with the generate image"
+                                    : "generate image"));
+      return fail("failed to find kernel '" + Name + "' in image '" +
+                      ImageFilename + "'",
                   Result);
-    return 0;
-  };
-  // The setup kernel checks the image's input globals and gives their
-  // addresses; write each one's bytes before the program runs. A generate
-  // image without input globals has no setup kernel, and nothing to write.
-  if (Kernels[0]) {
-    if (int Status = LaunchKernel(0))
+    }
+
+    // The generate image's input globals: generated for generation, and for
+    // checked replay the same globals the record holds, by name and size.
+    // An image without the layout has no input globals.
+    if (!IsNativeReplay) {
+      std::vector<inputgen_gpu::InputGlobal> Globals;
+      if (auto LayoutOrErr = readSymbol(Program, Device, GlobalLayoutName)) {
+        auto GlobalsOrErr = inputgen_gpu::generateInputGlobals(
+            LayoutOrErr.value(), IsGenerate ? Config : HostFactory.Config);
+        if (!GlobalsOrErr)
+          return fail(GlobalsOrErr.error().message());
+        Globals = std::move(GlobalsOrErr.value());
+      }
+      if (IsGenerate) {
+        auto FactoryOrErr =
+            inputgen_gpu::createGenerationFactory(Config, std::move(Globals));
+        if (!FactoryOrErr)
+          return fail(FactoryOrErr.error().message());
+        HostFactory = std::move(FactoryOrErr).value();
+      } else if (std::optional<std::string> Difference =
+                     compareInputGlobals(HostFactory.Globals, Globals)) {
+        return fail(*Difference);
+      }
+    }
+
+    // Copy the factory to the device.
+    void *DeviceFactory;
+    if (ol_result_t Result = olMemAlloc(Context, Device, OL_ALLOC_TYPE_DEVICE,
+                                        HostFactory.size(), &DeviceFactory))
+      return fail("failed to allocate the factory on the device", Result);
+    if (ol_result_t Result =
+            olMemcpy(/*Queue=*/nullptr, DeviceFactory, Device, HostFactory.data(),
+                     /*SrcDevice=*/nullptr, HostFactory.size()))
+      return fail("failed to copy factory to device", Result);
+
+    // Launch the kernels in order. Without a queue the call returns when the
+    // kernel has finished, so the replay image's program starts after every
+    // write of its setup kernel. Each element of Args points to an argument's
+    // value, so pass the address of this host variable, which holds the device
+    // allocation.
+    const inputgen_gpu::FactoryConfig &Launch = HostFactory.Config;
+    ol_kernel_launch_size_args_t LaunchSize{};
+    LaunchSize.Dimensions = 3;
+    LaunchSize.NumGroups = {Launch.NumTeamsX, Launch.NumTeamsY, Launch.NumTeamsZ};
+    LaunchSize.GroupSize = {Launch.NumThreadsX, Launch.NumThreadsY,
+                            Launch.NumThreadsZ};
+    void *Args[] = {&DeviceFactory};
+    size_t ArgSizes[] = {sizeof(DeviceFactory)};
+    auto LaunchKernel = [&](size_t Index) -> int {
+      if (ol_result_t Result = olLaunchKernel(
+              /*Queue=*/nullptr, Device, Kernels[Index], &LaunchSize,
+              /*Properties=*/nullptr, 1, Args, ArgSizes))
+        return fail("failed to launch kernel '" + KernelNames[Index] + "'",
+                    Result);
+      return 0;
+    };
+    // The setup kernel checks the image's input globals and gives their
+    // addresses; write each one's bytes before the program runs. A generate
+    // image without input globals has no setup kernel, and nothing to write.
+    if (Kernels[0]) {
+      if (int Status = LaunchKernel(0))
+        return Status;
+      if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
+                                        /*DstDevice=*/nullptr, DeviceFactory,
+                                        Device, HostFactory.size()))
+        return fail("failed to copy factory from device", Result);
+      auto AddressesOrErr = inputgen_gpu::inspectGlobalSetup(HostFactory);
+      if (!AddressesOrErr)
+        return fail("image '" + ImageFilename + "' does not match the record: " +
+                    AddressesOrErr.error().message());
+      if (int Status = writeInputGlobals(Program, Device, HostFactory.Globals,
+                                         AddressesOrErr.value()))
+        return Status;
+    }
+
+    if (int Status = LaunchKernel(1))
       return Status;
-    if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
-                                      /*DstDevice=*/nullptr, DeviceFactory,
-                                      Device, HostFactory.size()))
+
+    if (ol_result_t Result =
+            olMemcpy(/*Queue=*/nullptr, HostFactory.data(), /*DstDevice=*/nullptr,
+                     DeviceFactory, Device, HostFactory.size()))
       return fail("failed to copy factory from device", Result);
-    auto AddressesOrErr = inputgen_gpu::inspectGlobalSetup(HostFactory);
-    if (!AddressesOrErr)
-      return fail("image '" + ImageFilename + "' does not match the record: " +
-                  AddressesOrErr.error().message());
-    if (int Status = writeInputGlobals(Program, Device, HostFactory.Globals,
-                                       AddressesOrErr.value()))
-      return Status;
+
+    if (!IsGenerate || !inputgen_gpu::poolRanOut(HostFactory) ||
+        HostFactory.Config.PoolBytes >= HostFactory.Config.MaxPoolBytes)
+      break;
+    uint64_t Larger =
+        std::min(2 * HostFactory.Config.PoolBytes,
+                 HostFactory.Config.MaxPoolBytes);
+    errs() << "llvm-inputgen-gpu: the pool of " << HostFactory.Config.PoolBytes
+           << " bytes ran out; generating again with " << Larger << "\n";
+    Config.PoolBytes = Larger;
+    Config.MaxPoolBytes = HostFactory.Config.MaxPoolBytes;
+    if (ol_result_t Result = olMemFree(Context, DeviceFactory))
+      return fail("failed to free the factory on the device", Result);
+    if (ol_result_t Result = olDestroyProgram(Program))
+      return fail("failed to unload image '" + ImageFilename + "'", Result);
   }
-
-  if (int Status = LaunchKernel(1))
-    return Status;
-
-  if (ol_result_t Result =
-          olMemcpy(/*Queue=*/nullptr, HostFactory.data(), /*DstDevice=*/nullptr,
-                   DeviceFactory, Device, HostFactory.size()))
-    return fail("failed to copy factory from device", Result);
+  if (IsGenerate && inputgen_gpu::poolRanOut(HostFactory))
+    return fail("device GPU thread " + Twine(firstError(HostFactory)) +
+                " reported InputGen factory error 8: the objects need more "
+                "than the largest pool, " +
+                Twine(HostFactory.Config.MaxPoolBytes) +
+                " bytes; raise --max-pool-bytes");
 
   if (IsGenerate) {
     if (inputgen_gpu::Error Failure = inputgen_gpu::writeGenerationRecord(

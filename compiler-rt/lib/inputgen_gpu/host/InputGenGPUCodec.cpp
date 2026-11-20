@@ -710,6 +710,20 @@ Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value) {
   return Results;
 }
 
+bool poolRanOut(const Factory &Value) {
+  auto Results = inspectThreadResults(Value);
+  if (!Results)
+    return false;
+  bool RanOut = false;
+  for (const ThreadResult &Result : Results.value()) {
+    if (Result.ErrorCode == INPUTGEN_GPU_FACTORY_ERROR_POOL)
+      RanOut = true;
+    else if (Result.ErrorCode)
+      return false;
+  }
+  return RanOut;
+}
+
 namespace {
 
 constexpr uint32_t MaxRunsPerGlobal = 1 << 16;

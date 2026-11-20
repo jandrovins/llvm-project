@@ -138,6 +138,10 @@ struct ThreadResult {
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value);
 
+// Whether every thread of a run either succeeded or found no room left in the
+// pool, and one did: a larger pool might let the run succeed.
+bool poolRanOut(const Factory &Value);
+
 
 // Generates the input globals a generate image's layout describes (the bytes
 // of its __ig_global_layout), from Config's seed and ranges. Every thread reads

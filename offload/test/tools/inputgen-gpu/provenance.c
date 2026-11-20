@@ -4,8 +4,12 @@
 // record replays it natively and checked. Past the record's capacity checked
 // replay does not grow: the record of IDX=255 gives error 3 for 256 and 768,
 // and stays as it is. Before the object (-1) is error 3 in generate and
-// checked replay, and an object that needs more than the pool has, as at
-// IDX=100000, is error 8; neither writes a record. The same through a pointer
+// checked replay. An object that needs more than the pool has, as at
+// IDX=100000, makes generation run again with a larger pool; it is error 8
+// when the largest pool (401408 bytes) holds the object but not with the
+// others, and error 3 when it cannot hold the object (6144 bytes); no error
+// writes a record. A run
+// that needed a larger pool records what one started with it records. The same through a pointer
 // loaded from a field and a global pointer (growing past the other target,
 // which keeps its value), a select and a helper, and a pointer cast to global
 // memory and back keeps its object: each grows at [300] and fails at [-1]. A
@@ -41,9 +45,13 @@
 // RUN: %not %inputgen-gpu replay-checked %t.O0.m1.generate --inputgen-data=%t.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.O0.record %t.O0.record.kept
 // RUN: %inputgen-gpu-build oob '-O0 -DIDX=100000' %s %t.O0.100000
-// RUN: rm -f %t.O0.100000.record
-// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.100000.generate --inputgen-data=%t.O0.100000.record 2>&1 | FileCheck %s --check-prefix=POOL
-// RUN: test ! -e %t.O0.100000.record
+// RUN: %inputgen-gpu generate --seed=0 %t.O0.100000.generate --inputgen-data=%t.O0.100000.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.O0.100000.replay --inputgen-data=%t.O0.100000.record | FileCheck %s --check-prefix=REPLAY
+// RUN: rm -f %t.O0.100000.none
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.100000.generate --max-pool-bytes=401408 --inputgen-data=%t.O0.100000.none 2>&1 | FileCheck %s --check-prefix=POOL
+// RUN: test ! -e %t.O0.100000.none
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O0.100000.generate --max-pool-bytes=6144 --inputgen-data=%t.O0.100000.none 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O0.100000.none
 // RUN: %not %inputgen-gpu replay-checked %t.O0.100000.generate --inputgen-data=%t.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.O0.record %t.O0.record.kept
 // RUN: %inputgen-gpu-build oob '-O2 -DIDX=255' %s %t.O2.255
@@ -70,9 +78,13 @@
 // RUN: %not %inputgen-gpu replay-checked %t.O2.m1.generate --inputgen-data=%t.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.O2.record %t.O2.record.kept
 // RUN: %inputgen-gpu-build oob '-O2 -DIDX=100000' %s %t.O2.100000
-// RUN: rm -f %t.O2.100000.record
-// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.100000.generate --inputgen-data=%t.O2.100000.record 2>&1 | FileCheck %s --check-prefix=POOL
-// RUN: test ! -e %t.O2.100000.record
+// RUN: %inputgen-gpu generate --seed=0 %t.O2.100000.generate --inputgen-data=%t.O2.100000.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu replay %t.O2.100000.replay --inputgen-data=%t.O2.100000.record | FileCheck %s --check-prefix=REPLAY
+// RUN: rm -f %t.O2.100000.none
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.100000.generate --max-pool-bytes=401408 --inputgen-data=%t.O2.100000.none 2>&1 | FileCheck %s --check-prefix=POOL
+// RUN: test ! -e %t.O2.100000.none
+// RUN: %not %inputgen-gpu generate --seed=0 %t.O2.100000.generate --max-pool-bytes=6144 --inputgen-data=%t.O2.100000.none 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: test ! -e %t.O2.100000.none
 // RUN: %not %inputgen-gpu replay-checked %t.O2.100000.generate --inputgen-data=%t.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.O2.record %t.O2.record.kept
 // RUN: %inputgen-gpu-build through_field '-O0 -DOFF=300' %s %t.through_field.O0.300
@@ -172,7 +184,8 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.field_index.O0.768.generate --objects-per-thread=5 --pool-bytes=16384 --inputgen-data=%t.field_index.O0.768.record | FileCheck %s --check-prefix=FIELD
 // RUN: %inputgen-gpu replay %t.field_index.O0.768.replay --inputgen-data=%t.field_index.O0.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
 // RUN: %inputgen-gpu replay-checked %t.field_index.O0.768.generate --inputgen-data=%t.field_index.O0.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
-// RUN: %not %inputgen-gpu generate --seed=0 %t.field_index.O0.768.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O0.768.small 2>&1 | FileCheck %s --check-prefix=POOL
+// RUN: %inputgen-gpu generate --seed=0 %t.field_index.O0.768.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O0.768.retried | FileCheck %s --check-prefix=FIELD
+// RUN: cmp %t.field_index.O0.768.record %t.field_index.O0.768.retried
 // RUN: %not %inputgen-gpu replay-checked %t.field_index.O0.768.generate --inputgen-data=%t.field_index.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.field_index.O0.record %t.field_index.O0.record.kept
 // RUN: %inputgen-gpu-build field_index '-O2 -DIDX=255' %s %t.field_index.O2.255
@@ -183,7 +196,8 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.field_index.O2.768.generate --objects-per-thread=5 --pool-bytes=16384 --inputgen-data=%t.field_index.O2.768.record | FileCheck %s --check-prefix=FIELD
 // RUN: %inputgen-gpu replay %t.field_index.O2.768.replay --inputgen-data=%t.field_index.O2.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
 // RUN: %inputgen-gpu replay-checked %t.field_index.O2.768.generate --inputgen-data=%t.field_index.O2.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
-// RUN: %not %inputgen-gpu generate --seed=0 %t.field_index.O2.768.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O2.768.small 2>&1 | FileCheck %s --check-prefix=POOL
+// RUN: %inputgen-gpu generate --seed=0 %t.field_index.O2.768.generate --objects-per-thread=5 --inputgen-data=%t.field_index.O2.768.retried | FileCheck %s --check-prefix=FIELD
+// RUN: cmp %t.field_index.O2.768.record %t.field_index.O2.768.retried
 // RUN: %not %inputgen-gpu replay-checked %t.field_index.O2.768.generate --inputgen-data=%t.field_index.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.field_index.O2.record %t.field_index.O2.record.kept
 // RUN: %inputgen-gpu-build global_index '-O0 -DIDX=255' %s %t.global_index.O0.255
@@ -194,7 +208,8 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.global_index.O0.768.generate --objects-per-thread=5 --pool-bytes=16384 --inputgen-data=%t.global_index.O0.768.record | FileCheck %s --check-prefix=FIELD
 // RUN: %inputgen-gpu replay %t.global_index.O0.768.replay --inputgen-data=%t.global_index.O0.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
 // RUN: %inputgen-gpu replay-checked %t.global_index.O0.768.generate --inputgen-data=%t.global_index.O0.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
-// RUN: %not %inputgen-gpu generate --seed=0 %t.global_index.O0.768.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O0.768.small 2>&1 | FileCheck %s --check-prefix=POOL
+// RUN: %inputgen-gpu generate --seed=0 %t.global_index.O0.768.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O0.768.retried | FileCheck %s --check-prefix=FIELD
+// RUN: cmp %t.global_index.O0.768.record %t.global_index.O0.768.retried
 // RUN: %not %inputgen-gpu replay-checked %t.global_index.O0.768.generate --inputgen-data=%t.global_index.O0.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.global_index.O0.record %t.global_index.O0.record.kept
 // RUN: %inputgen-gpu-build global_index '-O2 -DIDX=255' %s %t.global_index.O2.255
@@ -205,7 +220,8 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.global_index.O2.768.generate --objects-per-thread=5 --pool-bytes=16384 --inputgen-data=%t.global_index.O2.768.record | FileCheck %s --check-prefix=FIELD
 // RUN: %inputgen-gpu replay %t.global_index.O2.768.replay --inputgen-data=%t.global_index.O2.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
 // RUN: %inputgen-gpu replay-checked %t.global_index.O2.768.generate --inputgen-data=%t.global_index.O2.768.record | FileCheck %s --check-prefix=FIELD-REPLAY
-// RUN: %not %inputgen-gpu generate --seed=0 %t.global_index.O2.768.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O2.768.small 2>&1 | FileCheck %s --check-prefix=POOL
+// RUN: %inputgen-gpu generate --seed=0 %t.global_index.O2.768.generate --objects-per-thread=5 --inputgen-data=%t.global_index.O2.768.retried | FileCheck %s --check-prefix=FIELD
+// RUN: cmp %t.global_index.O2.768.record %t.global_index.O2.768.retried
 // RUN: %not %inputgen-gpu replay-checked %t.global_index.O2.768.generate --inputgen-data=%t.global_index.O2.record 2>&1 | FileCheck %s --check-prefix=ACCESS
 // RUN: cmp %t.global_index.O2.record %t.global_index.O2.record.kept
 // GEN: {{^}}result[0] = 15015{{$}}
@@ -213,7 +229,7 @@
 // VALUE: {{^}}result[0] = {{[0-9]+}}{{$}}
 // VALUE-REPLAY: {{^}}replay result[0] = {{[0-9]+}}{{$}}
 // ACCESS: device GPU thread 0 reported InputGen factory error 3
-// POOL: device GPU thread 0 reported InputGen factory error 8
+// POOL: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 401408 bytes; raise --max-pool-bytes
 // CAST: {{^}}result[0] = 18{{$}}
 // CAST-REPLAY: {{^}}replay result[0] = 18{{$}}
 // EXCURSION: {{^}}result[0] = 3{{$}}
