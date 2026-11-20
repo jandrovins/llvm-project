@@ -7,7 +7,7 @@
 //   Ldg    = 7, read with __ldg, which clang emits as an invariant AS1 load.
 // So 1000521, in generate and replay. Another seed and the default range give
 // values that replay must repeat exactly. Reading past an object through an
-// AS1 pointer, into its mask, is error 3.
+// AS1 pointer grows it, and reading before it is error 3.
 //
 // RUN: %inputgen-gpu-build global_access -O2 %s %t
 // RUN: %inputgen-gpu generate %t.generate --int-min=7 --int-max=7 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
@@ -38,14 +38,20 @@
 // RUN: %inputgen-gpu replay-checked %t.field.generate | FileCheck %s --check-prefix=FIELD-REP
 //
 // RUN: %inputgen-gpu-build overrun -O2 %s %t.overrun
-// RUN: %not %inputgen-gpu generate %t.overrun.generate --inputgen-data=%t.overrun.record 2>&1 | FileCheck %s --check-prefix=PAST-OBJECT
+// RUN: %inputgen-gpu generate %t.overrun.generate --inputgen-data=%t.overrun.record | FileCheck %s --check-prefix=GROWN
+// RUN: %inputgen-gpu replay %t.overrun.replay --inputgen-data=%t.overrun.record | FileCheck %s --check-prefix=GROWN-REP
+// RUN: %inputgen-gpu replay-checked %t.overrun.generate --inputgen-data=%t.overrun.record | FileCheck %s --check-prefix=GROWN-REP
+// RUN: %inputgen-gpu-build before -O2 %s %t.before
+// RUN: %not %inputgen-gpu generate %t.before.generate --inputgen-data=%t.before.record 2>&1 | FileCheck %s --check-prefix=BEFORE-OBJECT
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
 // GEN: {{^}}result[0] = 1000521{{$}}
 // REP: {{^}}replay result[0] = 1000521{{$}}
 // FIELD-GEN: {{^}}result[0] = 77{{$}}
 // FIELD-REP: {{^}}replay result[0] = 77{{$}}
-// PAST-OBJECT: device GPU thread 0 reported InputGen factory error 3
+// GROWN: {{^}}result[0] = {{[0-9]+}}{{$}}
+// GROWN-REP: {{^}}replay result[0] = {{[0-9]+}}{{$}}
+// BEFORE-OBJECT: device GPU thread 0 reported InputGen factory error 3
 
 typedef __attribute__((address_space(1))) int GlobalInt;
 
@@ -67,3 +73,5 @@ int global_access(GlobalInt *A, struct Holder *H) {
 // With the default 1024-byte objects, element 256 is the first byte of the
 // object's mask.
 int overrun(GlobalInt *A) { return A[256]; }
+
+int before(GlobalInt *A) { return A[-1]; }

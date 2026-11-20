@@ -6,7 +6,8 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
 // RUN: %inputgen-gpu replay %t.replay --num-threads=1 | FileCheck --check-prefix=REPLAY %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=3 2>&1 | FileCheck --check-prefix=CAPACITY %s
-// RUN: %not %inputgen-gpu generate --seed=4 %t.generate --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --object-bytes=128 2>&1 | FileCheck --check-prefix=BOUNDS %s
+// RUN: %inputgen-gpu generate --seed=4 %t.generate --inputgen-data %t.grown --num-teams=1 --num-threads=1 --object-bytes=128 | FileCheck --check-prefix=GROWN %s
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data %t.grown | FileCheck --check-prefix=GROWN-REPLAY %s
 //
 // RUN: %inputgen-gpu-build accumulate -O2 %s %t.o2
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
@@ -52,8 +53,10 @@
 // The 4 objects are the arguments, ZoneValues, Nodes, and ZoneToNode.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
-// With seed 4, thread 0 reaches a node past the end of a 128-byte object.
-// BOUNDS: device GPU thread 0 reported InputGen factory error 3
+// With seed 4, thread 0 reaches a node past the end of a 128-byte object, which
+// grows it.
+// GROWN: {{^}}result[0] = -173{{$}}
+// GROWN-REPLAY: {{^}}replay result[0] = -173{{$}}
 
 #include "gpu-thread-id.h"
 

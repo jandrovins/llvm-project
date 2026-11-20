@@ -1,5 +1,6 @@
 // Default capacities have observable boundaries: three pointer targets fit in
-// addition to the arguments; the last int of a 1024-byte target fits too.
+// addition to the arguments; the last int of a 1024-byte target fits too, and
+// the one after it grows the target.
 // RUN: %inputgen-gpu-build fits -O0 %s %t
 // RUN: %inputgen-gpu-build too_many -O0 %s %t.many
 // RUN: %inputgen-gpu-build too_far -O0 %s %t.far
@@ -39,8 +40,8 @@
 // RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.many.generate --inputgen-data=%t.no-many 2>&1 | FileCheck %s --check-prefix=CAPACITY
 // RUN: not test -e %t.no-many
 // RUN: %inputgen-gpu generate --seed=0 %t.many.generate --objects-per-thread=5 --inputgen-data=%t.many.record | FileCheck %s --check-prefix=FOUR
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.far.generate --inputgen-data=%t.no-far 2>&1 | FileCheck %s --check-prefix=BOUNDS
-// RUN: not test -e %t.no-far
+// RUN: %inputgen-gpu generate --seed=0 %t.far.generate --inputgen-data=%t.grown-far | FileCheck %s --check-prefix=ONE
+// RUN: test -e %t.grown-far
 // RUN: %inputgen-gpu generate --seed=0 %t.far.generate --object-bytes=1040 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
@@ -60,7 +61,6 @@
 // IMAGE: {{^}}llvm-inputgen-gpu: error: failed to read image file '{{.*}}.missing.image'{{$}}
 // WRITE: {{^}}llvm-inputgen-gpu: error: failed to open generated data file '{{.*}}/missing-dir/record'{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
-// BOUNDS: device GPU thread 0 reported InputGen factory error 3
 // FOUR: result[0] = 34{{$}}
 // ONE: result[0] = 12{{$}}
 

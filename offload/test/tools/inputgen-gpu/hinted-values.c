@@ -1,6 +1,7 @@
 // Generated values follow how the program uses them: a mode compared against
 // switch cases, a count bounding a loop and an index. The uniform range, 0 to
-// 16, rarely gives a case and often an index past the end of its object.
+// 16, rarely gives a case and often an index past the end of its object, which
+// then grows.
 //
 // RUN: %inputgen-gpu-build hinted -O0 %s %t -inputgen-gpu-hint-max=8
 // RUN: %inputgen-gpu-build hinted -O0 %s %t.off -inputgen-gpu-hints=0 -inputgen-gpu-hint-max=8
@@ -18,7 +19,7 @@
 //
 // RUN: %inputgen-gpu generate --seed=0 %t.off.generate --inputgen-data %t.off.0 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF0 %s
 // RUN: %inputgen-gpu generate --seed=4 %t.off.generate --inputgen-data %t.off.4 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF4 %s
-// RUN: %not %inputgen-gpu generate --seed=1 %t.off.generate --inputgen-data %t.off.1 --num-teams=1 --num-threads=1 --object-bytes=1024 2>&1 | FileCheck --check-prefix=OFF1 %s
+// RUN: %inputgen-gpu generate --seed=1 %t.off.generate --inputgen-data %t.off.1 --num-teams=1 --num-threads=1 --object-bytes=1024 | FileCheck --check-prefix=OFF1 %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
@@ -39,10 +40,11 @@
 // REPLAY-NEXT: {{^}}replay result[3] = [[R3]]{{$}}
 //
 // Without hints and with the same options, seeds 0 and 4 take no case, seed 4
-// never runs the loop, and seed 1 reads past the end of the 1024-byte object.
+// never runs the loop, and seed 1 reads past the end of the 1024-byte object,
+// which grows it.
 // OFF0: {{^}}result[0] = 12{{$}}
 // OFF4: {{^}}result[0] = 0{{$}}
-// OFF1: device GPU thread 0 reported InputGen factory error 3
+// OFF1: {{^}}result[0] = 8{{$}}
 
 struct Work {
   int Count;

@@ -1,7 +1,7 @@
 // A memset of an object writes its bytes, so they are not input: reads after
 // it see what it wrote, also a pointer field zeroed to null, in generate and
-// replay, at -O0 and -O2. A memset past its object's end is error 3, reported
-// before it runs.
+// replay, at -O0 and -O2. A memset past its object's end grows the object; one
+// starting before it is error 3, reported before it runs.
 // RUN: %inputgen-gpu-build zeroed -O0 %s %t.o0
 // RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
@@ -9,10 +9,16 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build overrun -O2 %s %t.overrun
-// RUN: %not %inputgen-gpu generate --seed=0 %t.overrun.generate --object-bytes=1024 --inputgen-data=%t.unused 2>&1 | FileCheck %s --check-prefix=ACCESS
+// RUN: %inputgen-gpu generate --seed=0 %t.overrun.generate --object-bytes=1024 --inputgen-data=%t.overrun.record | FileCheck %s --check-prefix=GROWN
+// RUN: %inputgen-gpu replay %t.overrun.replay --inputgen-data=%t.overrun.record | FileCheck %s --check-prefix=GROWN-REP
+// RUN: %inputgen-gpu replay-checked %t.overrun.generate --inputgen-data=%t.overrun.record | FileCheck %s --check-prefix=GROWN-REP
+// RUN: %inputgen-gpu-build before -O2 %s %t.before
+// RUN: %not %inputgen-gpu generate --seed=0 %t.before.generate --inputgen-data=%t.unused 2>&1 | FileCheck %s --check-prefix=ACCESS
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 15{{$}}
 // REP: {{^}}replay result[0] = 15{{$}}
+// GROWN: {{^}}result[0] = 0{{$}}
+// GROWN-REP: {{^}}replay result[0] = 0{{$}}
 // ACCESS: device GPU thread 0 reported InputGen factory error 3
 
 struct Point {
@@ -38,5 +44,10 @@ long zeroed(struct Point *P, int *A) {
 
 int overrun(int *A) {
   __builtin_memset(A, 0, 2048);
+  return A[0];
+}
+
+int before(int *A) {
+  __builtin_memset(A - 1, 0, 8);
   return A[0];
 }

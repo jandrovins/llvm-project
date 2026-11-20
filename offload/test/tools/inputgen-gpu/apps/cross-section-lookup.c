@@ -15,7 +15,7 @@
 // RUN: %inputgen-gpu replay %t.replay --inputgen-data %t.threads --num-threads=1 | FileCheck --check-prefix=REPLAY-THREADS %s
 //
 // RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=6 --object-bytes=8192 2>&1 | FileCheck --check-prefix=CAPACITY %s
-// RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=256 2>&1 | FileCheck --check-prefix=BOUNDS %s
+// RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.bounds --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=256 2>&1 | FileCheck --check-prefix=POOL %s
 //
 // At -O1 the local arrays get lifetime markers, which the pass accepts.
 // RUN: %inputgen-gpu-build lookup -O1 %s %t.o1
@@ -47,8 +47,9 @@
 // UnifiedEnergies, which this path never dereferences.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
-// With these values the lookup reaches past the end of a 256-byte object.
-// BOUNDS: device GPU thread 0 reported InputGen factory error 3
+// With these values the lookup reaches past the end of a 256-byte object, and
+// growing it needs more than the default pool of seven 256-byte objects.
+// POOL: device GPU thread 0 reported InputGen factory error 8
 
 #define NUM_CHANNELS 5
 

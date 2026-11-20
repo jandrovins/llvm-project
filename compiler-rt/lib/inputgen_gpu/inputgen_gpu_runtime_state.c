@@ -297,14 +297,57 @@ static int isLive(InputGenGPUFactorySliceHeader *Slice, uint64_t Index) {
 
 enum { RESOLVE_FAILED, RESOLVE_OUTSIDE, RESOLVE_OBJECT };
 
+// Grow object Index of this thread so that it holds End bytes, by moving it:
+// a new block from the pool's top, the old capacity's data, masks and saved
+// input copied there, and the old block never used again. Growing in place
+// would make running out of pool depend on which thread took the last block.
+// The new capacity is End rounded up to 16, or twice the old one if that is
+// more, up to the largest an object may be, so that an object growing again
+// and again moves only a few times. Gives the new capacity, or 0 after error 3
+// for an End no pool up to MaxPoolBytes can hold, or error 8 for no room now.
+// Every input of the decision is this thread's, so a run makes the same
+// decisions however threads interleave.
+__attribute__((noinline, cold)) static uint64_t
+grow(InputGenGPUFactoryHeader *Factory, InputGenGPUFactorySliceHeader *Slice,
+     uint32_t Index, uint64_t End) {
+  uint64_t Largest = Factory->MaxPoolBytes < INPUTGEN_GPU_MAX_OBJECT_BYTES
+                         ? Factory->MaxPoolBytes
+                         : INPUTGEN_GPU_MAX_OBJECT_BYTES;
+  if (End > Largest) {
+    fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return 0;
+  }
+  InputGenGPUFactoryPointerRelation *Row = &inputgenGPURelations(Slice)[Index - 1];
+  uint64_t Capacity = inputgenGPUAlign16(End);
+  if (Capacity < 2 * (uint64_t)Row->Capacity)
+    Capacity = 2 * (uint64_t)Row->Capacity;
+  if (Capacity > (Largest & ~(uint64_t)15))
+    Capacity = Largest & ~(uint64_t)15;
+  uint64_t Base = allocate(Factory, Slice, Capacity);
+  if (Base == UINT64_MAX)
+    return 0;
+  char *Pool = (char *)Factory + inputgenGPUPoolOffset(Factory->ObjectsPerThread,
+                                                       Factory->NumGPUThreads);
+  for (int Region = 0; Region < 3; ++Region)
+    __builtin_memcpy(Pool + Region * Factory->PoolBytes + Base,
+                     Pool + Region * Factory->PoolBytes + (uint64_t)Row->Base * 16,
+                     Row->Capacity);
+  Row->Base = (uint32_t)(Base / 16);
+  Row->Capacity = (uint32_t)Capacity;
+  return Capacity;
+}
+
 // Resolve the pointer an access of Size bytes uses. A value without the token
 // tag is a real address: outside the factory it is left alone (RESOLVE_OUTSIDE),
 // and inside it is error 6, as the program is only ever given tokens of factory
 // objects. A token must name a live object of this thread (error 6 otherwise),
-// and the access must lie in the object's capacity at an offset that is a
-// multiple of Alignment (error 3 otherwise): the object's base is 16-byte
-// aligned, so alignment is the offset's. On success Access describes the bytes.
-static int resolve(const InputGenGPUFactoryHeader *Factory,
+// at an offset that is not negative and is a multiple of Alignment (error 3
+// otherwise): the object's base is 16-byte aligned, so alignment is the
+// offset's. An access of some bytes past the object's capacity grows it in a
+// generation (grow), but not object 0, the arguments, nor in a replay, where
+// every object already has the capacity the recording gave it: there it is
+// error 3. On success Access describes the bytes.
+static int resolve(InputGenGPUFactoryHeader *Factory,
                    InputGenGPUFactorySliceHeader *Slice, void *Pointer,
                    uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
   uint64_t Bits = (uint64_t)(uintptr_t)Pointer;
@@ -324,11 +367,24 @@ static int resolve(const InputGenGPUFactoryHeader *Factory,
   }
   uint32_t Index = (uint32_t)(Id - First);
   uint64_t Capacity = inputgenGPUObjectCapacity(Slice, Index);
-  if (Offset < 0 || (uint64_t)Offset > Capacity ||
-      Size > Capacity - (uint64_t)Offset ||
-      (Alignment && (uint64_t)Offset % Alignment)) {
+  if (Offset < 0 || (Alignment && (uint64_t)Offset % Alignment)) {
     fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return RESOLVE_FAILED;
+  }
+  if ((uint64_t)Offset > Capacity || Size > Capacity - (uint64_t)Offset) {
+    if (!Index || !Size || Factory->Mode != INPUTGEN_MODE_GENERATE) {
+      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+      return RESOLVE_FAILED;
+    }
+    // A size near 2^64, as a memset may have, wraps: no object holds it.
+    uint64_t End = (uint64_t)Offset + Size;
+    if (End < Size) {
+      fail(Slice, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+      return RESOLVE_FAILED;
+    }
+    // grow records its error.
+    if (!grow(Factory, Slice, Index, End))
+      return RESOLVE_FAILED;
   }
   char *Data = getObject(Factory, Slice, Index) + Offset;
   Access->Object = Index;
