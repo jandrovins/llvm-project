@@ -716,11 +716,24 @@ bool isUnsupportedLibraryCall(const Function &Fn) {
          Name == "__assert_fail" || Name == "malloc" || Name == "free";
 }
 
+// Whether a vector, array or struct type holds a 64-bit pointer outside the
+// generic and global address spaces, which may carry a token's bits.
+bool holdsSegmentPointer(Type *Ty, const DataLayout &DL) {
+  return any_of(Ty->subtypes(), [&](Type *Element) {
+    if (auto *Ptr = dyn_cast<PointerType>(Element))
+      return Ptr->getAddressSpace() > 1 &&
+             DL.getPointerSizeInBits(Ptr->getAddressSpace()) == 64;
+    return holdsSegmentPointer(Element, DL);
+  });
+}
+
 // Why an instruction would put a pointer that may be a token where no callback
 // sees it, or null: a pointer outside the generic and global address spaces
 // read from memory that may be input, whose first touch would write a generic
-// pointer, or a vector cast of pointers out of the generic or global address
-// spaces.
+// pointer; a vector or aggregate of such 64-bit pointers read from generic or
+// global memory, which may hold a token's bits copied as integers and which,
+// unlike a single pointer, addSegmentCastChecks does not check; or a vector
+// cast of pointers out of the generic or global address spaces.
 const char *unsupportedPointerFlow(Instruction &I) {
   if (Value *Pointer = accessPointer(I);
       Pointer && isa<LoadInst, AtomicRMWInst, AtomicCmpXchgInst>(I) &&
@@ -730,6 +743,11 @@ const char *unsupportedPointerFlow(Instruction &I) {
       return "reading a pointer outside the generic and global address spaces "
              "from memory that may be input";
   }
+  if (auto *Load = dyn_cast<LoadInst>(&I);
+      Load && Load->getPointerAddressSpace() <= 1 &&
+      holdsSegmentPointer(Load->getType(), Load->getDataLayout()))
+    return "reading a vector or aggregate of pointers outside the generic and "
+           "global address spaces from generic or global memory";
   // va_arg reads and advances the argument list without a callback.
   if (isa<VAArgInst>(I))
     return "va_arg";

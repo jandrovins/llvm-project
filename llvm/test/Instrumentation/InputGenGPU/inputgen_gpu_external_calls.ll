@@ -12,7 +12,9 @@
 ; through a scalar pointer (masked and vector-predicated accesses, a vector of
 ; pointers as in a histogram update, an AMDGPU buffer descriptor), va_arg, an
 ; intrinsic given a pointer that may be input, a vector address-space cast out
-; of generic memory, a shared pointer read from memory that may be input,
+; of generic memory, a shared pointer read from memory that may be input, a
+; vector or an integer wider than 64 bits converted into a shared pointer, a
+; vector of shared pointers read from generic memory,
 ; memory that may be input passed by value, a call back into an entry function
 ; that takes arguments by value, a by-value argument's address cast into
 ; private memory, and a datalayout whose generic or global
@@ -68,6 +70,8 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/va-arg.ll 2>&1 | FileCheck %s --check-prefix=VA_ARG --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vector-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector-reload.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_RELOAD --implicit-check-not=define{{.*}}@__ig_
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/vector-reload.ll 2>&1 | FileCheck %s --check-prefix=VECTOR_RELOAD --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/wide-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=WIDE_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %t/wide-inttoptr.ll 2>&1 | FileCheck %s --check-prefix=WIDE_INTTOPTR --implicit-check-not=define{{.*}}@__ig_
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/byval-private.ll 2>&1 | FileCheck %s --check-prefix=BYVAL_PRIVATE --implicit-check-not=define{{.*}}@__ig_
@@ -100,6 +104,7 @@
 ; BUFFER: warning: InputGen GPU does not support the memory intrinsic 'llvm.amdgcn.raw.buffer.load.i32' in 'entry'
 ; VA_ARG: warning: InputGen GPU does not support va_arg in 'entry'
 ; VECTOR_INTTOPTR: warning: InputGen GPU does not support converting a vector or an integer wider than 64 bits into a pointer outside the generic and global address spaces in 'entry'
+; VECTOR_RELOAD: warning: InputGen GPU does not support reading a vector or aggregate of pointers outside the generic and global address spaces from generic or global memory in 'entry'
 ; WIDE_INTTOPTR: warning: InputGen GPU does not support converting a vector or an integer wider than 64 bits into a pointer outside the generic and global address spaces in 'entry'
 ; INTRINSIC_POINTER: warning: InputGen GPU does not support passing a pointer that may be input to the intrinsic 'llvm.prefetch.p0' in 'entry'
 ; VECTOR_CAST: warning: InputGen GPU does not support a vector address-space cast of generic or global pointers in 'entry'
@@ -371,6 +376,23 @@ define i32 @entry(ptr %p) {
 define i32 @entry(<2 x i64> %bits) {
   %lanes = inttoptr <2 x i64> %bits to <2 x ptr addrspace(3)>
   %lane = extractelement <2 x ptr addrspace(3)> %lanes, i64 0
+  %v = load i32, ptr addrspace(3) %lane, align 4
+  ret i32 %v
+}
+
+;--- vector-reload.ll
+; An input struct's shared-pointer field copied as an integer into a local,
+; then read back as a vector of shared pointers.
+define void @copy(ptr %dst, ptr %src) noinline {
+  %bits = load i64, ptr %src, align 8
+  store i64 %bits, ptr %dst, align 8
+  ret void
+}
+define i32 @entry(ptr %src) {
+  %local = alloca [2 x ptr addrspace(3)], align 16
+  call void @copy(ptr %local, ptr %src)
+  %lanes = load <2 x ptr addrspace(3)>, ptr %local, align 16
+  %lane = extractelement <2 x ptr addrspace(3)> %lanes, i32 0
   %v = load i32, ptr addrspace(3) %lane, align 4
   ret i32 %v
 }
