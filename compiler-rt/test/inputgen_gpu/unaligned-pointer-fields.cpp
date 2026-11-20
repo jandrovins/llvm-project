@@ -42,7 +42,7 @@ static void program(Factory &F) {
   // The fields now hold what was written, and their neighbours are untouched.
   assert(loadUnaligned(Node + 1, INPUTGEN_GPU_VALUE_POINTER) ==
          objectToken(A, 2));
-  char *Data = objectData(F.data(), 4, 64, 0, 1);
+  char *Data = objectData(F.data(), 0, 1);
   assert(Data[0] == 0 && Data[9] == 0 && Data[18] == 0);
 }
 

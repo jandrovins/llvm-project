@@ -33,7 +33,7 @@ int main(int, char **Argv) {
       char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
       assert(A);
       read(A + Input, 1);
-      assert(objectData(F.data(), 1, 64, 0, 0)[Input] == 42 &&
+      assert(objectData(F.data(), 0, 0)[Input] == 42 &&
              !__ig_error_pending());
       assert(!writeGenerationRecord(Argv[1], F));
 
@@ -47,7 +47,7 @@ int main(int, char **Argv) {
                                           INPUTGEN_GPU_VALUE_INTEGER)) = 73;
       read(A + Written, 1);
       assert(!__ig_error_pending());
-      char *Data = objectData(Replay.data(), 1, 64, 0, 0);
+      char *Data = objectData(Replay.data(), 0, 0);
       char Before[4];
       std::memcpy(Before, Data, sizeof(Before));
       assert(Before[Input] == 42 && Before[Written] == 73);

@@ -51,7 +51,7 @@ static void storeInteger(char *Field, uint64_t Value, int64_t Size) {
 
 static InputGenGPUFactorySliceHeader *slice(Factory &F) {
   return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(3, 64, 0));
+      F.data() + inputgenGPUSliceOffset(3, 0));
 }
 
 // Runs the program on a prepared factory; the same in both modes.

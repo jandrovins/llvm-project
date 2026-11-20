@@ -137,7 +137,7 @@ static InputGenGPUFactorySliceHeader *slice(Factory &F) {
   const InputGenGPUFactoryHeader *H =
       reinterpret_cast<const InputGenGPUFactoryHeader *>(F.data());
   return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(H->ObjectsPerThread, H->ObjectBytes, 0));
+      F.data() + inputgenGPUSliceOffset(H->ObjectsPerThread, 0));
 }
 
 static void *loadPointer(void *Field) {
@@ -160,7 +160,7 @@ static void checkObjectTokens(const std::string &Path) {
   char *Field = static_cast<char *>(loadPointer(A));
   assert(Field == objectToken(A, 1) && slice(F)->ObjectCount == 2);
   // A success gives the real address, a field's later load included.
-  char *Real = objectData(F.data(), 3, 64, 0, 0);
+  char *Real = objectData(F.data(), 0, 0);
   assert(__ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN,
                        INT64_MAX) == Real);
   assert(storeInt(A + 8) == Real + 8 && !__ig_error_pending());
@@ -289,7 +289,7 @@ static void checkRealAddresses() {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   int Local = 0;
   assert(storeInt(&Local) == &Local && !__ig_error_pending());
-  storeInt(objectData(F.data(), 2, 64, 0, 0));
+  storeInt(objectData(F.data(), 0, 0));
   assert(slice(F)->Error == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   (void)A;
 }

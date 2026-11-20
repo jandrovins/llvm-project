@@ -41,6 +41,13 @@ struct FactoryConfig {
   uint32_t NumTeamsZ = 1;
   uint32_t NumThreadsY = 1;
   uint32_t NumThreadsZ = 1;
+  // Bytes of the pool, which holds every object of every thread; ObjectBytes
+  // is a new object's initial capacity. 0 means the thread count times
+  // max(ObjectsPerThread, 6) times ObjectBytes. An object grows up to
+  // MaxPoolBytes, and an access ending past it is error 3; 0 means the larger
+  // of 500 MiB and PoolBytes. A factory's Config holds the values used.
+  uint64_t PoolBytes = 0;
+  uint64_t MaxPoolBytes = 0;
 };
 
 class Error {

@@ -30,7 +30,7 @@ static Factory generation() {
 
 static uint32_t error(Factory &F) {
   return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-             F.data() + inputgenGPUSliceOffset(2, 64, 0))
+             F.data() + inputgenGPUSliceOffset(2, 0))
       ->Error;
 }
 
@@ -127,7 +127,7 @@ int main(int, char **Argv) {
   rejects(0, 1, 0, /*Object=*/1, INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   F = generation();
   __ig_prepare_thread(F.data(), 16);
-  __ig_pre_memset(objectData(F.data(), 2, 64, 0, 0), 0, 1);
+  __ig_pre_memset(objectData(F.data(), 0, 0), 0, 1);
   assert(error(F) == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   return 0;
 }

@@ -57,8 +57,8 @@ int main(int, char **V) {
   // A failed callback gives back its argument, and the bytes stay zero.
   void *Scratch = load(A+48, 4);
   assert(Scratch == A + 48);
-  char *Data0 = (char *)Replay.data() + inputgenGPUSliceOffset(4, 128, 0) +
-                inputgenGPUObjectOffset(4, 128, 0);
+  // Object 0 of the only thread starts the replay's pool, after the slice.
+  char *Data0 = (char *)Replay.data() + inputgenGPUPoolOffset(4, 1);
   assert(*(uint32_t *)(Data0 + 48) == 0);
   assert(error(Replay) == 4 && __ig_error_pending());
   load(A+1, 4); // A later alignment error must not replace REPLAY.

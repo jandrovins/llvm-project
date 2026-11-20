@@ -7,6 +7,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu_runtime_internal.h"
+#include <cstddef>
 
 static_assert(INPUTGEN_GPU_VALUE_INTEGER == 1, "pass: integer, kind 1");
 static_assert(INPUTGEN_GPU_VALUE_FLOAT == 2, "pass: float, kind 2");
@@ -24,8 +25,9 @@ static_assert(INPUTGEN_GPU_VALUE_EXACT_HINT == 0x200,
 
 // A relation records which of the two pointer kinds its field was first read
 // as, so records hold these numbers: changing one also changes the format.
-static_assert(sizeof(InputGenGPUFactoryPointerRelation) == 24 &&
+static_assert(sizeof(InputGenGPUFactoryPointerRelation) == 32 &&
+                  offsetof(InputGenGPUFactoryPointerRelation, ValueKind) == 16 &&
                   sizeof(InputGenGPUFactoryPointerRelation::ValueKind) == 4,
-              "record: a relation is six 32-bit words, its kind the fifth");
+              "record: a table row is eight 32-bit words, its kind the fifth");
 
 int main() {}

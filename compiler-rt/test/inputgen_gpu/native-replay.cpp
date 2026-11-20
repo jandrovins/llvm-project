@@ -29,16 +29,23 @@ extern "C" unsigned inputgen_test_thread() { return Thread; }
 
 // One team of two threads, seven 64-byte objects each.
 static constexpr uint64_t ObjectBytes = 64, Slots = 7, Threads = 2;
-// The factory header (96 bytes) and object storage are padded to 16 bytes.
-static constexpr uint64_t HeaderBytes = 96, SliceHeaderBytes = 40,
-                          RelationBytes = 24;
-static constexpr uint64_t ObjectsAt =
-    (SliceHeaderBytes + RelationBytes * (Slots - 1) + 15) & ~uint64_t(15);
-static constexpr uint64_t SliceBytes = ObjectsAt + 3 * ObjectBytes * Slots;
+// The factory header (120 bytes, padded to 128), then each slice: its 48-byte
+// header and a 32-byte table row per object after the first, padded to 16.
+static constexpr uint64_t HeaderBytes = 128, SliceHeaderBytes = 48,
+                          RowBytes = 32;
+static constexpr uint64_t SliceBytes =
+    (SliceHeaderBytes + RowBytes * (Slots - 1) + 15) & ~uint64_t(15);
+// The pool follows the slices. A generation's pool is by default the thread
+// count times max(Slots, 6) objects; a replay's holds exactly the recorded
+// objects, thread after thread: object 0 in 16 bytes for its 8 bytes of
+// arguments, then every other object at its 64 bytes.
+static constexpr uint64_t PoolAt = HeaderBytes + Threads * SliceBytes;
+static constexpr uint64_t GeneratedPoolBytes = Threads * Slots * ObjectBytes;
+static constexpr uint64_t ThreadObjectBytes = 16 + (Slots - 1) * ObjectBytes;
 
 static uint64_t objectAt(unsigned ThreadIndex, unsigned Object) {
-  return HeaderBytes + ThreadIndex * SliceBytes + ObjectsAt +
-         Object * 3 * ObjectBytes;
+  return PoolAt + ThreadIndex * ThreadObjectBytes +
+         (Object ? 16 + (Object - 1) * ObjectBytes : 0);
 }
 
 // How the program reaches memory: through the callbacks, as the generate image
@@ -120,7 +127,7 @@ int main(int, char **Argv) {
   auto G = createGenerationFactory({1, Threads, ObjectBytes, Slots, /*Seed=*/3,
                                     /*IntMin=*/1,
                                     /*IntMax=*/1000});
-  assert(G && G.value().size() == HeaderBytes + Threads * SliceBytes);
+  assert(G && G.value().size() == PoolAt + 3 * GeneratedPoolBytes);
   Factory Generated = std::move(G).value();
   int64_t Expected[Threads];
   for (Thread = 0; Thread < Threads; ++Thread) {
@@ -133,7 +140,8 @@ int main(int, char **Argv) {
   assert(!writeGenerationRecord(Argv[1], Generated));
 
   auto R = createReplayFactory(Argv[1]);
-  assert(R && !checkNativeReplay(R.value()));
+  assert(R && !checkNativeReplay(R.value()) &&
+         R.value().size() == PoolAt + 3 * Threads * ThreadObjectBytes);
   Factory Replay = std::move(R).value();
 
   // The device's copy is another allocation, so no address in it can be one

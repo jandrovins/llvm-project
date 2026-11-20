@@ -15,14 +15,24 @@ inline char *objectToken(void *Object0, uint64_t K, int64_t Offset = 0) {
          (K << (INPUTGEN_GPU_POINTER_OFFSET_BITS + 3)) + Offset;
 }
 
-// The real address of Offset in object K of thread Thread's slice, for a
-// factory of ObjectsPerThread objects of ObjectBytes bytes at Factory.
-inline char *objectData(void *Factory, uint32_t ObjectsPerThread,
-                        uint64_t ObjectBytes, uint32_t Thread, uint32_t K,
+// The real address of Offset in object K of thread Thread of the factory at
+// Factory, where the thread's table places the object in the pool.
+inline char *objectData(void *Factory, uint32_t Thread, uint32_t K,
                         uint64_t Offset = 0) {
+  auto *Header = static_cast<InputGenGPUFactoryHeader *>(Factory);
+  auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+      static_cast<char *>(Factory) +
+      inputgenGPUSliceOffset(Header->ObjectsPerThread, Thread));
   return static_cast<char *>(Factory) +
-         inputgenGPUSliceOffset(ObjectsPerThread, ObjectBytes, Thread) +
-         inputgenGPUObjectOffset(ObjectsPerThread, ObjectBytes, K) + Offset;
+         inputgenGPUPoolOffset(Header->ObjectsPerThread,
+                               Header->NumGPUThreads) +
+         inputgenGPUObjectBase(Slice, K) + Offset;
+}
+
+// How far an object byte's mask is from it, and its saved input twice as far:
+// the pool's size.
+inline uint64_t maskDistance(void *Factory) {
+  return static_cast<InputGenGPUFactoryHeader *>(Factory)->PoolBytes;
 }
 
 // The real address a token stands for, checked as the program's own accesses

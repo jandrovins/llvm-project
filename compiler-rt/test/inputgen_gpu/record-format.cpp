@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 15 record, with and without input globals, strict parsing of malformed
+// Pin the exact bytes of a version 16 record, with and without input globals, strict parsing of malformed
 // records, and that a rejected generation never touches the output file. The
 // expected bytes are spelled out rather than built from the shared structs, so
 // that this notices a format change those structs would hide.
@@ -34,19 +34,6 @@ static void put(Bytes &B, uint64_t Value, unsigned Size) {
     B.push_back(char(Value >> (8 * I)));
 }
 
-// Append an object slot as replay starts it, where runs gives each stretch of
-// input as {offset, bytes...}. Bytes that are not input are zero in the data and
-// the mask, and the input region is empty.
-static void putObject(Bytes &B,
-                      std::initializer_list<std::pair<unsigned, Bytes>> Runs) {
-  Bytes Data(ObjectSize, '\0'), Mask(ObjectSize, '\0');
-  for (const auto &[Offset, Run] : Runs) {
-    Data.replace(Offset, Run.size(), Run);
-    Mask.replace(Offset, Run.size(), Run.size(), char(1));
-  }
-  B += Data + Mask + Bytes(ObjectSize, '\0');
-}
-
 // Append a slice header: only the object count and the argument size are set.
 static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
   put(B, 0, 4); // Prepared.
@@ -56,15 +43,30 @@ static void putSliceHeader(Bytes &B, uint32_t ObjectCount) {
   put(B, 16, 8); // Argument bytes.
   put(B, 0, 8);  // Result bits, low word.
   put(B, 0, 8);  // Result bits, high word.
+  put(B, 0, 8);  // Argument base: a record holds no place.
 }
 
-// One team of two threads, 64-byte objects, three slots, 16 argument bytes.
+// The recorded objects' data and masks, as replay starts them: Size bytes of
+// each, where Runs gives each stretch of input as {offset, bytes...}. Bytes
+// that are not input are zero in both.
+static Bytes pool(size_t Size,
+                  std::initializer_list<std::pair<unsigned, Bytes>> Runs) {
+  Bytes Data(Size, '\0'), Mask(Size, '\0');
+  for (const auto &[Offset, Run] : Runs) {
+    Data.replace(Offset, Run.size(), Run);
+    Mask.replace(Offset, Run.size(), Run.size(), char(1));
+  }
+  return Data + Mask;
+}
+
+// One team of two threads, 64-byte objects, three per thread, 16 argument
+// bytes.
 static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
-  // Version, teams in X, Y and Z, threads in X, Y and Z, slots.
-  for (uint32_t V : {15, 1, 1, 1, 2, 1, 1, 3})
+  // Version, teams in X, Y and Z, threads in X, Y and Z, objects per thread.
+  for (uint32_t V : {16, 1, 1, 1, 2, 1, 1, 3})
     put(B, V, 4);
   put(B, 5, 8);                  // Seed.
   put(B, uint64_t(-3), 8);       // IntMin.
@@ -74,29 +76,24 @@ static Bytes expectedRecord() {
   put(B, 0, 4);                  // GlobalCount: none.
   put(B, 0, 4);                  // Reserved.
   // Thread 0: two objects, so one relation: {owner 0, field 0} -> {target 1,
-  // offset 0}, first read as a generic pointer (kind 4), and a zero reserved
-  // word. The table's other entry is unused.
+  // offset 0}, first read as a generic pointer (kind 4). The same row
+  // describes object 1: Live and Base zero, capacity 64. The table's other row
+  // is unused. A 48-byte header and two 32-byte rows need no padding.
   putSliceHeader(B, 2);
-  for (uint32_t V : {0, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0})
+  for (uint32_t V : {0, 0, 1, 0, 4, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0})
     put(B, V, 4);
-  // Object storage starts 16-byte aligned: 40 header and 48 relation bytes,
-  // then 8 bytes of zero padding.
-  B += Bytes(8, '\0');
-  // Object 0: the pointer field at 0 is excluded, and 8..14 is input.
-  // Seed 5 and integers -3 to 20 give thread 0 the values 0 and 14 here, 13 at
-  // object 1's offset 0, and 4.875 at its offset 16.
-  putObject(B, {{8, Bytes("\0\0\0\0\x0e\0", 6)}});
-  // Object 1: the input at 0 was later overwritten, and 16..24 is a double. The
-  // write-before-read bytes at 8 are not input.
-  putObject(B, {{0, Bytes("\x0d\0\0\0", 4)},
-                {16, Bytes("\0\0\0\0\0\x80\x13\x40", 8)}});
-  putObject(B, {}); // Never allocated.
-  // Thread 1: one object, so no relations, and one input byte.
+  // Thread 1: one object, so no row is used.
   putSliceHeader(B, 1);
-  B += Bytes(48 + 8, '\0');
-  putObject(B, {{0, Bytes("\x2a", 1)}});
-  putObject(B, {});
-  putObject(B, {});
+  B += Bytes(64, '\0');
+  // The pool: thread 0's object 0 in 16 bytes, its object 1 in 64, then
+  // thread 1's object 0 in 16. Seed 5 and integers -3 to 20 give thread 0 the
+  // values 0 and 14 at 8..14 of object 0, 13 at object 1's offset 0 (later
+  // overwritten), and 4.875 at its offset 16; its write-before-read bytes at 8
+  // are not input. Thread 1 has one input byte.
+  B += pool(96, {{8, Bytes("\0\0\0\0\x0e\0", 6)},
+                 {16, Bytes("\x0d\0\0\0", 4)},
+                 {32, Bytes("\0\0\0\0\0\x80\x13\x40", 8)},
+                 {80, Bytes("\x2a", 1)}});
   return B;
 }
 
@@ -119,22 +116,25 @@ enum : size_t {
   ArgumentBytesAt = Slice0At + 16,
   ResultBitsAt = Slice0At + 24,
   ResultHighAt = Slice0At + 32,
-  OwnerAt = Slice0At + 40,
+  ArgumentBaseAt = Slice0At + 40,
+  OwnerAt = Slice0At + 48,
   FieldAt = OwnerAt + 4,
   TargetAt = OwnerAt + 8,
   TargetOffsetAt = OwnerAt + 12,
   KindAt = OwnerAt + 16,
   LiveAt = OwnerAt + 20,
-  Relation1At = OwnerAt + 24,
-  PaddingAt = OwnerAt + 2 * 24,
-  Object0At = PaddingAt + 8,
-  Object0MaskAt = Object0At + ObjectSize,
-  Object0InputAt = Object0At + 2 * ObjectSize,
-  Object1At = Object0At + 3 * ObjectSize,
-  Object2At = Object0At + 2 * 3 * ObjectSize,
-  Slice1At = Object0At + 3 * 3 * ObjectSize,
+  BaseAt = OwnerAt + 24,
+  CapacityAt = OwnerAt + 28,
+  Relation1At = OwnerAt + 32,
+  Slice1At = Slice0At + 112,
   Thread1ObjectCountAt = Slice1At + 8,
-  RecordSize = Slice1At + 96 + 3 * 3 * ObjectSize,
+  PoolAt = Slice1At + 112,
+  UsedBytes = 96,
+  Object0At = PoolAt,
+  Object0MaskAt = PoolAt + UsedBytes,
+  Object1At = PoolAt + 16,
+  Thread1Object0At = PoolAt + 80,
+  RecordSize = PoolAt + 2 * UsedBytes,
 };
 
 static std::string Path;
@@ -156,8 +156,7 @@ static const InputGenGPUFactoryHeader *headerOf(const Factory &F) {
 static InputGenGPUFactorySliceHeader *sliceHeader(Factory &F, uint32_t Thread) {
   const InputGenGPUFactoryHeader *Layout = headerOf(F);
   return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(Layout->ObjectsPerThread,
-                                        Layout->ObjectBytes, Thread));
+      F.data() + inputgenGPUSliceOffset(Layout->ObjectsPerThread, Thread));
 }
 
 static Factory generate() {
@@ -180,17 +179,16 @@ static Factory generate() {
   Load(O + 8, 4, INPUTGEN_GPU_VALUE_INTEGER);
   Load(O + 16, 8, INPUTGEN_GPU_VALUE_DOUBLE);
 
-  // Thread 1 is filled in as the device would have left it.
-  const InputGenGPUFactoryHeader *Layout = headerOf(F);
+  // Thread 1 is filled in as the device would have left it: its object 0 at
+  // its place in the pool, after thread 0's.
   InputGenGPUFactorySliceHeader *Slice = sliceHeader(F, 1);
   Slice->Prepared = 1;
   Slice->ObjectCount = 1;
   Slice->ArgumentBytes = 16;
-  char *Data =
-      reinterpret_cast<char *>(Slice) +
-      inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
-  Data[2 * Layout->ObjectBytes] = 0x2a;
-  Data[Layout->ObjectBytes] = INPUTGEN_GPU_BYTE_INPUT;
+  Slice->ArgumentBase = 64;
+  char *Data = objectData(F.data(), 1, 0);
+  Data[2 * maskDistance(F.data())] = 0x2a;
+  Data[maskDistance(F.data())] = INPUTGEN_GPU_BYTE_INPUT;
   return F;
 }
 
@@ -219,9 +217,10 @@ static void checkReplayFactory() {
          F.Config.NumThreadsY == 1 && F.Config.NumThreadsZ == 1 &&
          F.Config.ObjectBytes == 64 && F.Config.ObjectsPerThread == 3 &&
          F.Config.Seed == 5 && F.Config.IntMin == -3 && F.Config.IntMax == 20);
-  const InputGenGPUFactoryHeader *Layout = headerOf(F);
   auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
   assert(Header->Mode == INPUTGEN_MODE_REPLAY);
+  // The replay's pool holds the recorded objects and nothing more.
+  assert(Header->PoolBytes == UsedBytes && maskDistance(F.data()) == UsedBytes);
   assert(Header->NumTeams[0] == 1 && Header->NumTeams[1] == 1 &&
          Header->NumTeams[2] == 1 && Header->NumThreads[0] == 2 &&
          Header->NumThreads[1] == 1 && Header->NumThreads[2] == 1 &&
@@ -240,28 +239,25 @@ static void checkReplayFactory() {
   assert(Relation->ValueKind == INPUTGEN_GPU_VALUE_POINTER &&
          Relation->Live == 0);
 
-  const char *Object0 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
-                                                       Layout->ObjectBytes, 0);
-  const char *Mask0 = Object0 + Layout->ObjectBytes;
+  assert(Relation->Base == 1 && Relation->Capacity == 64);
+  const char *Object0 = objectData(F.data(), 0, 0);
+  const char *Mask0 = Object0 + UsedBytes;
   for (int I = 0; I < 16; ++I) {
     bool IsInput = I >= 8 && I < 14;
     assert(Mask0[I] == (IsInput ? INPUTGEN_GPU_BYTE_INPUT : 0));
   }
   assert(Object0[8] == 0 && Object0[12] == 14);
   // The overwritten input keeps the value it had when it was read.
-  const char *Object1 = Base + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
-                                                       Layout->ObjectBytes, 1);
-  assert(Object1[0] == 13 &&
-         Object1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
-  assert(Object1[Layout->ObjectBytes + 8] == 0);
+  const char *Object1 = objectData(F.data(), 0, 1);
+  assert(Object1 == Object0 + 16);
+  assert(Object1[0] == 13 && Object1[UsedBytes] == INPUTGEN_GPU_BYTE_INPUT);
+  assert(Object1[UsedBytes + 8] == 0);
 
   InputGenGPUFactorySliceHeader *S1 = sliceHeader(F, 1);
   assert(S1->ObjectCount == 1);
-  const char *Data1 =
-      reinterpret_cast<const char *>(S1) +
-      inputgenGPUObjectOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0);
-  assert(Data1[0] == 0x2a &&
-         Data1[Layout->ObjectBytes] == INPUTGEN_GPU_BYTE_INPUT);
+  const char *Data1 = objectData(F.data(), 1, 0);
+  assert(Data1 == Object0 + 80);
+  assert(Data1[0] == 0x2a && Data1[UsedBytes] == INPUTGEN_GPU_BYTE_INPUT);
 }
 
 // Replay must fail when a thread could not prepare its slice, whatever the reason,
@@ -381,10 +377,10 @@ static void checkInputKept() {
              __ig_pre_load(A, 0, 8, 8, 1, INT64_MIN, INT64_MAX)) == 5);
   __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX);
   auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(2, 64, 0));
+      F.data() + inputgenGPUSliceOffset(2, 0));
   assert(Slice->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
   assert(Slice->ObjectCount == 1 &&
-         *reinterpret_cast<uint64_t *>(objectData(F.data(), 2, 64, 0, 0)) == 5);
+         *reinterpret_cast<uint64_t *>(objectData(F.data(), 0, 0)) == 5);
   std::string Name = Path + ".kept-input";
 
   // An overwrite the callbacks do not see, as a store through AS1 is.
@@ -440,6 +436,7 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, VersionAt, 12), Invalid);
   rejects(with32(Good, VersionAt, 13), Invalid);
   rejects(with32(Good, VersionAt, 14), Invalid);
+  rejects(with32(Good, VersionAt, 15), Invalid);
   // Globals the file does not hold, and a reserved word that is not zero.
   rejects(with32(Good, GlobalCountAt, 1), Invalid);
   rejects(with32(Good, HeaderReservedAt, 1), Invalid);
@@ -479,15 +476,21 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, ResultBitsAt, 7), Invalid);
   rejects(with32(Good, ResultHighAt, 7), Invalid);
   rejects(with32(Good, ResultHighAt + 4, 1), Invalid);
-  // The padding before object storage is zero.
-  rejects(with32(Good, PaddingAt, 1), Invalid);
-  rejects(with32(Good, PaddingAt + 4, 1), Invalid);
+  // A record holds no place: the argument base and an object's base are zero.
+  rejects(with32(Good, ArgumentBaseAt, 16), Invalid);
+  rejects(with32(Good, BaseAt, 1), Invalid);
+  // A live object's capacity is a nonzero multiple of 16, and the file holds
+  // exactly the objects' data and masks: a larger capacity claims more.
+  rejects(with32(Good, CapacityAt, 0), Invalid);
+  rejects(with32(Good, CapacityAt, 8), Invalid);
+  rejects(with32(Good, CapacityAt, 80), Invalid);
+  rejects(with32(Good, CapacityAt, 48), Invalid);
 
-  // Masks: a state records never hold, an unknown one, and input past object 0's
-  // arguments.
+  // Masks: a state records never hold, an unknown one, and input past object
+  // 0's arguments (12 of them, so its bytes 12 and 13 cannot be input).
   rejects(with32(Good, Object0MaskAt, 2), Invalid);
   rejects(with32(Good, Object0MaskAt, 4), Invalid);
-  rejects(with32(Good, Object0MaskAt + 16, 1), Invalid);
+  rejects(with32(Good, ArgumentBytesAt, 12), Invalid);
 
   // Relations: owner, field and target, on both sides of each limit.
   rejects(with32(Good, OwnerAt, 2), Invalid);
@@ -509,15 +512,13 @@ static void checkMalformed(const Bytes &Good) {
   assert(createReplayFactory(Name));
 
   // Whatever the writer leaves zero is zero: a data byte that is not input, in
-  // the arguments and past them, the saved input region, a relation entry and
-  // an object slot that are not live (its data, mask and input region), and
-  // the same in the second thread.
+  // the arguments, past them and in another object, a table row that is not
+  // live, and the same in the second thread.
   for (size_t At :
-       {size_t(Object0At + 14), size_t(Object0At + 16), size_t(Object0InputAt),
-        size_t(Object0InputAt + 63), size_t(Object1At + 8), size_t(Relation1At),
-        size_t(Relation1At + 20), size_t(Object2At),
-        size_t(Object2At + ObjectSize), size_t(Object2At + 3 * ObjectSize - 1),
-        size_t(Slice1At + 32 + 47)}) {
+       {size_t(Object0At + 14), size_t(Object0At + 15), size_t(Object1At + 8),
+        size_t(Object1At + 63), size_t(Relation1At), size_t(Relation1At + 28),
+        size_t(Slice1At + 48), size_t(Slice1At + 111),
+        size_t(Thread1Object0At + 1)}) {
     Bytes Stray = Good;
     Stray[At] = 1;
     rejects(Stray, Invalid);
@@ -535,11 +536,14 @@ static void checkMalformed(const Bytes &Good) {
          Directory.error().message() == "failed to read InputGen data");
 
   // A header claiming an enormous object, with nothing after it, is an error
-  // before the factory it describes is allocated.
+  // before any factory is allocated; so are slices whose objects need more
+  // bytes than the file holds.
   Bytes Huge = Good.substr(0, Slice0At);
   uint64_t HugeObject = 0xfffffff0;
   std::memcpy(&Huge[ObjectBytesAt], &HugeObject, 8);
   rejects(Huge, Invalid);
+  rejects(with32(Good.substr(0, PoolAt + UsedBytes), CapacityAt, 0xfffffff0),
+          Invalid);
 }
 
 // What the program's own code can start from, with no callbacks to check it:
@@ -562,15 +566,19 @@ static void checkNativeRecords(const Bytes &Good) {
   assert(!Native(with32(Good, FieldAt, 8)));
   assert(!Native(with32(Good, FieldAt, 1)));
 
-  // Thread 0 with a third object, whose relation's field is in object 1, and
-  // the first relation's field moved there too: its bytes from 24 on are
-  // unseen. The second field was first read as a global pointer.
+  // Thread 0 with a third object of 64 bytes, whose relation's field is in
+  // object 1, and the first relation's field moved there too: its bytes from
+  // 24 on are unseen. The second field was first read as a global pointer. The
+  // new object's bytes follow thread 0's other objects in the data and in the
+  // masks.
   auto Pair = [&](uint32_t First, uint32_t Second) {
     Bytes B = with32(with32(Good, ObjectCountAt, 3), OwnerAt, 1);
     B = with32(B, FieldAt, First);
-    const uint32_t Relation[] = {1, Second, 2, 0, 5, 0};
-    for (size_t I = 0; I < 6; ++I)
+    const uint32_t Relation[] = {1, Second, 2, 0, 5, 0, 0, 64};
+    for (size_t I = 0; I < 8; ++I)
       B = with32(B, Relation1At + 4 * I, Relation[I]);
+    B.insert(Object0MaskAt + 80, Bytes(64, '\0'));
+    B.insert(Object0At + 80, Bytes(64, '\0'));
     return B;
   };
   assert(Native(Pair(24, 32)));
@@ -592,7 +600,7 @@ static void checkPointerKinds() {
     Factory F = std::move(G).value();
     char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
     for (uint32_t K = 0; K < Slots; ++K)
-      assert((objectData(F.data(), Slots, 16, 0, K) -
+      assert((objectData(F.data(), 0, K) -
               reinterpret_cast<char *>(F.data())) %
                  16 ==
              0);
@@ -609,10 +617,11 @@ static void checkPointerKinds() {
     std::string Name = Path + ".kinds";
     assert(!writeGenerationRecord(Name, F));
     Bytes Record = readFile(Name);
-    // The record header, then the slice header (40 bytes) and its relations,
-    // padded to 16, then the objects.
-    assert(Record.size() ==
-           96 + ((40 + 24 * (Slots - 1) + 15) & ~15u) + 3 * 16 * Slots);
+    // The record header, then the slice header (48 bytes) and its table,
+    // padded to 16, then the data and masks of the three objects: 8 argument
+    // bytes in 16, and two objects of 16.
+    assert(Record.size() == 96 + ((48 + 32 * (Slots - 1) + 15) & ~15u) +
+                                2 * (16 + 2 * 16));
     uint32_t Kinds[2];
     std::memcpy(&Kinds[0], &Record[KindAt], 4);
     std::memcpy(&Kinds[1], &Record[Relation1At + 16], 4);
@@ -664,7 +673,6 @@ static void checkRejectedWrites() {
   // A bad relation would make the record unreplayable.
   rejectedWrite(
       [&](Factory &F) {
-        const InputGenGPUFactoryHeader *Layout = headerOf(F);
         char *Base = reinterpret_cast<char *>(sliceHeader(F, 0));
         reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
             Base + sizeof(InputGenGPUFactorySliceHeader))
@@ -679,6 +687,23 @@ static void checkRejectedWrites() {
   };
   rejectedWrite([&](Factory &F) { Relation0(F)->ValueKind = 1; },
                 "generated an invalid InputGen record");
+  // A device-written place or size outside the pool, or a size that is no
+  // multiple of 16, would make the host read past what it owns.
+  const char *Invalid0 = "device GPU thread 0 has an invalid factory slice";
+  rejectedWrite(
+      [&](Factory &F) { Relation0(F)->Base = headerOf(F)->PoolBytes / 16; },
+      Invalid0);
+  rejectedWrite([&](Factory &F) { Relation0(F)->Capacity = 8; }, Invalid0);
+  rejectedWrite(
+      [&](Factory &F) {
+        Relation0(F)->Capacity = uint32_t(headerOf(F)->PoolBytes);
+      },
+      Invalid0);
+  rejectedWrite(
+      [&](Factory &F) {
+        sliceHeader(F, 0)->ArgumentBase = headerOf(F)->PoolBytes;
+      },
+      Invalid0);
   // Live is runtime state: a run sets it, and the record holds it as zero.
   {
     Factory F = generate();
@@ -715,8 +740,9 @@ static void checkGlobals() {
   // Unchecked until an image's setup kernel compares its globals.
   assert(Header->GlobalCount == 2 &&
          Header->GlobalMismatch == INPUTGEN_GPU_GLOBALS_UNCHECKED);
-  // The table, then each global's bytes, 16-byte aligned.
-  uint64_t Section = inputgenGPUGlobalSectionOffset(2, 64, 1);
+  // The table, then each global's bytes, 16-byte aligned, after the pool's
+  // three regions of 6 objects of 64 bytes.
+  uint64_t Section = inputgenGPUGlobalSectionOffset(2, 1, 6 * 64);
   // Two 40-byte entries, then 5 bytes at 80 and 9 bytes at 96, each padded.
   assert(F.size() == Section + 112);
   auto *Table =
@@ -735,12 +761,13 @@ static void checkGlobals() {
   std::string Name = Path + ".globals";
   assert(!writeGenerationRecord(Name, F));
 
-  // The record: no global section changes the slices, which end where a
-  // record without globals ends, and the globals follow.
+  // The record: no global section changes the slices or the objects, which
+  // end where a record without globals ends (the objects: 16 argument bytes
+  // and 64), and the globals follow.
   Bytes Record = readFile(Name);
   size_t SlicesEnd = sizeof(InputGenGPUInputFileHeader) +
-                     inputgenGPUSliceOffset(2, 64, 1) -
-                     inputgenGPUSliceOffset(2, 64, 0);
+                     inputgenGPUSliceOffset(2, 1) - inputgenGPUSliceOffset(2, 0) +
+                     2 * (16 + 64);
   Bytes Tail;
   put(Tail, 5, 8); // Size.
   put(Tail, 1, 4); // NameBytes.
@@ -765,11 +792,14 @@ static void checkGlobals() {
          Replay.Globals[1].Name == "Bee" &&
          Replay.Globals[1].AddressSpace == 4 &&
          Replay.Globals[1].NameHash == Globals[1].NameHash);
-  assert(Replay.size() == F.size());
-  assert(!std::memcmp(Replay.data() + Section, F.data() + Section,
+  // The replay's pool holds the two objects only, so its section is earlier.
+  uint64_t ReplaySection = inputgenGPUGlobalSectionOffset(2, 1, 16 + 64);
+  assert(Replay.size() == ReplaySection + F.size() - Section);
+  assert(!std::memcmp(Replay.data() + ReplaySection, F.data() + Section,
                       F.size() - Section));
+  Section = ReplaySection;
   auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      Replay.data() + inputgenGPUSliceOffset(2, 64, 0));
+      Replay.data() + inputgenGPUSliceOffset(2, 0));
   auto *Relation = inputgenGPURelations(Slice);
   assert(Slice->ObjectCount == 2 && Slice->ArgumentBytes == 16 &&
          Relation->OwnerObject == 0 && Relation->TargetObject == 1);

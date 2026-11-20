@@ -71,9 +71,17 @@ cl::opt<std::string>
 cl::opt<std::string>
     NumThreadsOpt("num-threads",
                   cl::desc("Threads per team when generating, as X[,Y[,Z]]"));
-cl::opt<uint64_t> ObjectBytesOpt("object-bytes",
-                                 cl::desc("Capacity of each object, a multiple of 16"),
-                                 cl::init(1024));
+cl::opt<uint64_t> ObjectBytesOpt(
+    "object-bytes",
+    cl::desc("Initial capacity of each object, and the most argument bytes, "
+             "a multiple of 16"),
+    cl::init(1024));
+cl::opt<uint64_t> PoolBytesOpt(
+    "pool-bytes",
+    cl::desc("Bytes of the pool that holds every object of the launch, a "
+             "multiple of 16 (default: the thread count times the larger of 6 "
+             "and --objects-per-thread, times --object-bytes)"),
+    cl::init(0));
 cl::opt<uint32_t> ObjectsPerThreadOpt(
     "objects-per-thread",
     cl::desc("Objects per GPU thread, including the argument object"),
@@ -232,6 +240,9 @@ readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
     return "--num-threads takes X[,Y[,Z]], not '" + NumThreadsOpt + "'";
   Config.ObjectBytes = ObjectBytesOpt;
   Config.ObjectsPerThread = ObjectsPerThreadOpt;
+  if (PoolBytesOpt.getNumOccurrences() && !PoolBytesOpt)
+    return "--pool-bytes must be a nonzero multiple of 16";
+  Config.PoolBytes = PoolBytesOpt;
   Config.Seed = SeedOpt;
   Config.IntMin = IntMinOpt;
   Config.IntMax = IntMaxOpt;

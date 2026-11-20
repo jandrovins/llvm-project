@@ -224,12 +224,12 @@ static void writeByte(char *P, unsigned char Value) {
 
 // Object 0's data, by its real address, for looking at its bytes.
 static char *data(Factory &F) {
-  return objectData(F.data(), 1, ObjectBytes, 0, 0);
+  return objectData(F.data(), 0, 0);
 }
 
-static void checkMasks(char *P, std::vector<char> Expected) {
+static void checkMasks(Factory &F, std::vector<char> Expected) {
   for (unsigned I = 0; I < Expected.size(); ++I)
-    assert(P[ObjectBytes + I] == Expected[I]);
+    assert(data(F)[maskDistance(F.data()) + I] == Expected[I]);
 }
 
 static Factory replay(const Factory &F, const std::string &Path) {
@@ -287,15 +287,16 @@ static void overlaps(const std::string &Path) {
     Factory F = makeFactory(Config);
     char *A = prepare(F);
     overlapTrace(A, Store, 7, 1);
-    checkMasks(data(F), {In, Store ? Out : In, In, In});
+    checkMasks(F, {In, Store ? Out : In, In, In});
     // Input bytes are what the record keeps.
-    assert(data(F)[2 * ObjectBytes] == 1 && data(F)[2 * ObjectBytes + 2] == 7);
+    assert(data(F)[2 * maskDistance(F.data())] == 1 &&
+           data(F)[2 * maskDistance(F.data()) + 2] == 7);
 
     // Replay with conflicting hints reads the same bytes from the record.
     Factory R = replay(F, Path + (Store ? ".store" : ".read"));
     char *B = prepare(R);
     // The record holds input bytes only; the store supplies byte 1 again.
-    checkMasks(data(R), {In, Store ? Unseen : In, In, In});
+    checkMasks(R, {In, Store ? Unseen : In, In, In});
     unsigned char Seen[4];
     if (Store)
       writeByte(B + 1, 0x55);

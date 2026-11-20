@@ -17,6 +17,7 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <type_traits>
 #include <utility>
 
 namespace inputgen_gpu {
@@ -55,23 +56,54 @@ uint32_t numGPUThreads(const FactoryConfig &Config) {
   return inputgenGPUThreadCount(E.Teams, E.Threads);
 }
 
-// Geometry comes from the command line and from records. Object data must be a
-// nonzero multiple of 16 so the regions of an object slot stay 16-byte
-// aligned, and must fit the 32-bit offsets used by the relation table.
+// The largest pool retry reaches by default, unless the first pool is larger.
+constexpr uint64_t DefaultMaxPoolBytes = uint64_t(500) << 20;
+
+// Config with the pool sizes it means. An explicit pool, or the thread count
+// times max(ObjectsPerThread, 6) times ObjectBytes; an explicit largest pool,
+// or the larger of DefaultMaxPoolBytes and the pool. One isValidGeometry
+// rejects when a default overflows.
+FactoryConfig withPoolBytes(FactoryConfig Config) {
+  if (!Config.PoolBytes) {
+    uint64_t Grants = Config.ObjectsPerThread > 6 ? Config.ObjectsPerThread : 6;
+    uint64_t PerThread = Config.ObjectBytes > INPUTGEN_GPU_MAX_POOL_BYTES / Grants
+                             ? UINT64_MAX
+                             : Grants * Config.ObjectBytes;
+    uint64_t Threads = numGPUThreads(Config);
+    Config.PoolBytes =
+        Threads && PerThread <= INPUTGEN_GPU_MAX_POOL_BYTES / Threads
+            ? Threads * PerThread
+            : UINT64_MAX;
+  }
+  if (!Config.MaxPoolBytes)
+    Config.MaxPoolBytes = Config.PoolBytes > DefaultMaxPoolBytes
+                              ? Config.PoolBytes
+                              : DefaultMaxPoolBytes;
+  return Config;
+}
+
+// Geometry comes from the command line and from records. A new object's
+// capacity and the pools must be nonzero multiples of 16, so every object stays
+// 16-byte aligned; a new object must fit the pool, and the pool its largest
+// size, which bases in 16-byte units can reach.
 bool isValidGeometry(const FactoryConfig &Config) {
   if (!numGPUThreads(Config) || !Config.ObjectBytes ||
-      Config.ObjectBytes > UINT32_MAX || (Config.ObjectBytes & 15) ||
-      !Config.ObjectsPerThread)
+      (Config.ObjectBytes & 15) ||
+      Config.ObjectBytes > INPUTGEN_GPU_MAX_OBJECT_BYTES ||
+      !Config.ObjectsPerThread || !Config.PoolBytes ||
+      (Config.PoolBytes & 15) || (Config.MaxPoolBytes & 15) ||
+      Config.ObjectBytes > Config.PoolBytes ||
+      Config.PoolBytes > Config.MaxPoolBytes ||
+      Config.MaxPoolBytes > INPUTGEN_GPU_MAX_POOL_BYTES)
     return false;
-  uint64_t Storage =
-      inputgenGPUObjectOffset(Config.ObjectsPerThread, Config.ObjectBytes, 0);
-  if (Config.ObjectsPerThread >
-      (UINT64_MAX - Storage) / (3 * Config.ObjectBytes))
+  // The slices, then three regions of the pool, fit 64 bits and the host.
+  uint64_t Slices = inputgenGPUSliceOffset(Config.ObjectsPerThread, 0);
+  uint64_t SliceBytes = inputgenGPUSliceBytes(Config.ObjectsPerThread);
+  uint64_t Threads = numGPUThreads(Config);
+  if (Threads > (UINT64_MAX - Slices) / SliceBytes)
     return false;
-  return numGPUThreads(Config) <=
-         (UINT64_MAX - inputgenGPUSliceOffset(Config.ObjectsPerThread,
-                                              Config.ObjectBytes, 0)) /
-             inputgenGPUSliceBytes(Config.ObjectsPerThread, Config.ObjectBytes);
+  Slices += Threads * SliceBytes;
+  return Slices <= SIZE_MAX - 3 * Config.PoolBytes;
 }
 
 // The device generates multiples of 1/16, exact in a float within 2^20 of zero,
@@ -83,13 +115,11 @@ bool isValidFloatRange(const FactoryConfig &Config) {
 }
 
 uint64_t sliceOffset(const FactoryConfig &Config, uint32_t ThreadIndex) {
-  return inputgenGPUSliceOffset(Config.ObjectsPerThread, Config.ObjectBytes,
-                                ThreadIndex);
+  return inputgenGPUSliceOffset(Config.ObjectsPerThread, ThreadIndex);
 }
 
-uint64_t objectOffset(const FactoryConfig &Config, uint32_t ObjectIndex) {
-  return inputgenGPUObjectOffset(Config.ObjectsPerThread, Config.ObjectBytes,
-                                 ObjectIndex);
+uint64_t poolOffset(const FactoryConfig &Config) {
+  return inputgenGPUPoolOffset(Config.ObjectsPerThread, numGPUThreads(Config));
 }
 
 // Bytes of all the slices, which is what follows the header in a record.
@@ -111,7 +141,7 @@ uint64_t globalSectionBytes(const std::vector<InputGlobal> &Globals) {
 
 uint64_t globalSectionOffset(const FactoryConfig &Config) {
   return inputgenGPUGlobalSectionOffset(
-      Config.ObjectsPerThread, Config.ObjectBytes, numGPUThreads(Config));
+      Config.ObjectsPerThread, numGPUThreads(Config), Config.PoolBytes);
 }
 
 // Whether globals from an image's layout or a record can go in a factory:
@@ -145,6 +175,8 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
   Header.NumGPUThreads = numGPUThreads(Config);
   Header.ObjectsPerThread = Config.ObjectsPerThread;
   Header.ObjectBytes = Config.ObjectBytes;
+  Header.PoolBytes = Config.PoolBytes;
+  Header.MaxPoolBytes = Config.MaxPoolBytes;
   Header.Seed = Config.Seed;
   Header.IntMin = Config.IntMin;
   Header.IntMax = Config.IntMax;
@@ -152,6 +184,9 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
   Header.FloatMax = Config.FloatMax;
   Header.GlobalCount = uint32_t(Globals.size());
   Header.GlobalMismatch = Globals.empty() ? 0 : INPUTGEN_GPU_GLOBALS_UNCHECKED;
+  // A generation's pool starts with each thread's object 0.
+  if (Mode == INPUTGEN_MODE_GENERATE)
+    Header.PoolTop = uint64_t(Header.NumGPUThreads) * Config.ObjectBytes;
   uint64_t Section = globalSectionOffset(Config);
   uint64_t SectionBytes = globalSectionBytes(Globals);
   Factory Value{Config, std::move(Globals),
@@ -187,9 +222,16 @@ Error checkPointerIds(const FactoryConfig &Config) {
   return Error();
 }
 
-Error validateGenerationConfig(const FactoryConfig &Config) {
+Error validateGenerationConfig(const FactoryConfig &Given) {
+  FactoryConfig Config = withPoolBytes(Given);
   if (!isValidGeometry(Config))
     return Error("invalid InputGen factory layout");
+  if (Config.PoolBytes / Config.ObjectBytes < numGPUThreads(Config))
+    return Error("the pool of " + std::to_string(Config.PoolBytes) +
+                 " bytes cannot hold the arguments of " +
+                 std::to_string(numGPUThreads(Config)) +
+                 " threads, one object of " +
+                 std::to_string(Config.ObjectBytes) + " bytes each");
   if (Error TooMany = checkPointerIds(Config))
     return TooMany;
   if (Config.IntMin > Config.IntMax)
@@ -208,7 +250,8 @@ Result<Factory> createGenerationFactory(const FactoryConfig &Config,
     return Invalid;
   if (!areValidGlobals(Globals))
     return Error("invalid input globals");
-  return makeFactory(Config, INPUTGEN_MODE_GENERATE, std::move(Globals));
+  return makeFactory(withPoolBytes(Config), INPUTGEN_MODE_GENERATE,
+                     std::move(Globals));
 }
 
 namespace {
@@ -230,9 +273,38 @@ bool hasValidCounts(const FactoryConfig &Config,
          Slice.ArgumentBytes <= Config.ObjectBytes;
 }
 
-// The same for its live relations, given valid counts.
-bool hasValidRelations(const FactoryConfig &Config,
-                       const InputGenGPUFactorySliceHeader &Slice) {
+// The data of an object of a slice of Value, where the slice's table puts it.
+const uint8_t *objectData(const Factory &Value,
+                          const InputGenGPUFactorySliceHeader &Slice,
+                          uint32_t ObjectIndex) {
+  return Value.data() + poolOffset(Value.Config) +
+         inputgenGPUObjectBase(&Slice, ObjectIndex);
+}
+
+// Whether the device's placement of a slice's live objects, given valid
+// counts, keeps every object inside the pool of PoolBytes, so that the host
+// reads only the pool. Nothing the program does in the generate image reaches
+// the table without error 6, so this guards the host's own reads; the bound
+// comes from the host's configuration, never from the factory header.
+bool hasValidPlacement(const InputGenGPUFactorySliceHeader &Slice,
+                       uint64_t PoolBytes) {
+  const uint64_t PoolTop = PoolBytes;
+  uint64_t Reservation = inputgenGPUArgumentReservation(Slice.ArgumentBytes);
+  if (Slice.ArgumentBase % 16 || Slice.ArgumentBase > PoolTop ||
+      Reservation > PoolTop - Slice.ArgumentBase)
+    return false;
+  for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
+    const InputGenGPUFactoryPointerRelation &Row = inputgenGPURelations(&Slice)[I];
+    uint64_t Base = uint64_t(Row.Base) * 16;
+    if (!Row.Capacity || Row.Capacity % 16 || Base > PoolTop ||
+        Row.Capacity > PoolTop - Base)
+      return false;
+  }
+  return true;
+}
+
+// The same for its live relations, given valid counts and capacities.
+bool hasValidRelations(const InputGenGPUFactorySliceHeader &Slice) {
   auto *Relations = inputgenGPURelations(&Slice);
   for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
     const InputGenGPUFactoryPointerRelation &Relation = Relations[I];
@@ -241,13 +313,12 @@ bool hasValidRelations(const FactoryConfig &Config,
         (Relation.ValueKind != INPUTGEN_GPU_VALUE_POINTER &&
          Relation.ValueKind != INPUTGEN_GPU_VALUE_GLOBAL_POINTER))
       return false;
-    uint64_t OwnerCapacity = inputgenGPUObjectCapacity(
-        &Slice, Config.ObjectBytes, Relation.OwnerObject);
+    uint64_t OwnerCapacity =
+        inputgenGPUObjectCapacity(&Slice, Relation.OwnerObject);
     if (Relation.FieldOffset > OwnerCapacity ||
         sizeof(uint64_t) > OwnerCapacity - Relation.FieldOffset ||
         Relation.TargetOffset >
-            inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes,
-                                      Relation.TargetObject))
+            inputgenGPUObjectCapacity(&Slice, Relation.TargetObject))
       return false;
   }
   return true;
@@ -260,43 +331,52 @@ bool isZero(const uint8_t *Begin, const uint8_t *End) {
   return true;
 }
 
-// Whether a slice read from a record is one replay can start from: no thread
-// has run in it yet, its live masks mark only input the object can hold, and
-// everything the writer leaves zero is zero, so that a byte the recording did
-// not read is zero whoever wrote the record.
-bool isValidRecordedSlice(const FactoryConfig &Config,
-                          const InputGenGPUFactorySliceHeader &Slice) {
+// Whether a slice read from a record is one replay can start from, before its
+// objects are placed: no thread has run in it yet, its counts and capacities
+// are valid, and the runtime's words are zero. Placing the objects from Start
+// gives where the next slice's start (inputgenGPUPackObjects), or UINT64_MAX.
+uint64_t placeRecordedSlice(const FactoryConfig &Config,
+                            InputGenGPUFactorySliceHeader &Slice,
+                            uint64_t Start) {
   if (Slice.Prepared || Slice.Error || Slice.ResultKind ||
-      Slice.ResultBits[0] || Slice.ResultBits[1] ||
-      !hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
-    return false;
-  // Live is the runtime's: a record holds it as zero.
+      Slice.ResultBits[0] || Slice.ResultBits[1] || Slice.ArgumentBase ||
+      !hasValidCounts(Config, Slice))
+    return UINT64_MAX;
+  // Live and Base are the runtime's: a record holds them as zero. So are the
+  // table rows that are not live.
   for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
-    if (inputgenGPURelations(&Slice)[I].Live)
-      return false;
-  const uint8_t *Start = reinterpret_cast<const uint8_t *>(&Slice);
-  // The relation entries and object slots that are not live.
+    if (inputgenGPURelations(&Slice)[I].Live ||
+        inputgenGPURelations(&Slice)[I].Base)
+      return UINT64_MAX;
+  const auto *Start8 = reinterpret_cast<const uint8_t *>(&Slice);
   if (!isZero(reinterpret_cast<const uint8_t *>(inputgenGPURelations(&Slice) +
                                                 Slice.ObjectCount - 1),
-              Start + objectOffset(Config, 0)) ||
-      !isZero(Start + objectOffset(Config, Slice.ObjectCount),
-              Start + objectOffset(Config, Config.ObjectsPerThread)))
-    return false;
+              Start8 + inputgenGPUSliceBytes(Config.ObjectsPerThread)))
+    return UINT64_MAX;
+  uint64_t End = inputgenGPUPackObjects(&Slice, Start);
+  if (End == UINT64_MAX || !hasValidRelations(Slice))
+    return UINT64_MAX;
+  return End;
+}
+
+// Whether the recorded bytes of a placed slice's objects mark only input the
+// objects can hold, and are zero elsewhere, so that a byte the recording did
+// not read is zero whoever wrote the record.
+bool hasValidRecordedBytes(const Factory &Value,
+                           const InputGenGPUFactorySliceHeader &Slice) {
   for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
        ++ObjectIndex) {
-    const uint8_t *Data = Start + objectOffset(Config, ObjectIndex);
-    const uint8_t *Mask = Data + Config.ObjectBytes;
-    uint64_t Capacity =
-        inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
-    for (uint64_t Offset = 0; Offset < Config.ObjectBytes; ++Offset) {
+    const uint8_t *Data = objectData(Value, Slice, ObjectIndex);
+    const uint8_t *Mask = Data + Value.Config.PoolBytes;
+    uint64_t Capacity = inputgenGPUObjectCapacity(&Slice, ObjectIndex);
+    uint64_t Bytes = ObjectIndex ? Capacity
+                                 : inputgenGPUArgumentReservation(Capacity);
+    for (uint64_t Offset = 0; Offset < Bytes; ++Offset) {
       bool IsInput = Mask[Offset] == INPUTGEN_GPU_BYTE_INPUT;
       if (IsInput ? Offset >= Capacity
                   : Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN || Data[Offset])
         return false;
     }
-    // The input region.
-    if (!isZero(Mask + Config.ObjectBytes, Mask + 2 * Config.ObjectBytes))
-      return false;
   }
   return true;
 }
@@ -357,6 +437,8 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   Config.NumThreadsY = Header.NumThreads[1];
   Config.NumThreadsZ = Header.NumThreads[2];
   Config.ObjectBytes = Header.ObjectBytes;
+  // The pool's size comes from the slices below; check the rest first.
+  Config.PoolBytes = Config.MaxPoolBytes = Header.ObjectBytes;
   Config.ObjectsPerThread = Header.ObjectsPerThread;
   Config.Seed = Header.Seed;
   Config.IntMin = Header.IntMin;
@@ -367,13 +449,34 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
       !isValidFloatRange(Config))
     return Invalid;
 
-  // Check the size before allocating, so that a corrupt record cannot claim
-  // more memory than the file already holds.
+  // The slices come first, at a fixed size. Read them, and place their
+  // objects, before allocating anything: the pool's size comes from them, so a
+  // corrupt record cannot claim more memory than the file holds.
+  uint64_t SlicesBytes = allSlicesBytes(Config);
   if (Header.Reserved || Header.GlobalCount > MaxGlobals ||
-      Buffer.size() - sizeof(Header) < allSlicesBytes(Config))
+      Buffer.size() - sizeof(Header) < SlicesBytes)
     return Invalid;
+  std::vector<uint8_t> Slices(Buffer.begin() + sizeof(Header),
+                              Buffer.begin() + sizeof(Header) + SlicesBytes);
+  uint64_t Used = 0;
+  for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
+       ++ThreadIndex) {
+    Used = placeRecordedSlice(
+        Config,
+        *reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+            Slices.data() + sliceOffset(Config, ThreadIndex) -
+            sliceOffset(Config, 0)),
+        Used);
+    if (Used == UINT64_MAX)
+      return Invalid;
+  }
+  // The data and the masks of the used pool.
+  size_t At = sizeof(Header) + SlicesBytes;
+  if ((Buffer.size() - At) / 2 < Used)
+    return Invalid;
+  size_t DataAt = At;
+  At += 2 * Used;
   std::vector<InputGlobal> Globals;
-  size_t At = sizeof(Header) + allSlicesBytes(Config);
   auto Padded = [](uint64_t Bytes) { return (Bytes + 7) & ~uint64_t(7); };
   auto IsZero = [&](size_t From, size_t To) {
     for (size_t I = From; I < To; ++I)
@@ -408,12 +511,17 @@ Result<Factory> createReplayFactory(const std::string &Filename) {
   }
   if (At != Buffer.size() || !areValidGlobals(Globals))
     return Invalid;
+  // Replay never grows an object, so the pool is what the objects take.
+  Config.PoolBytes = Config.MaxPoolBytes = Used;
   Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY, std::move(Globals));
-  std::memcpy(Value.data() + sliceOffset(Config, 0),
-              Buffer.data() + sizeof(Header), allSlicesBytes(Config));
+  std::memcpy(Value.data() + sliceOffset(Config, 0), Slices.data(),
+              SlicesBytes);
+  std::memcpy(Value.data() + poolOffset(Config), Buffer.data() + DataAt, Used);
+  std::memcpy(Value.data() + poolOffset(Config) + Used,
+              Buffer.data() + DataAt + Used, Used);
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex)
-    if (!isValidRecordedSlice(Config, sliceAt(Value, ThreadIndex)))
+    if (!hasValidRecordedBytes(Value, sliceAt(Value, ThreadIndex)))
       return Invalid;
   return Value;
 }
@@ -423,14 +531,13 @@ Error checkNativeReplay(const Factory &Value) {
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
     auto &Slice = sliceAt(Value, ThreadIndex);
-    if (!hasValidCounts(Config, Slice) || !hasValidRelations(Config, Slice))
+    if (!hasValidCounts(Config, Slice) || !hasValidRelations(Slice))
       return invalidSlice(ThreadIndex);
     auto *Relations = inputgenGPURelations(&Slice);
     for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
       const InputGenGPUFactoryPointerRelation &Field = Relations[I];
-      const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
-                            objectOffset(Config, Field.OwnerObject) +
-                            Config.ObjectBytes + Field.FieldOffset;
+      const uint8_t *Mask = objectData(Value, Slice, Field.OwnerObject) +
+                            Config.PoolBytes + Field.FieldOffset;
       bool Usable = true;
       for (uint64_t Byte = 0; Byte < sizeof(uint64_t); ++Byte)
         Usable &= Mask[Byte] == INPUTGEN_GPU_BYTE_UNSEEN;
@@ -461,24 +568,25 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
       return Error("device GPU thread " + std::to_string(ThreadIndex) +
                    " reported InputGen factory error " +
                    std::to_string(Slice.Error));
-    if (!hasValidCounts(Config, Slice))
+    if (!hasValidCounts(Config, Slice) ||
+        !hasValidPlacement(Slice, Config.PoolBytes))
       return invalidSlice(ThreadIndex);
   }
 
   // A record is each slice as replay starts it: zero, apart from the counts,
-  // the live relations, and each input byte in the data region with its mask.
-  std::vector<uint8_t> Body(allSlicesBytes(Config));
+  // the live relations and capacities; then the data and the masks of every
+  // live object, packed slice after slice, each input byte with its mask.
+  std::vector<uint8_t> Slices(allSlicesBytes(Config));
+  uint64_t Used = 0;
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
        ++ThreadIndex) {
     auto &Slice = sliceAt(Value, ThreadIndex);
     // Never write a record that replay would reject.
-    if (!hasValidRelations(Config, Slice))
+    if (!hasValidRelations(Slice))
       return Error("generated an invalid InputGen record");
-
-    uint8_t *RecordedStart = Body.data() + sliceOffset(Config, ThreadIndex) -
-                             sliceOffset(Config, 0);
-    auto *Recorded =
-        reinterpret_cast<InputGenGPUFactorySliceHeader *>(RecordedStart);
+    auto *Recorded = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+        Slices.data() + sliceOffset(Config, ThreadIndex) -
+        sliceOffset(Config, 0));
     Recorded->ObjectCount = Slice.ObjectCount;
     Recorded->ArgumentBytes = Slice.ArgumentBytes;
     std::memcpy(inputgenGPURelations(Recorded), inputgenGPURelations(&Slice),
@@ -486,17 +594,25 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
                     sizeof(InputGenGPUFactoryPointerRelation));
     for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
       inputgenGPURelations(Recorded)[I].Live = 0;
-
+    // The capacities fit the pool, so they fit packed too.
+    Used = inputgenGPUPackObjects(Recorded, Used);
+  }
+  std::vector<uint8_t> Pool(2 * Used);
+  for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
+       ++ThreadIndex) {
+    auto &Slice = sliceAt(Value, ThreadIndex);
+    auto *Recorded = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
+        Slices.data() + sliceOffset(Config, ThreadIndex) -
+        sliceOffset(Config, 0));
     for (uint32_t ObjectIndex = 0; ObjectIndex < Slice.ObjectCount;
          ++ObjectIndex) {
-      uint64_t ObjectOffset = objectOffset(Config, ObjectIndex);
-      const uint8_t *Mask = reinterpret_cast<const uint8_t *>(&Slice) +
-                            ObjectOffset + Config.ObjectBytes;
-      const uint8_t *Input = Mask + Config.ObjectBytes;
-      uint8_t *RecordedData = RecordedStart + ObjectOffset;
-      uint8_t *RecordedMask = RecordedData + Config.ObjectBytes;
-      uint64_t Capacity =
-          inputgenGPUObjectCapacity(&Slice, Config.ObjectBytes, ObjectIndex);
+      const uint8_t *Mask =
+          objectData(Value, Slice, ObjectIndex) + Config.PoolBytes;
+      const uint8_t *Input = Mask + Config.PoolBytes;
+      uint8_t *RecordedData =
+          Pool.data() + inputgenGPUObjectBase(Recorded, ObjectIndex);
+      uint8_t *RecordedMask = RecordedData + Used;
+      uint64_t Capacity = inputgenGPUObjectCapacity(&Slice, ObjectIndex);
       for (uint64_t Offset = 0; Offset < Capacity; ++Offset) {
         if (Mask[Offset] != INPUTGEN_GPU_BYTE_INPUT)
           continue;
@@ -504,6 +620,10 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
         RecordedMask[Offset] = INPUTGEN_GPU_BYTE_INPUT;
       }
     }
+    // Replay places the objects again; a record holds no place.
+    Recorded->ArgumentBase = 0;
+    for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
+      inputgenGPURelations(Recorded)[I].Base = 0;
   }
 
   std::ofstream File(Filename, std::ios::binary);
@@ -524,7 +644,8 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   Header.FloatMax = Config.FloatMax;
   Header.GlobalCount = uint32_t(Value.Globals.size());
   File.write(reinterpret_cast<const char *>(&Header), sizeof(Header));
-  File.write(reinterpret_cast<const char *>(Body.data()), Body.size());
+  File.write(reinterpret_cast<const char *>(Slices.data()), Slices.size());
+  File.write(reinterpret_cast<const char *>(Pool.data()), Pool.size());
   // The input globals, from the host's own copy: the device only reads them.
   const char Zeros[8] = {};
   for (const InputGlobal &Global : Value.Globals) {

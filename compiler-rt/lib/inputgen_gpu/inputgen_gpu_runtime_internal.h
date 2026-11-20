@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 15u
+#define INPUTGEN_GPU_FACTORY_VERSION 16u
 #define INPUTGEN_GPU_GLOBALS_UNCHECKED 0xffffffffu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
@@ -48,8 +48,9 @@ typedef struct InputGenGPUFactoryHeader {
   uint32_t NumTeams[3];
   uint32_t NumThreads[3];
   uint32_t NumGPUThreads;
-  // Total per-GPU-thread object capacity, including argument object zero.
+  // Object ids per GPU thread, including argument object zero.
   uint32_t ObjectsPerThread;
+  // A new object's initial capacity, and the most argument bytes.
   uint64_t ObjectBytes;
   // Generation gives GPU thread I the seed Seed + I, and makes integers from
   // IntMin to IntMax and floating-point multiples of 1/16 from FloatMin to
@@ -67,6 +68,15 @@ typedef struct InputGenGPUFactoryHeader {
   // image that never checks them is caught.
   uint32_t GlobalCount;
   uint32_t GlobalMismatch;
+  // The pool, which holds every object of every thread: PoolBytes of data,
+  // then as many of mask and of saved input. PoolTop is the end of its used
+  // part, where every block is taken, by an atomic add from any thread. A
+  // request past PoolBytes is error 8 and leaves PoolTop past it; the run is
+  // then over, and 64 bits keep PoolTop from wrapping. An object grows up to
+  // MaxPoolBytes; an access ending past that is error 3.
+  uint64_t PoolBytes;
+  uint64_t MaxPoolBytes;
+  uint64_t PoolTop;
 } InputGenGPUFactoryHeader;
 
 // One input global in a factory's global section, which follows the last
@@ -91,11 +101,15 @@ typedef struct InputGenGPUFactoryGlobal {
 // INPUTGEN_GPU_VALUE_GLOBAL_POINTER, and so the form its address is written in
 // when replay sets the field up before the program runs.
 //
-// Live belongs to the table, not to its own row: row K - 1's Live is set once a
+// Live, Base and Capacity belong to the table, not to their own row: row K - 1
+// describes object K, whatever relation the row holds. Live is set once a
 // relation, in any row, has given the program a pointer to object K in this
 // run, so that only an object the program has been given counts as live. It is
-// runtime state: a record holds it as zero. It also keeps every region after
-// the relation table 8-byte aligned.
+// runtime state: a record holds it as zero. Base is where object K's data
+// starts in the pool, in 16-byte units, and Capacity how many bytes it has
+// there, a nonzero multiple of 16 of at most INPUTGEN_GPU_MAX_OBJECT_BYTES. A
+// record holds each live object's Capacity and Base zero: the host packs
+// objects again (inputgenGPUPackObjects).
 typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t OwnerObject;
   uint32_t FieldOffset;
@@ -103,6 +117,8 @@ typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t TargetOffset;
   uint32_t ValueKind;
   uint32_t Live;
+  uint32_t Base;
+  uint32_t Capacity;
 } InputGenGPUFactoryPointerRelation;
 
 enum {
@@ -119,6 +135,9 @@ enum {
   INPUTGEN_GPU_FACTORY_ERROR_POINTER = 6u,
   // A token converted into a shared, private or constant pointer.
   INPUTGEN_GPU_FACTORY_ERROR_SEGMENT_CAST = 7u,
+  // The pool has no room for a new or growing object. A larger pool fixes it,
+  // so the host may run again with one.
+  INPUTGEN_GPU_FACTORY_ERROR_POOL = 8u,
 };
 
 // Records one GPU thread's fixed slice, allocator state, and return value.
@@ -138,57 +157,69 @@ typedef struct InputGenGPUFactorySliceHeader {
   // or half has its bits in the low word and nothing else; a 128-bit integer
   // fills both. A record holds zero here.
   uint64_t ResultBits[2];
+  // Where object 0, the arguments, starts in the pool. A record holds zero
+  // here.
+  uint64_t ArgumentBase;
 } InputGenGPUFactorySliceHeader;
 
-// The single definition of the factory's byte layout.  A factory is its header,
-// then one slice per GPU thread, then the global section.  A slice is
+// The single definition of the factory's byte layout.  A factory is
 //
-//   slice header | relation table | object 0 | object 1 | ...
+//   header | slice 0 | ... | slice N-1 | pool data | pool mask | pool input | globals
 //
-// and each object slot is three equal-sized regions: data | mask | input, where
-// input holds the value each input byte had when it was first read.  So the
-// mask of the data byte at P is at P + ObjectBytes, and its input at P + 2 *
-// ObjectBytes.  Slices and object storage start at multiples of 16 bytes from
-// the factory, zero-padded, and ObjectBytes is a multiple of 16, so every
-// region is 16-byte aligned, as a 128-bit access needs.  The layout depends
-// only on ObjectsPerThread and ObjectBytes, which the host validates before
-// using these.
+// and a slice is its header and its table of ObjectsPerThread - 1 rows. Every
+// object of every thread lives in the pool, which a launch shares: its data at
+// its base in the data region, the mask of each byte PoolBytes after it, and,
+// 2 * PoolBytes after it, the value each input byte had when it was first read.
+// Object 0, the arguments, is at the slice's ArgumentBase with ArgumentBytes:
+// in a generation, thread I's is at I * ObjectBytes, before every block the
+// pool hands out; in a replay, where the record's objects are packed, it takes
+// inputgenGPUArgumentReservation bytes. Slices and the pool start at
+// multiples of 16 bytes from the factory, zero-padded, and PoolBytes and every
+// base are multiples of 16, so every object is 16-byte aligned, as a 128-bit
+// access needs. The layout depends only on the geometry, ObjectsPerThread and
+// PoolBytes, which the host validates before using these.
 static inline uint64_t inputgenGPUAlign16(uint64_t Bytes) {
   return (Bytes + 15) & ~(uint64_t)15;
 }
 
-static inline uint64_t inputgenGPUObjectOffset(uint32_t ObjectsPerThread,
-                                               uint64_t ObjectBytes,
-                                               uint32_t ObjectIndex) {
+// Bytes of one slice.
+static inline uint64_t inputgenGPUSliceBytes(uint32_t ObjectsPerThread) {
   return inputgenGPUAlign16(sizeof(InputGenGPUFactorySliceHeader) +
                             (uint64_t)(ObjectsPerThread - 1) *
-                                sizeof(InputGenGPUFactoryPointerRelation)) +
-         (uint64_t)ObjectIndex * 3 * ObjectBytes;
-}
-
-// Bytes of one slice: it ends where an object after its last slot would start.
-static inline uint64_t inputgenGPUSliceBytes(uint32_t ObjectsPerThread,
-                                             uint64_t ObjectBytes) {
-  return inputgenGPUObjectOffset(ObjectsPerThread, ObjectBytes,
-                                 ObjectsPerThread);
+                                sizeof(InputGenGPUFactoryPointerRelation));
 }
 
 // Slice ThreadIndex's offset in the factory. Slice 0 starts right after the
 // factory header, padded; a record holds the slices from there.
 static inline uint64_t inputgenGPUSliceOffset(uint32_t ObjectsPerThread,
-                                              uint64_t ObjectBytes,
                                               uint32_t ThreadIndex) {
   return inputgenGPUAlign16(sizeof(InputGenGPUFactoryHeader)) +
-         (uint64_t)ThreadIndex *
-             inputgenGPUSliceBytes(ObjectsPerThread, ObjectBytes);
+         (uint64_t)ThreadIndex * inputgenGPUSliceBytes(ObjectsPerThread);
 }
 
-// Where the global section starts: right after the last slice.
-static inline uint64_t inputgenGPUGlobalSectionOffset(uint32_t ObjectsPerThread,
-                                                      uint64_t ObjectBytes,
-                                                      uint32_t NumGPUThreads) {
-  return inputgenGPUSliceOffset(ObjectsPerThread, ObjectBytes, NumGPUThreads);
+// Where the pool's data region starts: right after the last slice.
+static inline uint64_t inputgenGPUPoolOffset(uint32_t ObjectsPerThread,
+                                             uint32_t NumGPUThreads) {
+  return inputgenGPUSliceOffset(ObjectsPerThread, NumGPUThreads);
 }
+
+// Where the global section starts: right after the pool's three regions.
+static inline uint64_t inputgenGPUGlobalSectionOffset(uint32_t ObjectsPerThread,
+                                                      uint32_t NumGPUThreads,
+                                                      uint64_t PoolBytes) {
+  return inputgenGPUPoolOffset(ObjectsPerThread, NumGPUThreads) + 3 * PoolBytes;
+}
+
+// The pool bytes object 0 takes: its arguments, rounded up to 16, and at least
+// 16, so that even a function without arguments has an object of its own.
+static inline uint64_t inputgenGPUArgumentReservation(uint64_t ArgumentBytes) {
+  return ArgumentBytes ? inputgenGPUAlign16(ArgumentBytes) : 16;
+}
+
+// The largest object, so that a one-past pointer fits a token's offset, and
+// the largest pool, whose bases are 32-bit counts of 16 bytes.
+#define INPUTGEN_GPU_MAX_OBJECT_BYTES 0xfffffff0ull
+#define INPUTGEN_GPU_MAX_POOL_BYTES ((uint64_t)1 << 36)
 
 // The relation table comes right after the slice header. Each object after the
 // first has one relation.
@@ -230,11 +261,43 @@ static inline uint64_t inputgenGPUThreadIndex(const uint32_t Teams[3],
   return TeamIndex * Threads[0] * Threads[1] * Threads[2] + ThreadInTeam;
 }
 
-// Bytes of an object's data that are usable: object 0 holds just the arguments.
+// Bytes of an object's data that are usable: object 0 holds just the
+// arguments; object K has its row's Capacity.
 static inline uint64_t
 inputgenGPUObjectCapacity(const InputGenGPUFactorySliceHeader *Slice,
-                          uint64_t ObjectBytes, uint32_t ObjectIndex) {
-  return ObjectIndex == 0 ? Slice->ArgumentBytes : ObjectBytes;
+                          uint32_t ObjectIndex) {
+  return ObjectIndex == 0 ? Slice->ArgumentBytes
+                          : inputgenGPURelations(Slice)[ObjectIndex - 1].Capacity;
+}
+
+// Where an object's data starts in the pool.
+static inline uint64_t
+inputgenGPUObjectBase(const InputGenGPUFactorySliceHeader *Slice,
+                      uint32_t ObjectIndex) {
+  return ObjectIndex == 0
+             ? Slice->ArgumentBase
+             : (uint64_t)inputgenGPURelations(Slice)[ObjectIndex - 1].Base * 16;
+}
+
+// Places a slice's live objects from pool offset Start as a record has them:
+// object 0 first, then each object in id order, one after the other, each at
+// its Capacity. Gives where the next slice's objects start, or UINT64_MAX when
+// a Capacity is not a nonzero multiple of 16 of at most
+// INPUTGEN_GPU_MAX_OBJECT_BYTES or the objects pass INPUTGEN_GPU_MAX_POOL_BYTES.
+static inline uint64_t
+inputgenGPUPackObjects(InputGenGPUFactorySliceHeader *Slice, uint64_t Start) {
+  Slice->ArgumentBase = Start;
+  uint64_t Top = Start + inputgenGPUArgumentReservation(Slice->ArgumentBytes);
+  for (uint32_t I = 0; I + 1 < Slice->ObjectCount; ++I) {
+    InputGenGPUFactoryPointerRelation *Row = &inputgenGPURelations(Slice)[I];
+    if (!Row->Capacity || Row->Capacity % 16 ||
+        Row->Capacity > INPUTGEN_GPU_MAX_OBJECT_BYTES ||
+        Top > INPUTGEN_GPU_MAX_POOL_BYTES)
+      return UINT64_MAX;
+    Row->Base = (uint32_t)(Top / 16);
+    Top += Row->Capacity;
+  }
+  return Top <= INPUTGEN_GPU_MAX_POOL_BYTES ? Top : UINT64_MAX;
 }
 
 // A pointer into a factory object, as the generate image gives it to the
@@ -312,8 +375,10 @@ static inline int inputgenGPUDecodePointer(uint64_t Value, uint64_t *Id,
 
 // Begins the on-disk input record and fixes replay-compatible geometry. Every
 // slice follows, laid out as in the factory and holding what replay starts
-// from: its counts and live relations, and each input byte in the data region
-// with its mask. Everything else is zero, so a record never holds an address.
+// from: its counts, live relations and capacities. Then come the data and the
+// masks of every live object, packed by inputgenGPUPackObjects from offset 0,
+// slice after slice: each input byte with its mask, every other byte zero.
+// Bases are zero, so a record never holds an address or a place.
 typedef struct InputGenGPUInputFileHeader {
   uint64_t Magic;
   uint64_t ObjectBytes;

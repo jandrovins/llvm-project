@@ -8,6 +8,16 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=24 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// The pool: a nonzero multiple of 16, at least one object, and room for every
+// thread's arguments, one object each; read's object needs a second object's
+// room (error 8), and gets it in a pool of two.
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=0 2>&1 | FileCheck --check-prefix=POOL-ZERO %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=1032 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=512 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=2048 --num-threads=4 2>&1 | FileCheck --check-prefix=POOL-ARGUMENTS %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.nopool --pool-bytes=1024 2>&1 | FileCheck --check-prefix=POOL %s
+// RUN: not test -e %t.nopool
+// RUN: %inputgen-gpu generate %t.generate --inputgen-data %t.pool --pool-bytes=2048 --int-min=1000 --int-max=1000 | FileCheck --check-prefix=THOUSAND %s
 //
 // Invalid value ranges are rejected before the image is even read.
 // RUN: %not %inputgen-gpu generate %t.no-such-image --int-min=5 --int-max=4 2>&1 | FileCheck --check-prefix=INT-RANGE %s
@@ -43,6 +53,9 @@
 // MODE: invalid mode 'record'; expected 'generate', 'replay' or 'replay-checked'
 // IMAGE: failed to read image file
 // LAYOUT: invalid InputGen factory layout
+// POOL-ZERO: --pool-bytes must be a nonzero multiple of 16
+// POOL-ARGUMENTS: the pool of 2048 bytes cannot hold the arguments of 4 threads, one object of 1024 bytes each
+// POOL: device GPU thread 0 reported InputGen factory error 8
 // INT-RANGE: invalid integer range: minimum 5 is above maximum 4
 // FLOAT-RANGE: invalid floating-point range
 // THOUSAND: result[0] = 1000

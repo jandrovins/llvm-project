@@ -17,6 +17,7 @@
 #include "inputgen_gpu_runtime_internal.h"
 
 #include <cassert>
+#include <cstring>
 #include <cstdint>
 
 using namespace inputgen_gpu;
@@ -45,8 +46,15 @@ static Factory makeFactory() {
   return std::move(G).value();
 }
 
-// Prepare the slice and make object 1 live, leaving object 2 inactive.
+// Prepare the slice as a new launch would find it, and make object 1 live,
+// leaving object 2 inactive. A launch's pool starts empty, past each thread's
+// object 0.
 static void prepare(Slice &S) {
+  auto *Header = reinterpret_cast<InputGenGPUFactoryHeader *>(S.F.data());
+  std::memset(S.F.data() + inputgenGPUPoolOffset(Header->ObjectsPerThread,
+                                                 Header->NumGPUThreads),
+              0, 3 * Header->PoolBytes);
+  Header->PoolTop = Header->NumGPUThreads * Header->ObjectBytes;
   S.Arguments =
       static_cast<char *>(__ig_prepare_thread(S.F.data(), ArgumentBytes));
   assert(S.Arguments);
@@ -103,12 +111,14 @@ static void otherSliceAndHeaderFault() {
   auto *Layout = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data());
   auto *Own = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
       F.data() +
-      inputgenGPUSliceOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 0));
-  char *Other =
-      reinterpret_cast<char *>(F.data()) +
-      inputgenGPUSliceOffset(Layout->ObjectsPerThread, Layout->ObjectBytes, 1);
-  char *OtherData = Other + inputgenGPUObjectOffset(Layout->ObjectsPerThread,
-                                                    Layout->ObjectBytes, 0);
+      inputgenGPUSliceOffset(Layout->ObjectsPerThread, 0));
+  char *Other = reinterpret_cast<char *>(F.data()) +
+                inputgenGPUSliceOffset(Layout->ObjectsPerThread, 1);
+  // Pool data no object of this thread holds, as the other thread's would be.
+  char *OtherData = reinterpret_cast<char *>(F.data()) +
+                    inputgenGPUPoolOffset(Layout->ObjectsPerThread,
+                                          Layout->NumGPUThreads) +
+                    Layout->PoolBytes - 16;
   for (uint32_t Mode : {INPUTGEN_MODE_GENERATE, INPUTGEN_MODE_REPLAY}) {
     for (Callback Fn : {preLoad, __ig_pre_store}) {
       char *OtherToken = objectToken(
@@ -137,13 +147,12 @@ int main() {
   Slice S{makeFactory()};
   S.Layout = reinterpret_cast<const InputGenGPUFactoryHeader *>(S.F.data());
   S.Header = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      S.F.data() + inputgenGPUSliceOffset(S.Layout->ObjectsPerThread,
-                                          S.Layout->ObjectBytes, 0));
+      S.F.data() + inputgenGPUSliceOffset(S.Layout->ObjectsPerThread, 0));
   prepare(S);
   char *Base = reinterpret_cast<char *>(S.Header);
 
-  char *Data0 = objectData(S.F.data(), 3, ObjectBytes, 0, 0);
-  char *Data1 = objectData(S.F.data(), 3, ObjectBytes, 0, 1);
+  char *Data0 = objectData(S.F.data(), 0, 0);
+  char *Data1 = objectData(S.F.data(), 0, 1);
   const uint32_t Pointer = INPUTGEN_GPU_FACTORY_ERROR_POINTER;
 
   // Live data, up to the last byte of each object's capacity.
@@ -185,8 +194,7 @@ int main() {
 
   // Past the factory passes through; a token is checked whatever address space
   // the access says.
-  passesThrough(S, Base + inputgenGPUSliceBytes(S.Layout->ObjectsPerThread,
-                                                S.Layout->ObjectBytes));
+  passesThrough(S, reinterpret_cast<char *>(S.F.data()) + S.F.size());
   accepts(S, S.Arguments, 4, 4, Data0, /*AddressSpace=*/1);
 
   // A pointer load of the wrong size is error 5. A 32-bit address space does
