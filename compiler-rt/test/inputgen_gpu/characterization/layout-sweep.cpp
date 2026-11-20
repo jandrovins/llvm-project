@@ -110,8 +110,8 @@ int main(int, char **Argv) {
                           {1, 1, 8, 0},
                           {1, 1, uint64_t(UINT32_MAX) + 1, 1},
                           {UINT32_MAX, 2, 8, 1},
-                          {1, 1, 0xfffffff8ULL, UINT32_MAX},
-                          {UINT32_MAX, 1, 0xfffffff8ULL, 1}}) {
+                          {1, 1, 0xfffffff0ULL, UINT32_MAX},
+                          {UINT32_MAX, 1, 0xfffffff0ULL, 1}}) {
     auto G = createGenerationFactory(C);
     assert(!G && G.error().message() == "invalid InputGen factory layout");
   }

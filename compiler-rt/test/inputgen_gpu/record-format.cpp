@@ -537,7 +537,7 @@ static void checkMalformed(const Bytes &Good) {
   // A header claiming an enormous object, with nothing after it, is an error
   // before the factory it describes is allocated.
   Bytes Huge = Good.substr(0, Slice0At);
-  uint64_t HugeObject = 0xfffffff8;
+  uint64_t HugeObject = 0xfffffff0;
   std::memcpy(&Huge[ObjectBytesAt], &HugeObject, 8);
   rejects(Huge, Invalid);
 }
