@@ -29,11 +29,20 @@
 // RUN: %inputgen-gpu replay %t.pair.replay --inputgen-data=%t.pair.record | FileCheck %s --check-prefix=REPLAY
 // RUN: %inputgen-gpu replay-checked %t.pair.generate --inputgen-data=%t.pair.record | FileCheck %s --check-prefix=REPLAY
 // A bool's byte read first as an unsigned char takes any value, here 12; the
-// bool read after it, at -O0 a separate load, is then not one the program may
-// hold, error 5. (At -O2 the optimizer reads the bool from the same byte.)
-// RUN: %inputgen-gpu-build char_first -O0 %s %t.charfirst
+// bool read after it in a helper, whose load clang types as a bool from -O1
+// on, is then not one the program may hold, error 5. (At -O0 clang's bool read
+// has no type and is not checked, since a char tested against zero looks the
+// same; and an inlined bool read reuses the char's byte.)
+// RUN: %inputgen-gpu-build char_first -O2 %s %t.charfirst
 // RUN: %not %inputgen-gpu generate %t.charfirst.generate --int-min=12 --int-max=12 --inputgen-data=%t.charfirst.record 2>&1 | FileCheck %s --check-prefix=TYPE
 // TYPE: device GPU thread 0 reported InputGen factory error 5
+// A byte the kernel writes and then tests against zero, at -O0 read like a C
+// bool, keeps the value written: the 0-or-1 draw is not a check.
+// RUN: %inputgen-gpu-build written_mask -O0 %s %t.mask
+// RUN: %inputgen-gpu generate %t.mask.generate --seed=0 --inputgen-data=%t.mask.record | FileCheck %s --check-prefix=MASK
+// RUN: %inputgen-gpu replay %t.mask.replay --inputgen-data=%t.mask.record | FileCheck %s --check-prefix=MASK
+// RUN: %inputgen-gpu replay-checked %t.mask.generate --inputgen-data=%t.mask.record | FileCheck %s --check-prefix=MASK
+// MASK: result[0] = 57{{$}}
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 // Every digit is a bool's 0 or 1, or a sum of two (pair_flags' first digit);
 // the last two are the recorded bytes.
@@ -84,7 +93,17 @@ int pair_flags(struct Pair *P) {
          *(volatile unsigned char *)&P->B;
 }
 
+__attribute__((noinline)) static int ready(const struct Flags *F) {
+  return F->Ready;
+}
+
 int char_first(struct Flags *P) {
   int Byte = *(volatile unsigned char *)&P->Ready;
-  return Byte + P->Ready;
+  return Byte + ready(P);
+}
+
+int written_mask(unsigned char *Mask) {
+  Mask[0] = 5;
+  Mask[1] = 7;
+  return Mask[0] ? Mask[0] * 10 + Mask[1] : 0;
 }

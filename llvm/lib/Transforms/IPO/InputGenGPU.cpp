@@ -1430,11 +1430,14 @@ private:
     addMemoryCallback<StoreIO>(IIRB);
   }
 
-  // A load whose value the program may only hold in an interval draws from
-  // that interval, as a legal hint: the hint from comparisons where the two
-  // meet, its candidates in the interval if any are, else the interval alone.
-  // Any other value would be one the program never holds there, such as a C
-  // bool of 12, which an optimized read's !range makes poison.
+  // A load whose value the program may only hold in an interval is drawn and
+  // checked in that interval, as a legal hint: its candidates in the interval,
+  // else the interval itself. Any other value would be one the program never
+  // holds there, such as a C bool of 12, which an optimized read's !range makes
+  // poison. The bound is the whole interval, not the comparison's part of it,
+  // since the program may store any value of the interval there. A byte that
+  // clang's -O0 code only reads as a truth value draws 0 or 1 but is not
+  // checked: with no TBAA type it may be a char holding any value.
   ValueHint hintFor(Value &V) const {
     auto *Load = dyn_cast<LoadInst>(&V);
     ValueHint Hint = Hints.lookup(Load);
@@ -1445,22 +1448,24 @@ private:
       Bytes.BoolBytes = true;
       return Bytes;
     }
-    std::optional<std::pair<int64_t, int64_t>> Interval = legalInterval(*Load);
-    if (!Interval)
-      return Hint;
-    int64_t Min = Interval->first, Max = Interval->second;
-    erase_if(Hint.Candidates,
-             [&](int64_t C) { return C < Min || C > Max; });
-    if (!Hint.Candidates.empty() ||
-        std::max(Hint.Min, Min) > std::min(Hint.Max, Max)) {
+    if (std::optional<std::pair<int64_t, int64_t>> Interval =
+            legalInterval(*Load)) {
+      auto [Min, Max] = *Interval;
+      erase_if(Hint.Candidates,
+               [&](int64_t C) { return C < Min || C > Max; });
       Hint.Min = Min;
       Hint.Max = Max;
-    } else {
-      Hint.Min = std::max(Hint.Min, Min);
-      Hint.Max = std::min(Hint.Max, Max);
+      Hint.Exact = Hint.Legal = true;
+      Hint.Bound = Hint.Ascending = false;
+      return Hint;
     }
-    Hint.Exact = Hint.Legal = true;
-    Hint.Bound = Hint.Ascending = false;
+    if (isUntypedTruthByte(*Load)) {
+      ValueHint Truth;
+      Truth.Min = 0;
+      Truth.Max = 1;
+      Truth.Exact = true;
+      return Truth;
+    }
     return Hint;
   }
 
@@ -1475,12 +1480,10 @@ private:
   // The values a load may give the program, as a signed interval of its
   // stored bytes: one piece of its !range, the one holding 0 or else the
   // lowest, read unsigned when the piece fits that way (an i1, a byte of 100
-  // to 200) and signed otherwise; 0 to 1 for an i1 and a byte that clang's
+  // to 200) and signed otherwise; and 0 to 1 for an i1 and a byte that clang's
   // TBAA calls a bool (an optimized copy's field keeps only that, and code
-  // after it may assume 0 or 1); and 0 to 1 for a byte with no TBAA type that
-  // the program only reads as a bool, truncated to i1 or compared with zero,
-  // as clang reads a C bool at -O0. A byte with a TBAA type that is no bool,
-  // as a char, keeps all its values.
+  // after it may assume 0 or 1). A byte with a TBAA type that is no bool, as a
+  // char, keeps all its values.
   static std::optional<std::pair<int64_t, int64_t>>
   legalInterval(LoadInst &Load) {
     Type *Ty = Load.getType();
@@ -1518,16 +1521,22 @@ private:
     }
     if (Ty->isIntegerTy(1) || (Ty->isIntegerTy(8) && isBoolTyped(Load)))
       return std::make_pair(int64_t(0), int64_t(1));
+    return std::nullopt;
+  }
+
+  // Whether a load is a byte with no TBAA type that the program only reads as
+  // a truth value, truncated to i1 or compared with zero: how clang reads a C
+  // bool at -O0, and also a char tested against zero.
+  static bool isUntypedTruthByte(LoadInst &Load) {
     auto IsTruthTest = [](User *U) {
       if (auto *Trunc = dyn_cast<TruncInst>(U))
         return Trunc->getType()->isIntegerTy(1);
       auto *Cmp = dyn_cast<ICmpInst>(U);
       return Cmp && Cmp->isEquality() && match(Cmp->getOperand(1), m_Zero());
     };
-    if (Ty->isIntegerTy(8) && !Load.getMetadata(LLVMContext::MD_tbaa) &&
-        !Load.use_empty() && all_of(Load.users(), IsTruthTest))
-      return std::make_pair(int64_t(0), int64_t(1));
-    return std::nullopt;
+    return Load.getType()->isIntegerTy(8) &&
+           !Load.getMetadata(LLVMContext::MD_tbaa) && !Load.use_empty() &&
+           all_of(Load.users(), IsTruthTest);
   }
 
   // The generic address of a constant array of the load's candidates, one per

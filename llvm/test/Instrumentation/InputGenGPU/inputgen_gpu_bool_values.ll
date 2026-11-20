@@ -1,13 +1,15 @@
-; A load whose value the program may only hold in an interval draws from it as
-; an exact hint marked legal (kind 1537): the runtime draws within it and checks
-; bytes it did not draw against it. The interval is a !range piece (the one
-; holding 0, else the lowest; read unsigned when it fits that way: an i1 that
-; is only true is 1, a byte of 100 to 200 is 100 to 127, the most a signed
-; byte holds), 0 to 1 for an i1 and for a byte that clang's TBAA calls a bool,
-; and 0 to 1 for a byte with no TBAA type that is only truncated to i1 or
-; compared with zero. A comparison's hint meets the interval, and candidates
-; outside it are dropped. A wider integer that TBAA calls a bool, a copy of
-; adjacent bools, has every byte a bool (kind 2049). A byte that TBAA calls a
+; A load whose value the program may only hold in an interval is drawn and
+; checked in it, as an exact hint marked legal (kind 1537): the runtime draws
+; within it and checks bytes it did not draw against it. The interval is a
+; !range piece (the one holding 0, else the lowest; read unsigned when it fits
+; that way: an i1 that is only true is 1, a byte of 100 to 200 is 100 to 127,
+; the most a signed byte holds), or 0 to 1 for an i1 and for a byte that
+; clang's TBAA calls a bool. The bound is the whole interval, whatever the
+; comparisons: a !range of 0 to 3 compared with 2 is still 0 to 3. Candidates
+; outside it are dropped. A byte with no TBAA type that is only truncated to i1
+; or compared with zero, as clang reads a C bool at -O0 but also a char, draws
+; 0 or 1 unchecked (kind 513). A wider integer that TBAA calls a bool, a copy
+; of adjacent bools, has every byte a bool (kind 2049). A byte that TBAA calls a
 ; char is not legal-bounded: tested against zero it gets only the comparison's
 ; hint (kind 513), as before; a byte read as a number keeps its whole range.
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --implicit-check-not=warning:
@@ -16,9 +18,9 @@
 ; CHECK: call ptr @__ig_pre_load(ptr %p, i32 0, i64 1, i64 1, i32 1537, i64 0, i64 1,
 ; CHECK: call ptr @__ig_pre_load(ptr %b, i32 0, i64 1, i64 1, i32 1537, i64 0, i64 1,
 ; CHECK: call ptr @__ig_pre_load(ptr %t, i32 0, i64 1, i64 1, i32 1537, i64 0, i64 1,
-; CHECK: call ptr @__ig_pre_load(ptr %c, i32 0, i64 1, i64 1, i32 1537, i64 0, i64 1,
-; CHECK: call ptr @__ig_pre_load(ptr %z, i32 0, i64 1, i64 1, i32 1537, i64 0, i64 1,
-; CHECK: call ptr @__ig_pre_load(ptr %e, i32 0, i64 4, i64 4, i32 1537, i64 2, i64 3,
+; CHECK: call ptr @__ig_pre_load(ptr %c, i32 0, i64 1, i64 1, i32 513, i64 0, i64 1,
+; CHECK: call ptr @__ig_pre_load(ptr %z, i32 0, i64 1, i64 1, i32 513, i64 0, i64 1,
+; CHECK: call ptr @__ig_pre_load(ptr %e, i32 0, i64 4, i64 4, i32 1537, i64 0, i64 3,
 ; CHECK: call ptr @__ig_pre_load(ptr %n, i32 0, i64 1, i64 1, i32 1, i64 -9223372036854775808, i64 9223372036854775807,
 ; CHECK: call ptr @__ig_pre_load(ptr %u, i32 0, i64 1, i64 1, i32 1537, i64 100, i64 127,
 ; CHECK: call ptr @__ig_pre_load(ptr %one, i32 0, i64 1, i64 1, i32 1537, i64 1, i64 1,
