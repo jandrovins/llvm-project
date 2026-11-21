@@ -226,6 +226,21 @@ static void limits() {
   O1 = loadPointer(A);
   load32(O1 - 4);
   assert(slice(Edges, 0)->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+
+  // Past the largest pool, an object is at most 0xfffffff0 bytes, so that
+  // its offsets fit a token: an access ending past that is error 3, one
+  // ending at it asks the pool for 0xfffffff0 bytes and is error 8.
+  const uint64_t Largest = (uint64_t(1) << 36) - 16;
+  Factory Huge = make(1, 64, 2, 1024, Largest);
+  A = static_cast<char *>(__ig_prepare_thread(Huge.data(), 16));
+  O1 = loadPointer(A);
+  load(O1 + 0xfffffff0ull, 16);
+  assert(slice(Huge, 0)->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+  A = static_cast<char *>(__ig_prepare_thread(Huge.data(), 16));
+  O1 = loadPointer(A);
+  load(O1 + 0xffffffe0ull, 16);
+  assert(slice(Huge, 0)->Error == INPUTGEN_GPU_FACTORY_ERROR_POOL);
+  assert(row(Huge, 0, 1).Capacity == 64);
 }
 
 // Each thread's program: an object grown twice, and a second one grown once.
