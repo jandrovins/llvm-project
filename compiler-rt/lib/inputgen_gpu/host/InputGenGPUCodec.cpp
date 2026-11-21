@@ -288,16 +288,15 @@ const uint8_t *objectData(const Factory &Value,
 // comes from the host's configuration, never from the factory header.
 bool hasValidPlacement(const InputGenGPUFactorySliceHeader &Slice,
                        uint64_t PoolBytes) {
-  const uint64_t PoolTop = PoolBytes;
   uint64_t Reservation = inputgenGPUArgumentReservation(Slice.ArgumentBytes);
-  if (Slice.ArgumentBase % 16 || Slice.ArgumentBase > PoolTop ||
-      Reservation > PoolTop - Slice.ArgumentBase)
+  if (Slice.ArgumentBase % 16 || Slice.ArgumentBase > PoolBytes ||
+      Reservation > PoolBytes - Slice.ArgumentBase)
     return false;
   for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I) {
     const InputGenGPUFactoryPointerRelation &Row = inputgenGPURelations(&Slice)[I];
     uint64_t Base = uint64_t(Row.Base) * 16;
-    if (!Row.Capacity || Row.Capacity % 16 || Base > PoolTop ||
-        Row.Capacity > PoolTop - Base)
+    if (!Row.Capacity || Row.Capacity % 16 || Base > PoolBytes ||
+        Row.Capacity > PoolBytes - Base)
       return false;
   }
   return true;
@@ -594,8 +593,11 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
                     sizeof(InputGenGPUFactoryPointerRelation));
     for (uint32_t I = 0; I + 1 < Slice.ObjectCount; ++I)
       inputgenGPURelations(Recorded)[I].Live = 0;
-    // The capacities fit the pool, so they fit packed too.
+    // Each object fits the pool, but rows that overlap can pack past the
+    // largest pool.
     Used = inputgenGPUPackObjects(Recorded, Used);
+    if (Used == UINT64_MAX)
+      return Error("generated an invalid InputGen record");
   }
   std::vector<uint8_t> Pool(2 * Used);
   for (uint32_t ThreadIndex = 0; ThreadIndex < numGPUThreads(Config);
