@@ -52,6 +52,9 @@ constexpr StringLiteral ReplaySetupName = "__ig_replay_setup";
 constexpr StringLiteral ReplayEntryPointName = "__ig_replay_entry";
 // The generate image's description of its input globals.
 constexpr StringLiteral GlobalLayoutName = "__ig_global_layout";
+// The generate image's by-value slot table, INPUTGEN_GPU_BYVAL_SLOTS_NAME in
+// the runtime.
+constexpr StringLiteral ByValSlotsName = "__ig_byval_slots";
 
 cl::opt<std::string> ModeArg(cl::Positional,
                              cl::desc("<generate|replay|replay-checked>"),
@@ -416,6 +419,18 @@ int runInputGenGPU() {
                      compareInputGlobals(HostFactory.Globals, Globals)) {
         return fail(*Difference);
       }
+      // A slot per thread for each by-value argument, which takes its writes.
+      // An image whose entry function takes nothing by value has no table.
+      uint64_t SlotBytes = 0;
+      if (auto SlotsOrErr = readSymbol(Program, Device, ByValSlotsName)) {
+        auto BytesOrErr = inputgen_gpu::byValSlotBytes(SlotsOrErr.value());
+        if (!BytesOrErr)
+          return fail(BytesOrErr.error().message());
+        SlotBytes = BytesOrErr.value();
+      }
+      if (inputgen_gpu::Error Failure =
+              inputgen_gpu::addByValSlots(HostFactory, SlotBytes))
+        return fail(Failure.message());
     }
 
     // Copy the factory to the device.

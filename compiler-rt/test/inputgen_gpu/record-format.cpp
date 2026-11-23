@@ -1,4 +1,4 @@
-// Pin the exact bytes of a version 17 record, with and without input globals,
+// Pin the exact bytes of a version 18 record, with and without input globals,
 // strict parsing of malformed records, the bound on what a record may make a
 // replay allocate, and that a rejected generation never touches the output
 // file. The expected bytes are spelled out rather than built from the shared
@@ -64,7 +64,7 @@ static Bytes expectedRecord() {
   put(B, 0x494750554F424A31ULL, 8); // Magic.
   put(B, 64, 8);                    // ObjectBytes.
   // Version, teams in X, Y and Z, threads in X, Y and Z, objects.
-  for (uint32_t V : {17, 1, 1, 1, 2, 1, 1, 2})
+  for (uint32_t V : {18, 1, 1, 1, 2, 1, 1, 2})
     put(B, V, 4);
   put(B, 16, 8);                 // ArgumentBytes.
   put(B, 5, 8);                  // Seed.
@@ -341,7 +341,7 @@ static void checkMalformed(const Bytes &Good) {
   // Header: magic, every older version, globals that do not follow, nonzero
   // padding, ranges, trailing bytes.
   rejects(with32(Good, 0, 0x12345678), Invalid);
-  for (uint32_t Version = 4; Version < 17; ++Version)
+  for (uint32_t Version = 4; Version < 18; ++Version)
     rejects(with32(Good, VersionAt, Version), Invalid);
   rejects(with32(Good, GlobalCountAt, 1), Invalid);
   rejects(with32(Good, HeaderReservedAt, 1), Invalid);
@@ -381,6 +381,10 @@ static void checkMalformed(const Bytes &Good) {
   for (uint32_t Kind : {0, 1, 3, 6, 0x104})
     rejects(with32(Good, KindAt, Kind), Invalid);
   assert(accepted(with32(Good, KindAt, 5)));
+  // A by-value argument's pointer is in object 0, the arguments, only.
+  assert(accepted(with32(Good, KindAt, 8)));
+  assert(accepted(with32(Good, OwnerAt, 1)));
+  rejects(with32(with32(Good, KindAt, 8), OwnerAt, 1), Invalid);
   rejects(with32(Good, LiveAt, 1), Invalid);
   rejects(with32(Good, KeyAt, 1), Invalid);
   rejects(with32(Good, RowReservedAt, 1), Invalid);

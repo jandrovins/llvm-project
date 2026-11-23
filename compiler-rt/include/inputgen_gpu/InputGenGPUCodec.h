@@ -107,6 +107,14 @@ struct Factory {
 Error validateGenerationConfig(const FactoryConfig &Config);
 Result<Factory> createGenerationFactory(const FactoryConfig &Config,
                                         std::vector<InputGlobal> Globals = {});
+// The bytes of one thread's by-value slots that an image's by-value slot table,
+// the bytes of its "__ig_byval_slots" global, asks for; an error for bytes
+// that are not such a table.
+Result<uint64_t> byValSlotBytes(const std::vector<uint8_t> &Table);
+// Reserve SlotBytes of by-value slots for every thread of Value, at its end,
+// all marked absent, so that a by-value argument's writes stay each thread's.
+// Before the factory goes to the device; at most once.
+Error addByValSlots(Factory &Value, uint64_t SlotBytes);
 // The largest pool a replay allocates by default: a record claiming more is
 // rejected, so that a corrupt one cannot exhaust host memory.
 constexpr uint64_t DefaultMaxPoolBytes = uint64_t(500) << 20;

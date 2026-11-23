@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 17u
+#define INPUTGEN_GPU_FACTORY_VERSION 18u
 #define INPUTGEN_GPU_GLOBALS_UNCHECKED 0xffffffffu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
@@ -106,7 +106,15 @@ typedef struct InputGenGPULaunchState {
   // The largest end of an access past an object's capacity, for the host to
   // generate again with larger objects (error 9).
   uint64_t NeededObjectBytes;
-  uint64_t Reserved[4];
+  // Where the by-value slots start, from the factory, and the bytes of one
+  // thread's slots, which the host sets from the image's
+  // INPUTGEN_GPU_BYVAL_SLOTS_NAME table: thread T's slots are its
+  // ByValSlotBytes of data at ByValSlotOffset + 2 * T * ByValSlotBytes, then as
+  // many bytes marking each one present. 0 and 0 when the entry function takes
+  // nothing by value.
+  uint64_t ByValSlotOffset;
+  uint64_t ByValSlotBytes;
+  uint64_t Reserved[2];
 } InputGenGPULaunchState;
 
 // One GPU thread's result, indexed by its thread index.
@@ -152,6 +160,13 @@ typedef struct InputGenGPUFactoryGlobal {
 // field offset (object zero's is 0), and drawn values hash it, so that they do
 // not depend on which thread reached the object first. Live and Key are
 // runtime state: a record holds them as zero.
+//
+// A row of kind INPUTGEN_GPU_VALUE_BYVAL_POINTER, whose owner is object zero,
+// makes a by-value object: a by-value argument's struct. Its values are drawn
+// in the shared object, as any object's, and every thread reads the same ones,
+// but a thread's writes go to its own slot, as a by-value parameter's do: a
+// load first copies the bytes the thread's slot lacks from the shared object,
+// and every access then uses the slot. The shared object is never written.
 typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t OwnerObject;
   uint32_t FieldOffset;
@@ -187,7 +202,7 @@ enum {
 
 // The single definition of the factory's byte layout.  A factory is
 //
-//   header | launch state | result slots | object table | pool data | pool mask | pool input | globals
+//   header | launch state | result slots | object table | pool data | pool mask | pool input | globals | by-value slots
 //
 // with one result slot per GPU thread and MaxObjects - 1 table rows. Every
 // object of the launch lives in the pool: its data at its base in the data
@@ -428,6 +443,10 @@ enum {
   INPUTGEN_GPU_VALUE_HALF = 6,
   // A 128-bit integer, generated from the integer range and sign-extended.
   INPUTGEN_GPU_VALUE_INTEGER128 = 7,
+  // The generic pointer to a by-value argument's struct, which __ig_entry
+  // loads from object zero: its first touch makes a by-value object (see the
+  // object table). Only that load has it; a field records it.
+  INPUTGEN_GPU_VALUE_BYVAL_POINTER = 8,
   // Added to INPUTGEN_GPU_VALUE_INTEGER on a load the pass found reading one
   // of two consecutive elements bounding a loop, such as CSR row offsets
   // A[i] and A[i + 1]: generation makes such an array ascending. Only for
@@ -446,6 +465,20 @@ enum {
   // bool: each is drawn as 0 or 1 and must be 0 or 1 when read (error 5).
   INPUTGEN_GPU_VALUE_BOOL_BYTES = 0x800,
 };
+
+// By-value arguments. The generate image exports a table named
+// INPUTGEN_GPU_BYVAL_SLOTS_NAME with one entry per by-value argument of the
+// entry function, in argument order, and hands it to __ig_set_byval_slots:
+// where the argument's pointer is in object zero, where its slot is in a
+// thread's slots, a multiple of 16, and the struct's size. A program that
+// takes nothing by value has no table. The host reads it to reserve the slots.
+#define INPUTGEN_GPU_BYVAL_SLOTS_NAME "__ig_byval_slots"
+
+typedef struct InputGenGPUByValSlot {
+  uint64_t ArgumentOffset;
+  uint64_t SlotOffset;
+  uint64_t Size;
+} InputGenGPUByValSlot;
 
 // Input globals. A global the program may read as input, one clang marked
 // externally_initialized (CUDA's __device__ and __constant__) whose initializer
@@ -556,6 +589,9 @@ void __ig_setup_globals(void *Context, const void *Globals, uint32_t Count);
 // Gives the runtime the generate image's input globals, Count entries at
 // Table. The entry kernel calls it first; every thread passes the same.
 void __ig_set_input_globals(const void *Table, uint32_t Count);
+// The image's by-value slots (INPUTGEN_GPU_BYVAL_SLOTS_NAME), Count of them;
+// __ig_entry calls it first when the entry function takes anything by value.
+void __ig_set_byval_slots(const void *Table, uint32_t Count);
 // Error 5 when the Size bytes at Pointer, about to be read as a pointer,
 // overlap an input global.
 void __ig_check_global_pointer_load(void *Pointer, int64_t Size);

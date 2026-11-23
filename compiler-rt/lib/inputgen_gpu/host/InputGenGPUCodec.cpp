@@ -291,10 +291,13 @@ bool hasValidRelations(const FactoryConfig &Config,
                        uint32_t ObjectCount, uint64_t ArgumentBytes) {
   for (uint32_t I = 0; I + 1 < ObjectCount; ++I) {
     const InputGenGPUFactoryPointerRelation &Relation = Relations[I];
+    // Only object zero holds a by-value argument's pointer.
     if (Relation.OwnerObject >= ObjectCount ||
         Relation.TargetObject >= ObjectCount ||
         (Relation.ValueKind != INPUTGEN_GPU_VALUE_POINTER &&
-         Relation.ValueKind != INPUTGEN_GPU_VALUE_GLOBAL_POINTER))
+         Relation.ValueKind != INPUTGEN_GPU_VALUE_GLOBAL_POINTER &&
+         !(Relation.ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER &&
+           Relation.OwnerObject == 0)))
       return false;
     uint64_t OwnerCapacity =
         objectCapacity(Config, ArgumentBytes, Relation.OwnerObject);
@@ -347,6 +350,42 @@ Error launchFailure(const LaunchError &Failure) {
 }
 
 } // namespace
+
+Result<uint64_t> byValSlotBytes(const std::vector<uint8_t> &Table) {
+  if (Table.size() % sizeof(InputGenGPUByValSlot))
+    return Error("invalid by-value slot table: its size is not a whole number "
+                 "of entries");
+  uint64_t Bytes = 0;
+  for (size_t At = 0; At < Table.size(); At += sizeof(InputGenGPUByValSlot)) {
+    InputGenGPUByValSlot Slot;
+    std::memcpy(&Slot, Table.data() + At, sizeof(Slot));
+    if (Slot.SlotOffset % 16 || Slot.Size > INPUTGEN_GPU_MAX_OBJECT_BYTES ||
+        Slot.SlotOffset > INPUTGEN_GPU_MAX_POOL_BYTES)
+      return Error("invalid by-value slot table: a slot is misplaced or too "
+                   "large");
+    Bytes = std::max(Bytes, Slot.SlotOffset + align16(Slot.Size));
+  }
+  return Bytes;
+}
+
+Error addByValSlots(Factory &Value, uint64_t SlotBytes) {
+  if (!SlotBytes)
+    return Error();
+  uint64_t Threads = numGPUThreads(Value.Config);
+  if (SlotBytes % 16 || SlotBytes > INPUTGEN_GPU_MAX_POOL_BYTES / 2 / Threads)
+    return Error("the by-value slots of " + std::to_string(Threads) +
+                 " threads of " + std::to_string(SlotBytes) +
+                 " bytes each are too large");
+  InputGenGPULaunchState Launch = launchStateOf(Value);
+  if (Launch.ByValSlotBytes)
+    return Error("the factory already has by-value slots");
+  Launch.ByValSlotOffset = align16(Value.size());
+  Launch.ByValSlotBytes = SlotBytes;
+  Value.Bytes.resize(Launch.ByValSlotOffset + 2 * Threads * SlotBytes);
+  std::memcpy(Value.data() + inputgenGPULaunchStateOffset(), &Launch,
+              sizeof(Launch));
+  return Error();
+}
 
 Result<Factory> createReplayFactory(const std::string &Filename,
                                     uint64_t MaxPoolBytes) {

@@ -29,6 +29,10 @@ static __attribute__((address_space(1))) uint64_t FactoryContextBits;
 // The generate image's input globals, the same for every thread of a launch.
 static __attribute__((address_space(1))) uint64_t InputGlobalsBits;
 static __attribute__((address_space(1))) uint32_t InputGlobalCount;
+// The image's by-value slots (INPUTGEN_GPU_BYVAL_SLOTS_NAME), which every
+// thread of the generate image hands over before anything else.
+static __attribute__((address_space(1))) uint64_t ByValSlotsBits;
+static __attribute__((address_space(1))) uint32_t ByValSlotCount;
 
 // Map this GPU thread's hardware IDs to its index, giving NumGPUThreads or
 // more when they do not match the factory.
@@ -308,7 +312,38 @@ typedef struct ObjectAccess {
   char *Data;
   unsigned char *Mask;
   char *Input;
+  // For a by-value object, the accessed bytes in the thread's slot and the
+  // marks of those it holds; null for any other object.
+  char *Slot;
+  unsigned char *Present;
 } ObjectAccess;
+
+void __ig_set_byval_slots(const void *Table, uint32_t Count) {
+  __atomic_store_n(&ByValSlotsBits, (uint64_t)(uintptr_t)Table,
+                   __ATOMIC_RELAXED);
+  __atomic_store_n(&ByValSlotCount, Count, __ATOMIC_RELAXED);
+}
+
+// The slot of the by-value object Relation made, or null when the image has
+// none for it or the host reserved too little.
+static const InputGenGPUByValSlot *
+byValSlotFor(const InputGenGPUFactoryHeader *Factory,
+             const InputGenGPUFactoryPointerRelation *Relation) {
+  const InputGenGPUByValSlot *Slots =
+      (const InputGenGPUByValSlot *)(uintptr_t)__atomic_load_n(
+          &ByValSlotsBits, __ATOMIC_RELAXED);
+  uint32_t Count = __atomic_load_n(&ByValSlotCount, __ATOMIC_RELAXED);
+  uint64_t Bytes = launchState((InputGenGPUFactoryHeader *)Factory)
+                       ->ByValSlotBytes;
+  for (uint32_t I = 0; I < Count; ++I)
+    if (Relation->OwnerObject == 0 &&
+        Slots[I].ArgumentOffset == Relation->FieldOffset)
+      return Slots[I].SlotOffset <= Bytes &&
+                     Slots[I].Size <= Bytes - Slots[I].SlotOffset
+                 ? &Slots[I]
+                 : 0;
+  return 0;
+}
 
 // Whether object Index is one the program has been given a pointer to in this
 // run: object zero, and an object a relation's first touch has supplied.
@@ -325,8 +360,10 @@ static int isLive(InputGenGPUFactoryHeader *Factory, uint64_t Index) {
 // MaxPoolBytes would hold it, recording the end it needs so that the host can
 // generate again with larger objects; it is error 3 otherwise, for object 0,
 // the arguments, and in a replay, where every object has the capacity the
-// recording gave it. Objects never move, so the address Access gives stays
-// valid for the access that uses it. Returns whether Access describes bytes.
+// recording gave it. A by-value object's capacity is its struct's size, and
+// an access past it is error 3. Objects never move, so the address Access
+// gives stays valid for the access that uses it. Returns whether Access
+// describes bytes.
 static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
                    uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
   uint64_t Id;
@@ -341,7 +378,24 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
       Index ? Factory->ObjectBytes
             : __scoped_atomic_load_n(&launchState(Factory)->ArgumentBytes,
                                      __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  // A by-value object holds its struct: an access past it is error 3, which
+  // larger objects would not fix.
+  const InputGenGPUByValSlot *ByVal = 0;
+  if (Index && tableOf(Factory)[Index - 1].ValueKind ==
+                   INPUTGEN_GPU_VALUE_BYVAL_POINTER) {
+    ByVal = byValSlotFor(Factory, &tableOf(Factory)[Index - 1]);
+    if (!ByVal) {
+      fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
+      return 0;
+    }
+    Capacity = ByVal->Size;
+  }
   if (Offset < 0 || (Alignment && (uint64_t)Offset % Alignment)) {
+    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return 0;
+  }
+  if (ByVal && ((uint64_t)Offset > Capacity ||
+                Size > Capacity - (uint64_t)Offset)) {
     fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return 0;
   }
@@ -369,6 +423,16 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
   Access->Data = Data;
   Access->Mask = (unsigned char *)Data + Factory->PoolBytes;
   Access->Input = Data + 2 * Factory->PoolBytes;
+  Access->Slot = 0;
+  Access->Present = 0;
+  if (ByVal) {
+    InputGenGPULaunchState *Launch = launchState(Factory);
+    char *Slots = (char *)Factory + Launch->ByValSlotOffset +
+                  2 * threadIndex(Factory) * Launch->ByValSlotBytes;
+    Access->Slot = Slots + ByVal->SlotOffset + Offset;
+    Access->Present =
+        (unsigned char *)Access->Slot + Launch->ByValSlotBytes;
+  }
   return 1;
 }
 
@@ -488,16 +552,25 @@ typedef struct Request {
   int32_t CandidateCount;
 } Request;
 
-static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
+static int isPointerKind(int32_t ValueKind) {
+  return ValueKind == INPUTGEN_GPU_VALUE_POINTER ||
+         ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER ||
+         ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER;
+}
+
+// A load of an object's bytes, which draws those still unseen in a generation
+// and gives their address. With Skip, the bytes it marks are a thread's own
+// (in a by-value object's slot), so they are neither drawn nor checked, and the
+// caller checks what the thread reads.
+static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
+                        const ObjectAccess *Object,
+                        const unsigned char *Skip) {
   void *Pointer = R->Pointer;
   int64_t ValueSize = (int64_t)R->Size;
   int32_t ValueKind = R->ValueKind;
-  ObjectAccess Access;
-  if (!resolve(Factory, Pointer, R->Size, R->Alignment, &Access))
-    return Pointer;
+  ObjectAccess Access = *Object;
 
-  if (ValueKind == INPUTGEN_GPU_VALUE_POINTER ||
-      ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER) {
+  if (isPointerKind(ValueKind)) {
     // Pointer fields record object relationships, never a serialized address.
     if (ValueSize != (int64_t)sizeof(void *))
       return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
@@ -554,11 +627,13 @@ static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
   // one, and never on replay, whose input is all in the record.
   uint32_t First = 0;
   while (First < (uint32_t)ValueSize &&
-         Access.Mask[First] != INPUTGEN_GPU_BYTE_UNSEEN)
+         (Access.Mask[First] != INPUTGEN_GPU_BYTE_UNSEEN ||
+          (Skip && Skip[First])))
     ++First;
   if (First == (uint32_t)ValueSize)
-    return legalRead(Factory, &Access, ValueSize, ValueKind, R->HintMin,
-                     R->HintMax, Pointer);
+    return Skip ? Access.Data
+                : legalRead(Factory, &Access, ValueSize, ValueKind,
+                            R->HintMin, R->HintMax, Pointer);
   if (Factory->Mode == INPUTGEN_MODE_REPLAY)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
   uint64_t Bits[2] = {0, 0};
@@ -567,13 +642,52 @@ static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
                      R->HintMax, R->Candidates, R->CandidateCount, Bits))
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I) {
-    if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN)
+    if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN || (Skip && Skip[I]))
       continue;
     Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
     Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
   }
+  if (Skip)
+    return Access.Data;
   return legalRead(Factory, &Access, ValueSize, ValueKind, R->HintMin,
                    R->HintMax, Pointer);
+}
+
+// A load of a by-value object. The bytes the thread's slot lacks are first
+// loaded from the shared object, drawn as any object's on the launch's first
+// touch, and copied in; the slot holds them from then on, as it holds the
+// thread's writes, so the load, and an atomic that writes through the address
+// it gives, use the slot. A pointer field takes its first value whole.
+static void *loadByVal(InputGenGPUFactoryHeader *Factory, const Request *R,
+                       const ObjectAccess *Access) {
+  uint32_t Size = (uint32_t)R->Size, Held = 0;
+  for (uint32_t I = 0; I < Size; ++I)
+    Held += Access->Present[I] != 0;
+  if (Held != Size) {
+    int Pointer = isPointerKind(R->ValueKind);
+    if (Pointer && Held)
+      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+    void *Shared = loadObject(Factory, R, Access, Pointer ? 0 : Access->Present);
+    if (Shared != Access->Data)
+      return Shared;
+    for (uint32_t I = 0; I < Size; ++I)
+      if (!Access->Present[I]) {
+        Access->Slot[I] = Access->Data[I];
+        Access->Present[I] = 1;
+      }
+  }
+  ObjectAccess InSlot = *Access;
+  InSlot.Data = Access->Slot;
+  return legalRead(Factory, &InSlot, (int64_t)Size, R->ValueKind, R->HintMin,
+                   R->HintMax, R->Pointer);
+}
+
+static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
+  ObjectAccess Access;
+  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access))
+    return R->Pointer;
+  return Access.Slot ? loadByVal(Factory, R, &Access)
+                     : loadObject(Factory, R, &Access, 0);
 }
 
 static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
@@ -582,6 +696,12 @@ static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
   ObjectAccess Access;
   if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access))
     return R->Kind == REQUEST_MEMSET ? 0 : R->Pointer;
+  // A thread's write to a by-value object is its own.
+  if (Access.Slot) {
+    for (uint64_t I = 0; I < R->Size; ++I)
+      Access.Present[I] = 1;
+    return Access.Slot;
+  }
   markWritten(Factory, &Access, R->Size,
               R->Kind == REQUEST_STORE &&
                   (R->ValueKind == INPUTGEN_GPU_VALUE_POINTER ||
