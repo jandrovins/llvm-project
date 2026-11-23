@@ -43,6 +43,7 @@
 
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -1141,29 +1142,57 @@ void collectByValLeaves(Type *Ty, uint64_t Base, const DataLayout &DL,
     Leaves.push_back({Base, Ty});
 }
 
-// The program's own loads of a by-value argument at constant offsets in the
-// entry function, by offset.
+// A program load of a by-value argument through a variable index: it may read
+// at Offset plus any multiple of Stride.
+struct IndexedByValLoad {
+  int64_t Offset;
+  uint64_t Stride;
+  LoadInst *Load;
+};
+
+// The program's own loads of a by-value argument in the entry function: those
+// at constant offsets in Loads, by offset, one with !range first among loads
+// at the same offset; those through variable indices in Indexed.
 void collectByValLoads(Argument &Arg, const DataLayout &DL,
-                       SmallVectorImpl<std::pair<uint64_t, LoadInst *>> &Loads) {
-  SmallVector<std::pair<Value *, uint64_t>> Work = {{&Arg, 0}};
+                       SmallVectorImpl<std::pair<uint64_t, LoadInst *>> &Loads,
+                       SmallVectorImpl<IndexedByValLoad> &Indexed) {
+  struct Item {
+    Value *V;
+    int64_t Offset;
+    uint64_t Stride;
+  };
+  SmallVector<Item> Work = {{&Arg, 0, 0}};
   while (!Work.empty()) {
-    auto [V, Offset] = Work.pop_back_val();
+    auto [V, Offset, Stride] = Work.pop_back_val();
     for (User *U : V->users()) {
       if (auto *Load = dyn_cast<LoadInst>(U)) {
-        if (Load->getPointerOperand() == V && !Load->isAtomic() &&
-            (Load->getType()->isPointerTy() ||
-             isSupportedScalarType(Load->getType(), DL)))
-          Loads.push_back({Offset, Load});
+        if (Load->getPointerOperand() != V || Load->isAtomic() ||
+            !(Load->getType()->isPointerTy() ||
+              isSupportedScalarType(Load->getType(), DL)))
+          continue;
+        if (Stride)
+          Indexed.push_back({Offset, Stride, Load});
+        else if (Offset >= 0)
+          Loads.push_back({uint64_t(Offset), Load});
       } else if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
-        APInt Delta(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
-        if (GEP->getPointerOperand() == V &&
-            GEP->accumulateConstantOffset(DL, Delta) && !Delta.isNegative())
-          Work.push_back({GEP, Offset + Delta.getZExtValue()});
+        unsigned Bits = DL.getIndexTypeSizeInBits(GEP->getType());
+        SmallMapVector<Value *, APInt, 4> Variables;
+        APInt Constant(Bits, 0);
+        if (GEP->getPointerOperand() != V ||
+            !GEP->collectOffset(DL, Bits, Variables, Constant))
+          continue;
+        uint64_t NewStride = Stride;
+        for (auto &[Index, Scale] : Variables)
+          NewStride = std::gcd(NewStride, Scale.abs().getZExtValue());
+        Work.push_back({GEP, Offset + Constant.getSExtValue(), NewStride});
       }
     }
   }
-  llvm::sort(Loads, [](const auto &A, const auto &B) {
-    return A.first < B.first;
+  llvm::stable_sort(Loads, [](const auto &A, const auto &B) {
+    if (A.first != B.first)
+      return A.first < B.first;
+    return A.second->hasMetadata(LLVMContext::MD_range) &&
+           !B.second->hasMetadata(LLVMContext::MD_range);
   });
 }
 
@@ -1173,7 +1202,8 @@ void collectByValLoads(Argument &Arg, const DataLayout &DL,
 // copy's loads are ordinary instrumented loads of the shared object: each of
 // the program's constant-offset loads of the argument is one piece, keeping
 // its metadata, and the bytes no such load covers are copied by the struct's
-// own leaves.
+// own leaves, each with the metadata of a load through a variable index that
+// may read it.
 Value *copyByValArgument(IRBuilder<> &IRB, Argument &Arg, Value *Shared,
                          ByValCopies &Copies) {
   Function *EntryFn = Arg.getParent();
@@ -1187,7 +1217,8 @@ Value *copyByValArgument(IRBuilder<> &IRB, Argument &Arg, Value *Shared,
   Copy->setAlignment(Alignment);
 
   SmallVector<std::pair<uint64_t, LoadInst *>> Loads;
-  collectByValLoads(Arg, DL, Loads);
+  SmallVector<IndexedByValLoad> Indexed;
+  collectByValLoads(Arg, DL, Loads, Indexed);
   SmallVector<std::tuple<uint64_t, Type *, LoadInst *>> Pieces;
   uint64_t Size = DL.getTypeStoreSize(Ty);
   auto Overlaps = [&](uint64_t Offset, uint64_t Bytes) {
@@ -1202,11 +1233,21 @@ Value *copyByValArgument(IRBuilder<> &IRB, Argument &Arg, Value *Shared,
     if (Offset + Bytes <= Size && !Overlaps(Offset, Bytes))
       Pieces.push_back({Offset, Load->getType(), Load});
   }
+  // A leaf no constant-offset load covers takes the metadata and hint of the
+  // first load of its type through a variable index that may read it, such as
+  // a bool of an array read as s.flags[i].
+  auto IndexedLoad = [&](uint64_t Offset, Type *LeafTy) -> LoadInst * {
+    for (const IndexedByValLoad &I : Indexed)
+      if (I.Load->getType() == LeafTy &&
+          (int64_t(Offset) - I.Offset) % int64_t(I.Stride) == 0)
+        return I.Load;
+    return nullptr;
+  };
   SmallVector<std::pair<uint64_t, Type *>> Leaves;
   collectByValLeaves(Ty, 0, DL, Leaves);
   for (auto [Offset, LeafTy] : Leaves)
     if (!Overlaps(Offset, DL.getTypeStoreSize(LeafTy)))
-      Pieces.push_back({Offset, LeafTy, nullptr});
+      Pieces.push_back({Offset, LeafTy, IndexedLoad(Offset, LeafTy)});
 
   for (auto &[Offset, PieceTy, Program] : Pieces) {
     Value *From = IRB.CreateInBoundsGEP(IRB.getInt8Ty(), Shared,

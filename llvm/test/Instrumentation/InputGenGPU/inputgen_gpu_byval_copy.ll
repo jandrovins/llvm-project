@@ -7,6 +7,13 @@
 ; A member the program never reads that has no callback, the <4 x i32>, is
 ; left out of the copy rather than rejected. The entry function gets the copy.
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --implicit-check-not=warning:
+;
+; A member the program reads only through a variable index takes the metadata
+; and hint of that load: each bool of an array read as s.flags[i] draws 0 or 1,
+; and each element of s.lim[j] < 10 draws around 10. Of two loads at the same
+; offset, the one with !range gives the piece its metadata, whichever comes
+; first in the use list.
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=indexed -S %s 2>&1 | FileCheck %s --check-prefix=INDEXED --implicit-check-not=warning:
 
 ; CHECK-LABEL: define ptx_kernel void @__ig_entry(
 ; CHECK: %s.copy = alloca %struct, align 16
@@ -27,6 +34,18 @@
 ; CHECK-NOT: getelementptr i8, ptr %s.copy
 ; CHECK: call i32 @entry(ptr %s.copy)
 
+; INDEXED-LABEL: define ptx_kernel void @__ig_entry(
+; INDEXED: %s.copy = alloca %flags, align 4
+; INDEXED: getelementptr i8, ptr %s.copy, i64 0
+; INDEXED-NEXT: call ptr @__ig_pre_load(ptr %{{[0-9]+}}, i32 0, i64 1, i64 4, i32 1537, i64 0, i64 1,
+; INDEXED: load i8, ptr %{{[0-9]+}}, align 4, !tbaa !{{[0-9]+}}, !range !{{[0-9]+}}
+; INDEXED-COUNT-3: call ptr @__ig_pre_load(ptr %{{[0-9]+}}, i32 0, i64 1, i64 {{[12]}}, i32 1537, i64 0, i64 1,
+; INDEXED: getelementptr i8, ptr %s.copy, i64 4
+; INDEXED-NEXT: call ptr @__ig_pre_load(ptr %{{[0-9]+}}, i32 0, i64 4, i64 4, i32 513, i64 9, i64 11,
+; INDEXED: getelementptr i8, ptr %s.copy, i64 8
+; INDEXED-NEXT: call ptr @__ig_pre_load(ptr %{{[0-9]+}}, i32 0, i64 4, i64 4, i32 513, i64 9, i64 11,
+; INDEXED: call i32 @indexed(ptr %s.copy, i64 %i, i64 %j)
+
 %inner = type { i32, ptr }
 %struct = type { i8, %inner, [3 x i32], <4 x i32> }
 
@@ -44,6 +63,26 @@ define i32 @entry(ptr byval(%struct) align 16 %s) {
   %s1 = add i32 %f, %a
   %s2 = add i32 %s1, %i
   ret i32 %s2
+}
+
+%flags = type { [4 x i8], [2 x i32] }
+
+define i32 @indexed(ptr byval(%flags) align 4 %s, i64 %i, i64 %j) {
+  %raw = load i8, ptr %s, align 1
+  %b0 = load i8, ptr %s, align 1, !range !0, !tbaa !3
+  %fp = getelementptr inbounds [4 x i8], ptr %s, i64 0, i64 %i
+  %f = load i8, ptr %fp, align 1, !range !0, !tbaa !3
+  %lp = getelementptr inbounds %flags, ptr %s, i64 0, i32 1, i64 %j
+  %l = load i32, ptr %lp, align 4
+  %small = icmp slt i32 %l, 10
+  %fz = zext i8 %f to i32
+  %rz = zext i8 %raw to i32
+  %bz = zext i8 %b0 to i32
+  %sz = zext i1 %small to i32
+  %s1 = add i32 %fz, %rz
+  %s2 = add i32 %s1, %bz
+  %s3 = add i32 %s2, %sz
+  ret i32 %s3
 }
 
 !0 = !{i8 0, i8 2}
