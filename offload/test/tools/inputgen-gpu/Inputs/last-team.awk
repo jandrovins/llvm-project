@@ -7,7 +7,8 @@
 # Partials returned a nonzero partial, and the total is their sum, added in
 # the order of Partials as the kernel adds them. With -v DropPartials=1, for
 # partials that vary from run to run while their sum does not, the lines of
-# the threads in Partials are left out too.
+# the threads in Partials are left out too. With -v AllowZero=1 a partial may
+# be 0, for work a team may have found none of.
 BEGIN {
   split(Partials, P, " ")
   split(Totals, T, " ")
@@ -34,7 +35,7 @@ BEGIN {
 END {
   Sum = 0
   for (i = 1; i in P; ++i) {
-    if (!(P[i] in Results) || Results[P[i]] + 0 == 0)
+    if (!(P[i] in Results) || (!AllowZero && Results[P[i]] + 0 == 0))
       exit 1
     Sum += Results[P[i]]
   }
