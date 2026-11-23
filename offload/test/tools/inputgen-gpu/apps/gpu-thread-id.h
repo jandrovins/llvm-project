@@ -10,7 +10,11 @@
 
 // GPU_TEAM_BARRIER() waits for every thread of the team, as __syncthreads(),
 // and orders their memory accesses around it. GPU_BALLOT(P) gives a bit per
-// active lane where P holds, GPU_SHFL_IDX(V, L) the value V of lane L.
+// lane where P holds, GPU_SHFL_IDX(V, L) the value V of lane L; every lane of
+// the warp or wavefront must reach them, as with a full mask in CUDA. On NVIDIA
+// they name the whole warp rather than the lanes active at the call, since the
+// lanes may not have reconverged after a branch or the runtime's callbacks, and
+// the .sync forms wait for the lanes they name.
 #if defined(__AMDGCN__)
 #define GPU_TEAM_ID() ((long)__builtin_amdgcn_workgroup_id_x())
 #define GPU_THREAD_ID() ((long)__builtin_amdgcn_workitem_id_x())
@@ -37,9 +41,8 @@
 #define GPU_LANE_ID() ((int)__nvvm_read_ptx_sreg_laneid())
 #define GPU_WARP_SIZE() 32
 #define GPU_BALLOT(P)                                                          \
-  ((unsigned long long)__nvvm_vote_ballot_sync(__nvvm_activemask(), (P)))
-#define GPU_SHFL_IDX(V, L)                                                     \
-  __nvvm_shfl_sync_idx_i32(__nvvm_activemask(), (V), (L), 31)
+  ((unsigned long long)__nvvm_vote_ballot_sync(0xffffffffu, (P)))
+#define GPU_SHFL_IDX(V, L) __nvvm_shfl_sync_idx_i32(0xffffffffu, (V), (L), 31)
 #define GPU_DEVICE_FENCE() __nvvm_membar_gl()
 #define GPU_TEAM_BARRIER() __nvvm_bar_sync(0)
 #else
