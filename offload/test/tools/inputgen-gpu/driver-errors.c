@@ -7,18 +7,22 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.no-such-image 2>&1 | FileCheck --check-prefix=IMAGE %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=7 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --object-bytes=24 2>&1 | FileCheck --check-prefix=LAYOUT %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --objects-per-thread=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --max-objects=0 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // The pool: a nonzero multiple of 16, at least one object, and room for every
 // thread's arguments, one object each; read's object needs a second object's
 // room (error 8 when the largest pool is the first), and gets it in a pool of
 // two.
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=0 2>&1 | FileCheck --check-prefix=POOL-ZERO %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=1032 2>&1 | FileCheck --check-prefix=LAYOUT %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=512 2>&1 | FileCheck --check-prefix=LAYOUT %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=2048 --num-threads=4 2>&1 | FileCheck --check-prefix=POOL-ARGUMENTS %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=512 2>&1 | FileCheck --check-prefix=POOL-ARGUMENTS %s
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=2048 --num-threads=4 --inputgen-data %t.four | FileCheck --check-prefix=FOUR-THREADS %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.nopool --pool-bytes=1024 --max-pool-bytes=1024 2>&1 | FileCheck --check-prefix=POOL %s
 // RUN: not test -e %t.nopool
 // RUN: %inputgen-gpu generate %t.generate --inputgen-data %t.pool --pool-bytes=2048 --int-min=1000 --int-max=1000 | FileCheck --check-prefix=THOUSAND %s
+// A replay reads --max-pool-bytes as the most a record may make it allocate.
+// RUN: %not %inputgen-gpu replay-checked %t.generate --inputgen-data %t.pool --max-pool-bytes=16 2>&1 | FileCheck --check-prefix=REPLAY-POOL %s
+// RUN: %not %inputgen-gpu replay %t.replay --inputgen-data %t.pool --max-pool-bytes=24 2>&1 | FileCheck --check-prefix=MAX-ZERO %s
+// RUN: %inputgen-gpu replay %t.replay --inputgen-data %t.pool --max-pool-bytes=1040 | FileCheck --check-prefix=REPLAY-THOUSAND %s
 // The largest pool: a nonzero multiple of 16, at least the pool.
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --max-pool-bytes=0 2>&1 | FileCheck --check-prefix=MAX-ZERO %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --max-pool-bytes=8200 2>&1 | FileCheck --check-prefix=LAYOUT %s
@@ -47,10 +51,10 @@
 // RUN: not test -e %t.small
 //
 // Running out of objects: no record, and an existing one is kept.
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.none --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.none --max-objects=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: not test -e %t.none
 // RUN: echo keep > %t.kept
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.kept --objects-per-thread=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.kept --max-objects=1 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: FileCheck --check-prefix=KEPT %s < %t.kept
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
@@ -59,14 +63,19 @@
 // IMAGE: failed to read image file
 // LAYOUT: invalid InputGen factory layout
 // POOL-ZERO: --pool-bytes must be a nonzero multiple of 16
-// POOL-ARGUMENTS: the pool of 2048 bytes cannot hold the arguments of 4 threads, one object of 1024 bytes each
+// POOL-ARGUMENTS: the pool of 512 bytes cannot hold the arguments' object of 1024 bytes
+// Every thread shares the one argument object, so four threads fit a pool of two
+// objects.
+// FOUR-THREADS: serialized input
+// REPLAY-POOL: its objects need a pool of 1040 bytes, more than the largest pool, 16 bytes; raise --max-pool-bytes
+// REPLAY-THOUSAND: replay result[0] = 1000
 // POOL: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 1024 bytes; raise --max-pool-bytes
 // MAX-ZERO: --max-pool-bytes must be a nonzero multiple of 16
 // INT-RANGE: invalid integer range: minimum 5 is above maximum 4
 // FLOAT-RANGE: invalid floating-point range
 // THOUSAND: result[0] = 1000
-// ONE: result[0] = 12
-// REPLAY-ONE: replay result[0] = 12
+// ONE: result[0] = 2
+// REPLAY-ONE: replay result[0] = 2
 // TEAMS: --num-teams takes X[,Y[,Z]], not '1,1,1,1'
 // THREADS: --num-threads takes X[,Y[,Z]], not '1,x'
 // REPEATED: --num-teams may be given only once

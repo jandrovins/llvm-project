@@ -5,7 +5,7 @@
 // CHECK: {{^}}result[0] =
 
 // RUN: %inputgen-gpu-build spmv -O1 %S/../apps/csr-spmv.c %t.csr-spmv.o1
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=7 %t.csr-spmv.o1.generate --inputgen-data=%t.csr-spmv.o1.record > %t.csr-spmv.o1.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=7 %t.csr-spmv.o1.generate --inputgen-data=%t.csr-spmv.o1.record > %t.csr-spmv.o1.gen
 // RUN: FileCheck %s < %t.csr-spmv.o1.gen
 // RUN: %inputgen-gpu replay-checked %t.csr-spmv.o1.generate --inputgen-data=%t.csr-spmv.o1.record > %t.csr-spmv.o1.replay
 // RUN: sed 's/^replay //' %t.csr-spmv.o1.replay > %t.csr-spmv.o1.normalized
@@ -13,7 +13,7 @@
 // RUN: cmp %t.csr-spmv.o1.gen.results %t.csr-spmv.o1.normalized
 
 // RUN: %inputgen-gpu-build spmv -O2 %S/../apps/csr-spmv.c %t.csr-spmv.o2
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=7 %t.csr-spmv.o2.generate --inputgen-data=%t.csr-spmv.o2.record > %t.csr-spmv.o2.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=7 %t.csr-spmv.o2.generate --inputgen-data=%t.csr-spmv.o2.record > %t.csr-spmv.o2.gen
 // RUN: FileCheck %s < %t.csr-spmv.o2.gen
 // RUN: %inputgen-gpu replay-checked %t.csr-spmv.o2.generate --inputgen-data=%t.csr-spmv.o2.record > %t.csr-spmv.o2.replay
 // RUN: sed 's/^replay //' %t.csr-spmv.o2.replay > %t.csr-spmv.o2.normalized
@@ -21,7 +21,7 @@
 // RUN: cmp %t.csr-spmv.o2.gen.results %t.csr-spmv.o2.normalized
 
 // RUN: %inputgen-gpu-build spmv -O3 %S/../apps/csr-spmv.c %t.csr-spmv.o3
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=7 %t.csr-spmv.o3.generate --inputgen-data=%t.csr-spmv.o3.record > %t.csr-spmv.o3.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=7 %t.csr-spmv.o3.generate --inputgen-data=%t.csr-spmv.o3.record > %t.csr-spmv.o3.gen
 // RUN: FileCheck %s < %t.csr-spmv.o3.gen
 // RUN: %inputgen-gpu replay-checked %t.csr-spmv.o3.generate --inputgen-data=%t.csr-spmv.o3.record > %t.csr-spmv.o3.replay
 // RUN: sed 's/^replay //' %t.csr-spmv.o3.replay > %t.csr-spmv.o3.normalized
@@ -29,7 +29,7 @@
 // RUN: cmp %t.csr-spmv.o3.gen.results %t.csr-spmv.o3.normalized
 
 // RUN: %inputgen-gpu-build pagerank -O1 %S/../apps/pagerank-pull.c %t.pagerank-pull.o1
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=6 %t.pagerank-pull.o1.generate --inputgen-data=%t.pagerank-pull.o1.record > %t.pagerank-pull.o1.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=6 %t.pagerank-pull.o1.generate --inputgen-data=%t.pagerank-pull.o1.record > %t.pagerank-pull.o1.gen
 // RUN: FileCheck %s < %t.pagerank-pull.o1.gen
 // RUN: %inputgen-gpu replay-checked %t.pagerank-pull.o1.generate --inputgen-data=%t.pagerank-pull.o1.record > %t.pagerank-pull.o1.replay
 // RUN: sed 's/^replay //' %t.pagerank-pull.o1.replay > %t.pagerank-pull.o1.normalized
@@ -37,7 +37,7 @@
 // RUN: cmp %t.pagerank-pull.o1.gen.results %t.pagerank-pull.o1.normalized
 
 // RUN: %inputgen-gpu-build pagerank -O2 %S/../apps/pagerank-pull.c %t.pagerank-pull.o2
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=6 %t.pagerank-pull.o2.generate --inputgen-data=%t.pagerank-pull.o2.record > %t.pagerank-pull.o2.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=6 %t.pagerank-pull.o2.generate --inputgen-data=%t.pagerank-pull.o2.record > %t.pagerank-pull.o2.gen
 // RUN: FileCheck %s < %t.pagerank-pull.o2.gen
 // RUN: %inputgen-gpu replay-checked %t.pagerank-pull.o2.generate --inputgen-data=%t.pagerank-pull.o2.record > %t.pagerank-pull.o2.replay
 // RUN: sed 's/^replay //' %t.pagerank-pull.o2.replay > %t.pagerank-pull.o2.normalized
@@ -45,7 +45,7 @@
 // RUN: cmp %t.pagerank-pull.o2.gen.results %t.pagerank-pull.o2.normalized
 
 // RUN: %inputgen-gpu-build pagerank -O3 %S/../apps/pagerank-pull.c %t.pagerank-pull.o3
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=6 %t.pagerank-pull.o3.generate --inputgen-data=%t.pagerank-pull.o3.record > %t.pagerank-pull.o3.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=6 %t.pagerank-pull.o3.generate --inputgen-data=%t.pagerank-pull.o3.record > %t.pagerank-pull.o3.gen
 // RUN: FileCheck %s < %t.pagerank-pull.o3.gen
 // RUN: %inputgen-gpu replay-checked %t.pagerank-pull.o3.generate --inputgen-data=%t.pagerank-pull.o3.record > %t.pagerank-pull.o3.replay
 // RUN: sed 's/^replay //' %t.pagerank-pull.o3.replay > %t.pagerank-pull.o3.normalized
@@ -53,7 +53,7 @@
 // RUN: cmp %t.pagerank-pull.o3.gen.results %t.pagerank-pull.o3.normalized
 
 // RUN: %inputgen-gpu-build multiply -O1 %S/../apps/sparse-matrix-vector.c %t.sparse-matrix-vector.o1
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --objects-per-thread=21 %t.sparse-matrix-vector.o1.generate --inputgen-data=%t.sparse-matrix-vector.o1.record > %t.sparse-matrix-vector.o1.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --max-objects=21 %t.sparse-matrix-vector.o1.generate --inputgen-data=%t.sparse-matrix-vector.o1.record > %t.sparse-matrix-vector.o1.gen
 // RUN: FileCheck %s < %t.sparse-matrix-vector.o1.gen
 // RUN: %inputgen-gpu replay-checked %t.sparse-matrix-vector.o1.generate --inputgen-data=%t.sparse-matrix-vector.o1.record > %t.sparse-matrix-vector.o1.replay
 // RUN: sed 's/^replay //' %t.sparse-matrix-vector.o1.replay > %t.sparse-matrix-vector.o1.normalized
@@ -61,7 +61,7 @@
 // RUN: cmp %t.sparse-matrix-vector.o1.gen.results %t.sparse-matrix-vector.o1.normalized
 
 // RUN: %inputgen-gpu-build multiply -O2 %S/../apps/sparse-matrix-vector.c %t.sparse-matrix-vector.o2
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --objects-per-thread=21 %t.sparse-matrix-vector.o2.generate --inputgen-data=%t.sparse-matrix-vector.o2.record > %t.sparse-matrix-vector.o2.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --max-objects=21 %t.sparse-matrix-vector.o2.generate --inputgen-data=%t.sparse-matrix-vector.o2.record > %t.sparse-matrix-vector.o2.gen
 // RUN: FileCheck %s < %t.sparse-matrix-vector.o2.gen
 // RUN: %inputgen-gpu replay-checked %t.sparse-matrix-vector.o2.generate --inputgen-data=%t.sparse-matrix-vector.o2.record > %t.sparse-matrix-vector.o2.replay
 // RUN: sed 's/^replay //' %t.sparse-matrix-vector.o2.replay > %t.sparse-matrix-vector.o2.normalized
@@ -69,7 +69,7 @@
 // RUN: cmp %t.sparse-matrix-vector.o2.gen.results %t.sparse-matrix-vector.o2.normalized
 
 // RUN: %inputgen-gpu-build multiply -O3 %S/../apps/sparse-matrix-vector.c %t.sparse-matrix-vector.o3
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --objects-per-thread=21 %t.sparse-matrix-vector.o3.generate --inputgen-data=%t.sparse-matrix-vector.o3.record > %t.sparse-matrix-vector.o3.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --max-objects=21 %t.sparse-matrix-vector.o3.generate --inputgen-data=%t.sparse-matrix-vector.o3.record > %t.sparse-matrix-vector.o3.gen
 // RUN: FileCheck %s < %t.sparse-matrix-vector.o3.gen
 // RUN: %inputgen-gpu replay-checked %t.sparse-matrix-vector.o3.generate --inputgen-data=%t.sparse-matrix-vector.o3.record > %t.sparse-matrix-vector.o3.replay
 // RUN: sed 's/^replay //' %t.sparse-matrix-vector.o3.replay > %t.sparse-matrix-vector.o3.normalized
@@ -149,7 +149,7 @@
 // RUN: cmp %t.nodal-accumulation.o3.gen.results %t.nodal-accumulation.o3.normalized
 
 // RUN: %inputgen-gpu-build lookup -O1 %S/../apps/cross-section-lookup.c %t.cross-section-lookup.o1
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 --int-min=1 --int-max=3 --float-min=0 %t.cross-section-lookup.o1.generate --inputgen-data=%t.cross-section-lookup.o1.record > %t.cross-section-lookup.o1.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192 --int-min=1 --int-max=3 --float-min=0 %t.cross-section-lookup.o1.generate --inputgen-data=%t.cross-section-lookup.o1.record > %t.cross-section-lookup.o1.gen
 // RUN: FileCheck %s < %t.cross-section-lookup.o1.gen
 // RUN: %inputgen-gpu replay-checked %t.cross-section-lookup.o1.generate --inputgen-data=%t.cross-section-lookup.o1.record > %t.cross-section-lookup.o1.replay
 // RUN: sed 's/^replay //' %t.cross-section-lookup.o1.replay > %t.cross-section-lookup.o1.normalized
@@ -157,7 +157,7 @@
 // RUN: cmp %t.cross-section-lookup.o1.gen.results %t.cross-section-lookup.o1.normalized
 
 // RUN: %inputgen-gpu-build lookup -O2 %S/../apps/cross-section-lookup.c %t.cross-section-lookup.o2
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 --int-min=1 --int-max=3 --float-min=0 %t.cross-section-lookup.o2.generate --inputgen-data=%t.cross-section-lookup.o2.record > %t.cross-section-lookup.o2.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192 --int-min=1 --int-max=3 --float-min=0 %t.cross-section-lookup.o2.generate --inputgen-data=%t.cross-section-lookup.o2.record > %t.cross-section-lookup.o2.gen
 // RUN: FileCheck %s < %t.cross-section-lookup.o2.gen
 // RUN: %inputgen-gpu replay-checked %t.cross-section-lookup.o2.generate --inputgen-data=%t.cross-section-lookup.o2.record > %t.cross-section-lookup.o2.replay
 // RUN: sed 's/^replay //' %t.cross-section-lookup.o2.replay > %t.cross-section-lookup.o2.normalized
@@ -165,7 +165,7 @@
 // RUN: cmp %t.cross-section-lookup.o2.gen.results %t.cross-section-lookup.o2.normalized
 
 // RUN: %inputgen-gpu-build lookup -O3 %S/../apps/cross-section-lookup.c %t.cross-section-lookup.o3
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 --int-min=1 --int-max=3 --float-min=0 %t.cross-section-lookup.o3.generate --inputgen-data=%t.cross-section-lookup.o3.record > %t.cross-section-lookup.o3.gen
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192 --int-min=1 --int-max=3 --float-min=0 %t.cross-section-lookup.o3.generate --inputgen-data=%t.cross-section-lookup.o3.record > %t.cross-section-lookup.o3.gen
 // RUN: FileCheck %s < %t.cross-section-lookup.o3.gen
 // RUN: %inputgen-gpu replay-checked %t.cross-section-lookup.o3.generate --inputgen-data=%t.cross-section-lookup.o3.record > %t.cross-section-lookup.o3.replay
 // RUN: sed 's/^replay //' %t.cross-section-lookup.o3.replay > %t.cross-section-lookup.o3.normalized

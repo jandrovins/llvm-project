@@ -39,7 +39,7 @@ static Factory factory() {
   FactoryConfig Config;
   Config.NumThreadsX = 2;
   Config.ObjectBytes = 64;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   auto F =
       createGenerationFactory(Config, {global("A", 1, 4), global("B", 4, 8)});
   assert(F);

@@ -3,13 +3,13 @@
 // of the result only if the program sees the pointer it stored, which the
 // initial relation of the field cannot give.
 // RUN: %inputgen-gpu-build pointer_stores -O0 %s %t.o0
-// RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --objects-per-thread=6 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --max-objects=6 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
-// RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --objects-per-thread=6 --inputgen-data=%t.o0.again
+// RUN: %inputgen-gpu generate --seed=0 %t.o0.generate --max-objects=6 --inputgen-data=%t.o0.again
 // RUN: cmp %t.o0.record %t.o0.again
 // RUN: %inputgen-gpu-build pointer_stores -O2 %s %t.o2
-// RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --objects-per-thread=6 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --max-objects=6 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu replay-checked %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 //

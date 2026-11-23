@@ -6,7 +6,7 @@
 // RUN: %inputgen-gpu replay-checked %t.memset.generate | FileCheck %S/../memset.c --check-prefix=REP
 //
 // RUN: %inputgen-gpu-build typed_copies -O2 %S/../typed-copies.c %t.copies
-// RUN: %inputgen-gpu generate --seed=0 --objects-per-thread=12 %t.copies.generate | FileCheck %S/../typed-copies.c --check-prefix=GEN
+// RUN: %inputgen-gpu generate --seed=0 --max-objects=12 %t.copies.generate | FileCheck %S/../typed-copies.c --check-prefix=GEN
 // RUN: %inputgen-gpu replay-checked %t.copies.generate | FileCheck %S/../typed-copies.c --check-prefix=REP
 //
 // RUN: %inputgen-gpu-build integer_pointer_fields -O0 %S/../integer-pointer-fields.c %t.fields

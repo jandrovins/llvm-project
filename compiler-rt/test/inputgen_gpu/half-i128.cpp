@@ -45,7 +45,7 @@ static FactoryConfig config(int64_t Min, int64_t Max) {
   Config.IntMin = Min;
   Config.IntMax = Max;
   Config.ObjectBytes = Fields * 16;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   return Config;
 }
 
@@ -149,7 +149,7 @@ static Factory halfFactory(double Min, double Max) {
   Config.FloatMin = Min;
   Config.FloatMax = Max;
   Config.ObjectBytes = HalfFields * 2;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   return make(Config);
 }
 
@@ -285,7 +285,7 @@ int main(int, char **Argv) {
     Config.NumTeamsX = 2;
     Config.NumThreadsX = 3;
     Config.ObjectBytes = 48;
-    Config.ObjectsPerThread = Slots;
+    Config.MaxObjects = Slots;
     Factory F = make(Config);
     for (unsigned I = 0; I < 6; ++I) {
       Team = I / 3;

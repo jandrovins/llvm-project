@@ -1,5 +1,5 @@
-// Hinted generation depends on the seed, thread, field and interval, rather
-// than the order of disjoint reads. Check complete records, then replay with
+// Hinted generation depends on the seed, field and interval, rather than the
+// order of disjoint reads or the thread: every thread shares the objects. Check complete records, then replay with
 // different hints and generation options. No pass policy is pinned here.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
@@ -99,10 +99,11 @@ int main(int, char **Argv) {
     Header->FloatMin = Header->FloatMax = 1000;
     assert(run(Replay, 5, true) == Expected);
 
-    // Hinted and unhinted fields use the same per-thread seed convention,
-    // including unsigned seed wraparound.
-    auto One =
-        createGenerationFactory({1, 1, 128, 2, Seed + 5, -10, 20, -4, 4});
+    // Hinted and unhinted fields use the same seed in every thread: thread 5
+    // reads what the only thread of a one-thread launch reads.
+    for (unsigned I = 1; I < 6; ++I)
+      assert(Expected[I] == Expected[0]);
+    auto One = createGenerationFactory({1, 1, 128, 2, Seed, -10, 20, -4, 4});
     assert(One);
     Factory Last = std::move(One).value();
     Team = Thread = 0;

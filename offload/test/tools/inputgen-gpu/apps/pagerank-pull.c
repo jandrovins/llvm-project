@@ -4,32 +4,33 @@
 // divided by that neighbour's out-degree. Written from scratch for this test.
 //
 // RUN: %inputgen-gpu-build pagerank -O0 %s %t
-// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-threads=4 --objects-per-thread=6 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
-// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=4 --objects-per-thread=6
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-threads=4 --max-objects=6 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu replay %t.replay --max-objects=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=4 --max-objects=6
 // RUN: cmp %t.inputgen %t.again
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
 // Each thread's result for seed 0, as generated and replayed. The values are
-// what seed 0 gives, not derived by hand.
+// what seed 0 gives, not derived by hand. Every thread shares the graph; vertex
+// 1 has a neighbour of out-degree 0, so its rank is -inf, in every mode.
 //
 // GENERATE: {{^}}result[0] = 0.38392857142857145{{$}}
-// GENERATE-NEXT: {{^}}result[1] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 32.24939903846154{{$}}
-// GENERATE-NEXT: {{^}}result[4] = 0.6805245535714286{{$}}
-// GENERATE-NEXT: {{^}}result[5] = -2.9095052083333335{{$}}
-// GENERATE-NEXT: {{^}}result[6] = 75.212053571428569{{$}}
+// GENERATE-NEXT: {{^}}result[1] = -inf{{$}}
+// GENERATE-NEXT: {{^}}result[2] = -1.7887276785714288{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 2.0186941964285716{{$}}
+// GENERATE-NEXT: {{^}}result[4] = 2.4380580357142856{{$}}
+// GENERATE-NEXT: {{^}}result[5] = -1.7887276785714288{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 0.38392857142857145{{$}}
 // GENERATE-NEXT: {{^}}result[7] = 0{{$}}
 //
 // REPLAY: {{^}}replay result[0] = 0.38392857142857145{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 32.24939903846154{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = 0.6805245535714286{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = -2.9095052083333335{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = 75.212053571428569{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = -inf{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = -1.7887276785714288{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 2.0186941964285716{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = 2.4380580357142856{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = -1.7887276785714288{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 0.38392857142857145{{$}}
 // REPLAY-NEXT: {{^}}replay result[7] = 0{{$}}
 
 #include "gpu-thread-id.h"

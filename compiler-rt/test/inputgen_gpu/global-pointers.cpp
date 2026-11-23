@@ -1,7 +1,7 @@
 // Global (AS1) accesses and pointers. The pass gives the callbacks the generic
 // address of a global access, so the address alone decides what is checked: a
-// global access past an object's end grows it, and one before its start is
-// error 3, as a generic access is. A pointer field loaded as a
+// global access past an object's end is error 9, asking for larger objects,
+// and one before its start is error 3, as a generic access is. A pointer field loaded as a
 // global pointer (value kind 5) gets its object on first touch, in both modes,
 // written in the global form, which on the host is the address itself; the
 // field then holds that pointer for any later load.
@@ -47,7 +47,7 @@ int main(int, char **Argv) {
   const std::string Path = Argv[1];
   FactoryConfig Config;
   Config.ObjectBytes = ObjectBytes;
-  Config.ObjectsPerThread = 3;
+  Config.MaxObjects = 3;
 
   auto G = createGenerationFactory(Config);
   assert(G);
@@ -60,21 +60,21 @@ int main(int, char **Argv) {
   Factory Replay = std::move(R).value();
   program(Replay);
 
-  // A global access past an object's end grows it, and one before its start
-  // is error 3, as for a generic access.
-  G = createGenerationFactory(Config);
-  assert(G);
-  F = std::move(G).value();
-  char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
-  char *Object1 = loadPointer(A, INPUTGEN_GPU_VALUE_GLOBAL_POINTER);
-  void *Grown = __ig_pre_load(Object1 + ObjectBytes, 1, 4, 4,
-                              INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX);
-  assert(!__ig_error_pending() &&
-         Grown == objectData(F.data(), 0, 1) + ObjectBytes);
-  __ig_pre_load(Object1 - 4, 1, 4, 4, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN,
-                INT64_MAX);
-  auto Results = inspectThreadResults(F);
-  assert(Results &&
-         Results.value()[0].ErrorCode == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+  // A global access past an object's end is error 9, recording the end it
+  // needs, and one before its start is error 3, as for a generic access.
+  for (bool Past : {true, false}) {
+    G = createGenerationFactory(Config);
+    assert(G);
+    F = std::move(G).value();
+    char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+    char *Object1 = loadPointer(A, INPUTGEN_GPU_VALUE_GLOBAL_POINTER);
+    __ig_pre_load(Past ? Object1 + ObjectBytes : Object1 - 4, 1, 4, 4,
+                  INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX);
+    auto Results = inspectThreadResults(F);
+    assert(Results && Results.value()[0].ErrorCode ==
+                          (Past ? INPUTGEN_GPU_FACTORY_ERROR_OBJECT
+                                : INPUTGEN_GPU_FACTORY_ERROR_ACCESS));
+    assert(!Past || neededObjectBytes(F) == ObjectBytes + 4);
+  }
   return 0;
 }

@@ -3,11 +3,11 @@
 // Sparse matrix-vector multiply already checks this path at -O0.
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // RUN: %inputgen-gpu-build lookup -O0 %S/../apps/cross-section-lookup.c %t.lookup
-// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 %t.lookup.generate | FileCheck %S/../apps/cross-section-lookup.c --check-prefix=GENERATE
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192 %t.lookup.generate | FileCheck %S/../apps/cross-section-lookup.c --check-prefix=GENERATE
 // RUN: %inputgen-gpu replay-checked %t.lookup.generate | FileCheck %S/../apps/cross-section-lookup.c --check-prefix=REPLAY
 //
 // RUN: %inputgen-gpu-build spmv -O0 %S/../apps/csr-spmv.c %t.spmv
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=7 %t.spmv.generate | FileCheck %S/../apps/csr-spmv.c --check-prefix=GENERATE
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=7 %t.spmv.generate | FileCheck %S/../apps/csr-spmv.c --check-prefix=GENERATE
 // RUN: %inputgen-gpu replay-checked %t.spmv.generate | FileCheck %S/../apps/csr-spmv.c --check-prefix=REPLAY
 //
 // RUN: %inputgen-gpu-build histogram -O0 %S/../apps/histogram-bytes.c %t.histogram
@@ -19,7 +19,7 @@
 // RUN: %inputgen-gpu replay-checked %t.accumulate.generate | FileCheck %S/../apps/nodal-accumulation.c --check-prefix=REPLAY
 //
 // RUN: %inputgen-gpu-build pagerank -O0 %S/../apps/pagerank-pull.c %t.pagerank
-// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --objects-per-thread=6 %t.pagerank.generate | FileCheck %S/../apps/pagerank-pull.c --check-prefix=GENERATE
+// RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=4 --max-objects=6 %t.pagerank.generate | FileCheck %S/../apps/pagerank-pull.c --check-prefix=GENERATE
 // RUN: %inputgen-gpu replay-checked %t.pagerank.generate | FileCheck %S/../apps/pagerank-pull.c --check-prefix=REPLAY
 //
 // RUN: %inputgen-gpu-build stencil -O0 %S/../apps/stencil-2d.c %t.stencil

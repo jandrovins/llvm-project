@@ -11,6 +11,7 @@
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "Inputs/launch.h"
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -47,11 +48,6 @@ static void storeInteger(char *Field, uint64_t Value, int64_t Size) {
       __ig_pre_store(Field, 0, Size, Size, INPUTGEN_GPU_VALUE_INTEGER);
   if (!__ig_error_pending())
     std::memcpy(Checked, &Value, Size);
-}
-
-static InputGenGPUFactorySliceHeader *slice(Factory &F) {
-  return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(3, 0));
 }
 
 // Runs the program on a prepared factory; the same in both modes.
@@ -94,7 +90,7 @@ static void program(Factory &F) {
 
   assert(!__ig_error_pending());
   // Only the two relation loads reserved objects.
-  assert(slice(F)->ObjectCount == 3);
+  assert(objectCount(F) == 3);
 }
 
 // A field only partly written, then read as a pointer, is a type error in
@@ -111,8 +107,8 @@ static void checkTypeErrors() {
       loadInteger(A);
     assert(!__ig_error_pending());
     loadPointer(A);
-    assert(slice(F)->Error == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
-    assert(slice(F)->ObjectCount == 1);
+    assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_TYPE);
+    assert(objectCount(F) == 1);
   }
 }
 

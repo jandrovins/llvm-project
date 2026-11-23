@@ -33,7 +33,7 @@ static FactoryConfig range(int64_t Min, int64_t Max, uint64_t Seed = 3) {
   Config.IntMin = Min;
   Config.IntMax = Max;
   Config.ObjectBytes = Fields * 8;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   return Config;
 }
 

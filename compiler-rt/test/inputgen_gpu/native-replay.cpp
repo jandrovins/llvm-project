@@ -1,6 +1,6 @@
 // The replay image runs the program's own code, with no callbacks. Its setup
 // kernel first writes every recorded pointer field, and its entry kernel then
-// prepares the slice, runs the program and stores the result. This runs the
+// prepares each thread's result slot, runs the program and stores the result. This runs the
 // three runtime functions those kernels call on the host, for both targets,
 // with only the hardware register reads substituted: a pointer graph generated
 // through the callbacks is recorded, set up in another allocation, and read
@@ -27,25 +27,25 @@ static unsigned Thread;
 extern "C" unsigned inputgen_test_team() { return 0; }
 extern "C" unsigned inputgen_test_thread() { return Thread; }
 
-// One team of two threads, seven 64-byte objects each.
+// One team of two threads sharing seven 64-byte objects.
 static constexpr uint64_t ObjectBytes = 64, Slots = 7, Threads = 2;
-// The factory header (120 bytes, padded to 128), then each slice: its 48-byte
-// header and a 32-byte table row per object after the first, padded to 16.
-static constexpr uint64_t HeaderBytes = 128, SliceHeaderBytes = 48,
+// The factory header (120 bytes, padded to 128), the 64-byte launch state, a
+// 32-byte result slot per thread, then a 32-byte table row per object after
+// the first, padded to 16.
+static constexpr uint64_t HeaderBytes = 128, LaunchBytes = 64, SlotBytes = 32,
                           RowBytes = 32;
-static constexpr uint64_t SliceBytes =
-    (SliceHeaderBytes + RowBytes * (Slots - 1) + 15) & ~uint64_t(15);
-// The pool follows the slices. A generation's pool is by default the thread
-// count times max(Slots, 6) objects; a replay's holds exactly the recorded
-// objects, thread after thread: object 0 in 16 bytes for its 8 bytes of
-// arguments, then every other object at its 64 bytes.
-static constexpr uint64_t PoolAt = HeaderBytes + Threads * SliceBytes;
-static constexpr uint64_t GeneratedPoolBytes = Threads * Slots * ObjectBytes;
-static constexpr uint64_t ThreadObjectBytes = 16 + (Slots - 1) * ObjectBytes;
+static constexpr uint64_t SlotsAt = HeaderBytes + LaunchBytes;
+static constexpr uint64_t PoolAt =
+    (SlotsAt + Threads * SlotBytes + RowBytes * (Slots - 1) + 15) &
+    ~uint64_t(15);
+// A generation's pool is by default 16 objects; a replay's holds exactly the
+// recorded objects: object 0 in 16 bytes for its 8 bytes of arguments, then
+// every other object at its 64 bytes.
+static constexpr uint64_t GeneratedPoolBytes = 16 * ObjectBytes;
+static constexpr uint64_t ReplayPoolBytes = 16 + (Slots - 1) * ObjectBytes;
 
-static uint64_t objectAt(unsigned ThreadIndex, unsigned Object) {
-  return PoolAt + ThreadIndex * ThreadObjectBytes +
-         (Object ? 16 + (Object - 1) * ObjectBytes : 0);
+static uint64_t objectAt(unsigned Object) {
+  return PoolAt + (Object ? 16 + (Object - 1) * ObjectBytes : 0);
 }
 
 // How the program reaches memory: through the callbacks, as the generate image
@@ -113,13 +113,24 @@ template <class Memory> static int64_t program(char *Arguments) {
   return Sum;
 }
 
-// The recorded pointer fields of one thread, as {object, offset, target}.
+// The recorded pointer fields of the launch, as {object, offset, target}.
 static constexpr unsigned Fields[][3] = {{0, 0, 1}, {1, 0, 2},  {1, 8, 3},
                                          {3, 0, 4}, {1, 17, 5}, {1, 32, 6}};
 
-static InputGenGPUFactorySliceHeader *slice(uint8_t *Device, unsigned Index) {
-  return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      Device + HeaderBytes + Index * SliceBytes);
+static InputGenGPUResultSlot *slot(uint8_t *Device, unsigned Index) {
+  return reinterpret_cast<InputGenGPUResultSlot *>(Device + SlotsAt +
+                                                   Index * SlotBytes);
+}
+
+static uint32_t launchError(uint8_t *Device) {
+  uint64_t Word;
+  std::memcpy(&Word, Device + HeaderBytes + 8, 8);
+  return uint32_t(Word);
+}
+
+static InputGenGPUFactoryPointerRelation *relations(uint8_t *Device) {
+  return reinterpret_cast<InputGenGPUFactoryPointerRelation *>(
+      Device + SlotsAt + Threads * SlotBytes);
 }
 
 int main(int, char **Argv) {
@@ -129,6 +140,8 @@ int main(int, char **Argv) {
                                     /*IntMax=*/1000});
   assert(G && G.value().size() == PoolAt + 3 * GeneratedPoolBytes);
   Factory Generated = std::move(G).value();
+  // The threads share the objects: thread 1 reads the field at 32 that thread
+  // 0 overwrote, so their results differ.
   int64_t Expected[Threads];
   for (Thread = 0; Thread < Threads; ++Thread) {
     char *A = static_cast<char *>(__ig_prepare_thread(Generated.data(), 8));
@@ -141,7 +154,7 @@ int main(int, char **Argv) {
 
   auto R = createReplayFactory(Argv[1]);
   assert(R && !checkNativeReplay(R.value()) &&
-         R.value().size() == PoolAt + 3 * Threads * ThreadObjectBytes);
+         R.value().size() == PoolAt + 3 * ReplayPoolBytes);
   Factory Replay = std::move(R).value();
 
   // The device's copy is another allocation, so no address in it can be one
@@ -150,34 +163,38 @@ int main(int, char **Argv) {
   uint8_t *Device = reinterpret_cast<uint8_t *>(Allocation.data());
   std::memcpy(Device, Replay.data(), Replay.size());
 
-  // Setup writes each recorded field of its own thread's slice and nothing
-  // else: no other byte, no other slice, and no slice is marked prepared.
+  // Setup writes each recorded field of the launch, in thread 0 alone, and
+  // nothing else: no other byte, and no slot is marked prepared. Thread 1
+  // writes nothing.
   std::vector<uint8_t> After(Replay.data(), Replay.data() + Replay.size());
-  for (Thread = 0; Thread < Threads; ++Thread) {
-    for (auto &Field : Fields) {
-      uint8_t *Target = Device + objectAt(Thread, Field[2]);
-      std::memcpy(&After[objectAt(Thread, Field[0]) + Field[1]], &Target, 8);
-    }
-    __ig_write_pointer_fields(Device);
-    assert(std::memcmp(Device, After.data(), After.size()) == 0);
-    assert(!slice(Device, Thread)->Prepared);
+  for (auto &Field : Fields) {
+    uint8_t *Target = Device + objectAt(Field[2]);
+    std::memcpy(&After[objectAt(Field[0]) + Field[1]], &Target, 8);
   }
+  Thread = 1;
+  __ig_write_pointer_fields(Device);
+  assert(std::memcmp(Device, Replay.data(), Replay.size()) == 0);
+  Thread = 0;
+  __ig_write_pointer_fields(Device);
+  assert(std::memcmp(Device, After.data(), After.size()) == 0);
+  for (unsigned I = 0; I < Threads; ++I)
+    assert(!slot(Device, I)->Prepared);
   // A thread the factory does not describe writes nothing.
   Thread = Threads;
   __ig_write_pointer_fields(Device);
   assert(std::memcmp(Device, After.data(), After.size()) == 0);
 
-  // The entry kernel's part: prepare each slice, run the program directly on
-  // the memory, and store its result with nothing but the slice, even after
+  // The entry kernel's part: prepare each slot, run the program directly on
+  // the memory, and store its result with nothing but the slot, even after
   // the unchecked program overwrote the factory header.
   void *Slices[Threads];
   int64_t Results[Threads];
   for (Thread = 0; Thread < Threads; ++Thread) {
     char *A =
         static_cast<char *>(__ig_prepare_replay(Device, 8, &Slices[Thread]));
-    assert(A == reinterpret_cast<char *>(Device) + objectAt(Thread, 0));
-    assert(Slices[Thread] == slice(Device, Thread) &&
-           slice(Device, Thread)->Prepared);
+    assert(A == reinterpret_cast<char *>(Device) + objectAt(0));
+    assert(Slices[Thread] == slot(Device, Thread) &&
+           slot(Device, Thread)->Prepared);
     Results[Thread] = program<Plain>(A);
     assert(Results[Thread] == Expected[Thread]);
   }
@@ -202,21 +219,21 @@ int main(int, char **Argv) {
     std::memcpy(Device, Again.value().data(), Again.value().size());
   };
   Fresh();
-  inputgenGPURelations(slice(Device, 0))[1].TargetOffset = 12;
+  relations(Device)[1].TargetOffset = 12;
   __ig_write_pointer_fields(Device);
   uint8_t *Written;
-  std::memcpy(&Written, Device + objectAt(0, 1), 8);
-  assert(Written == Device + objectAt(0, 2) + 12);
+  std::memcpy(&Written, Device + objectAt(1), 8);
+  assert(Written == Device + objectAt(2) + 12);
 
   // What stops the entry kernel before the program runs. Another argument size
   // is error 1, as in checked replay.
   void *Unused = nullptr;
   Fresh();
   assert(!__ig_prepare_replay(Device, 16, &Unused));
-  assert(slice(Device, 0)->Prepared &&
-         slice(Device, 0)->Error == INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
+  assert(slot(Device, 0)->Prepared &&
+         launchError(Device) == INPUTGEN_GPU_FACTORY_ERROR_LAYOUT);
   // Hardware IDs outside the geometry, another factory version and a factory
-  // that is not a replay one leave the slice untouched, so that the host
+  // that is not a replay one leave the slot untouched, so that the host
   // rejects it as one no thread reached. Setup then writes nothing either.
   Fresh();
   Unused = nullptr;

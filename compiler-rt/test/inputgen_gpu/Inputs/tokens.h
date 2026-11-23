@@ -8,25 +8,25 @@
 #include "inputgen_gpu_runtime_internal.h"
 #include <cstdint>
 
-// The token of Offset in object K of the slice whose object 0's token is
-// Object0: ids of one slice are consecutive.
+// The token of Offset in object K of the launch whose object 0's token is
+// Object0: the launch's object ids are consecutive.
 inline char *objectToken(void *Object0, uint64_t K, int64_t Offset = 0) {
   return static_cast<char *>(Object0) +
          (K << (INPUTGEN_GPU_POINTER_OFFSET_BITS + 3)) + Offset;
 }
 
-// The real address of Offset in object K of thread Thread of the factory at
-// Factory, where the thread's table places the object in the pool.
+// The real address of Offset in object K of the factory at Factory, where its
+// fixed place in the pool is. Every thread shares the objects, so Thread does
+// not matter; it names the thread a test runs as.
 inline char *objectData(void *Factory, uint32_t Thread, uint32_t K,
                         uint64_t Offset = 0) {
+  (void)Thread;
   auto *Header = static_cast<InputGenGPUFactoryHeader *>(Factory);
-  auto *Slice = reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      static_cast<char *>(Factory) +
-      inputgenGPUSliceOffset(Header->ObjectsPerThread, Thread));
   return static_cast<char *>(Factory) +
-         inputgenGPUPoolOffset(Header->ObjectsPerThread,
-                               Header->NumGPUThreads) +
-         inputgenGPUObjectBase(Slice, K) + Offset;
+         inputgenGPUPoolOffset(Header->NumGPUThreads, Header->MaxObjects) +
+         inputgenGPUObjectBase(Header->ArgumentReservation,
+                               Header->ObjectBytes, K) +
+         Offset;
 }
 
 // How far an object byte's mask is from it, and its saved input twice as far:
@@ -36,8 +36,8 @@ inline uint64_t maskDistance(void *Factory) {
 }
 
 // The real address a token stands for, checked as the program's own accesses
-// are: a store of no bytes resolves it and changes nothing. Call it in the
-// thread the token belongs to, after __ig_prepare_thread.
+// are: a store of no bytes resolves it and changes nothing. Call it after
+// __ig_prepare_thread.
 inline void *realAddress(void *Token) {
   return __ig_pre_store(Token, 0, 0, 1, INPUTGEN_GPU_VALUE_INTEGER);
 }

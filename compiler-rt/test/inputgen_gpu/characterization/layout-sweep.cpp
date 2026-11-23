@@ -1,6 +1,7 @@
-// Observe every slice and object address independently of the offset helpers,
-// through the real addresses the runtime gives for its tokens.
-// Use sizeof so a versioned header change does not freeze the old layout.
+// Observe every object address and each thread's result slot independently of
+// the offset helpers, through the real addresses the runtime gives for its
+// tokens. Use sizeof so a versioned header change does not freeze the old
+// layout.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -22,83 +23,88 @@ static unsigned Team, Thread;
 extern "C" unsigned inputgen_test_team() { return Team; }
 extern "C" unsigned inputgen_test_thread() { return Thread; }
 
-static void checkSlices(Factory &F) {
+static void checkLaunch(Factory &F) {
   const auto &C = F.Config;
-  const uint64_t RelationsBytes =
-      (C.ObjectsPerThread - 1) * sizeof(InputGenGPUFactoryPointerRelation);
-  // Slices and the pool start 16-byte aligned (version 16): a slice is its
-  // header and table, and the pool, after the last slice, has three regions
-  // of PoolBytes. A generation's pool is by default the thread count times the
-  // larger of 6 and ObjectsPerThread, times ObjectBytes, and starts with an
-  // ObjectBytes block for each thread's object 0; the other objects follow, in
-  // the order threads take them. A replay's pool holds exactly the recorded
-  // objects, thread after thread: object 0 in 16 bytes for its 8 bytes of
+  // The launch state and the pool start 16-byte aligned (version 17): the
+  // header, the launch state, a result slot per thread and a table row per
+  // object after the first, then the pool's three regions of PoolBytes. A
+  // generation's pool is by default 16 objects of ObjectBytes and starts with
+  // ObjectBytes for object 0, which every thread shares; the other objects
+  // follow in the order their pointers are first loaded. A replay's pool holds
+  // exactly the recorded objects: object 0 in 16 bytes for its 8 bytes of
   // arguments, then each other object at ObjectBytes.
-  const uint64_t SliceBytes =
-      (sizeof(InputGenGPUFactorySliceHeader) + RelationsBytes + 15) & ~15ull;
-  const uint64_t SlicesAt = (sizeof(InputGenGPUFactoryHeader) + 15) & ~15ull;
   const unsigned Count = C.NumTeamsX * C.NumThreadsX;
-  const uint32_t N = C.ObjectsPerThread;
+  const uint32_t N = C.MaxObjects;
+  const uint64_t SlotsAt = ((sizeof(InputGenGPUFactoryHeader) + 15) & ~15ull) +
+                           sizeof(InputGenGPULaunchState);
+  const uint64_t PoolAt =
+      (SlotsAt + Count * sizeof(InputGenGPUResultSlot) +
+       (N - 1) * sizeof(InputGenGPUFactoryPointerRelation) + 15) &
+      ~15ull;
   const bool Replay = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data())
                           ->Mode == INPUTGEN_MODE_REPLAY;
-  const uint64_t ThreadBytes = 16 + (N - 1) * C.ObjectBytes;
   const uint64_t PoolBytes =
-      Replay ? Count * ThreadBytes
-             : Count * (N > 6 ? N : 6) * C.ObjectBytes;
+      Replay ? 16 + (N - 1) * C.ObjectBytes : 16 * C.ObjectBytes;
   assert(C.PoolBytes == PoolBytes);
-  // Where object J of thread I starts in the pool, and its size.
-  auto Place = [&](uint64_t I, uint64_t J) -> uint64_t {
+  // Where object J starts in the pool.
+  auto Place = [&](uint64_t J) -> uint64_t {
     if (Replay)
-      return I * ThreadBytes + (J ? 16 + (J - 1) * C.ObjectBytes : 0);
-    return J ? (Count + I * (N - 1) + J - 1) * C.ObjectBytes
-             : I * C.ObjectBytes;
+      return J ? 16 + (J - 1) * C.ObjectBytes : 0;
+    return J * C.ObjectBytes;
   };
-  const uint64_t Object0Bytes = Replay ? 16 : C.ObjectBytes;
-  uint8_t *const Pool = F.data() + SlicesAt + Count * SliceBytes;
-  assert(F.size() == SlicesAt + Count * SliceBytes + 3 * PoolBytes);
-  // The pool hands out blocks to every thread from one cursor in the factory
-  // header, the only header word a thread's work changes.
-  const size_t CursorAt = offsetof(InputGenGPUFactoryHeader, PoolTop);
-  std::vector<uint8_t *> LastBytes;
+  uint8_t *const Pool = F.data() + PoolAt;
+  assert(F.size() == PoolAt + 3 * PoolBytes);
+  // Each thread writes its own byte of the last object, counted from its end,
+  // when the object has room for one per thread.
+  const uint64_t LastBytes = N == 1 ? 8 : C.ObjectBytes;
+  const bool Own = Count <= LastBytes;
+  std::vector<uint8_t *> Mine;
   for (unsigned I = 0; I < Count; ++I) {
     Team = I / C.NumThreadsX;
     Thread = I % C.NumThreadsX;
-    uint8_t *Start =
-        F.data() + SlicesAt + I * SliceBytes;
-    // Preparing this slice cannot clobber the header or an earlier slice.
-    const std::vector<uint8_t> Before(F.data(), Start);
+    // Preparing a thread changes nothing but its own result slot.
+    const std::vector<uint8_t> Before(F.data(), F.data() + F.size());
     auto *Object = static_cast<uint8_t *>(__ig_prepare_thread(F.data(), 8));
+    std::vector<uint8_t> Now(F.data(), F.data() + F.size());
+    const uint64_t SlotAt = SlotsAt + I * sizeof(InputGenGPUResultSlot);
+    std::memcpy(&Now[SlotAt], &Before[SlotAt], sizeof(InputGenGPUResultSlot));
+    // The first thread sets the launch's argument size.
+    if (!I && !Replay) {
+      const uint64_t ArgumentsAt =
+          SlotsAt - sizeof(InputGenGPULaunchState) +
+          offsetof(InputGenGPULaunchState, ArgumentBytes);
+      std::memcpy(&Now[ArgumentsAt], &Before[ArgumentsAt], 8);
+    }
+    assert(Now == Before);
     auto Real = [](uint8_t *Token) {
       return static_cast<uint8_t *>(realAddress(Token));
     };
-    assert(Real(Object) == Pool + Place(I, 0) &&
+    assert(Real(Object) == Pool + Place(0) &&
            (uintptr_t)(Real(Object) - F.data()) % 16 == 0);
-    for (unsigned J = 1; J < C.ObjectsPerThread; ++J) {
+    for (unsigned J = 1; J < N; ++J) {
       auto *Next = *static_cast<uint8_t **>(__ig_pre_load(
           Object, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN, INT64_MAX));
-      assert(Real(Next) == Pool + Place(I, J));
+      assert(Real(Next) == Pool + Place(J));
       Object = Next;
     }
-    assert(Real(Object) + (N == 1 ? Object0Bytes : C.ObjectBytes) <=
-           Pool + PoolBytes);
-    uint8_t *Last = Object + (C.ObjectsPerThread == 1 ? 8 : C.ObjectBytes) - 1;
-    assert(*static_cast<uint8_t *>(__ig_pre_load(Last, 0, 1, 1,
-                                                 INPUTGEN_GPU_VALUE_INTEGER,
-                                                 INT64_MIN, INT64_MAX)) <= 16);
-    *static_cast<uint8_t *>(
-        __ig_pre_store(Last, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) = 40 + I;
-    LastBytes.push_back(Last);
+    assert(Real(Object) + LastBytes <= Pool + PoolBytes);
+    if (Own) {
+      uint8_t *Byte = Object + LastBytes - 1 - I;
+      assert(*static_cast<uint8_t *>(
+                 __ig_pre_load(Byte, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER,
+                               INT64_MIN, INT64_MAX)) <= 16);
+      *static_cast<uint8_t *>(
+          __ig_pre_store(Byte, 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER)) = 40 + I;
+      Mine.push_back(Byte);
+    }
     assert(!__ig_error_pending());
-    std::vector<uint8_t> Now(F.data(), Start);
-    std::memcpy(&Now[CursorAt], &Before[CursorAt], sizeof(uint64_t));
-    assert(Now == Before);
   }
-  // Distinct slices remain distinct after all other slices have been used.
-  for (unsigned I = 0; I < Count; ++I) {
+  // Each thread's byte keeps its value after every other thread has written.
+  for (unsigned I = 0; I < Mine.size(); ++I) {
     Team = I / C.NumThreadsX;
     Thread = I % C.NumThreadsX;
     assert(*static_cast<uint8_t *>(
-               __ig_pre_load(LastBytes[I], 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER,
+               __ig_pre_load(Mine[I], 0, 1, 1, INPUTGEN_GPU_VALUE_INTEGER,
                              INT64_MIN, INT64_MAX)) == 40 + I);
     assert(!__ig_error_pending());
   }
@@ -117,12 +123,12 @@ int main(int, char **Argv) {
               {Teams, Threads, ObjectBytes, Slots, /*Seed=*/0});
           assert(G);
           Factory F = std::move(G).value();
-          checkSlices(F);
+          checkLaunch(F);
           assert(!writeGenerationRecord(Argv[1], F));
           auto R = createReplayFactory(Argv[1]);
           assert(R);
           Factory Replay = std::move(R).value();
-          checkSlices(Replay);
+          checkLaunch(Replay);
         }
 
   // Invalid geometry must be rejected before attempting a large allocation.

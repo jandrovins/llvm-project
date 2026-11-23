@@ -67,9 +67,9 @@ int main(int, char **Argv) {
   assert(R);
   Replay = std::move(R).value();
   A = static_cast<char *>(__ig_prepare_thread(Replay.data(), 16));
-  // The generated store was not input: replay must perform it again.
-  readByte(A + 8);
-  checkError(Replay, INPUTGEN_GPU_FACTORY_ERROR_REPLAY);
+  // The generated store wrote the byte first: the record keeps it with 0 as
+  // its initial value, which a read before the store reads.
+  assert(readByte(A + 8) == 0 && !__ig_error_pending());
 
   A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   readByte(A + 9);

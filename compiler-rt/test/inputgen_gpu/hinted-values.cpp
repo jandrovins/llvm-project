@@ -28,7 +28,7 @@ constexpr int64_t NoMin = INT64_MIN, NoMax = INT64_MAX;
 
 static Factory makeFactory(FactoryConfig Config) {
   Config.ObjectBytes = ObjectBytes;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   auto G = createGenerationFactory(Config);
   assert(G);
   return std::move(G).value();
@@ -280,14 +280,13 @@ static void overlapTrace(char *A, bool Store, int64_t First, int64_t Second) {
 }
 
 static void overlaps(const std::string &Path) {
-  const char In = INPUTGEN_GPU_BYTE_INPUT, Out = INPUTGEN_GPU_BYTE_NOT_INPUT,
-             Unseen = INPUTGEN_GPU_BYTE_UNSEEN;
+  const char In = INPUTGEN_GPU_BYTE_INPUT, Written = INPUTGEN_GPU_BYTE_WRITTEN;
   for (bool Store : {false, true}) {
     FactoryConfig Config;
     Factory F = makeFactory(Config);
     char *A = prepare(F);
     overlapTrace(A, Store, 7, 1);
-    checkMasks(F, {In, Store ? Out : In, In, In});
+    checkMasks(F, {In, Store ? Written : In, In, In});
     // Input bytes are what the record keeps.
     assert(data(F)[2 * maskDistance(F.data())] == 1 &&
            data(F)[2 * maskDistance(F.data()) + 2] == 7);
@@ -295,8 +294,9 @@ static void overlaps(const std::string &Path) {
     // Replay with conflicting hints reads the same bytes from the record.
     Factory R = replay(F, Path + (Store ? ".store" : ".read"));
     char *B = prepare(R);
-    // The record holds input bytes only; the store supplies byte 1 again.
-    checkMasks(R, {In, Store ? Unseen : In, In, In});
+    // The record keeps a byte the store wrote first, with 0 as its initial
+    // value; the store supplies it again.
+    checkMasks(R, {In, Store ? Written : In, In, In});
     unsigned char Seen[4];
     if (Store)
       writeByte(B + 1, 0x55);

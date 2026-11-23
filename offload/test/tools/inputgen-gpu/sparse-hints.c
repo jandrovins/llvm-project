@@ -2,7 +2,8 @@
 // with default options, the candidates hint makes the generated values take
 // every case and the default over seeds 0 to 4 of a 2x2 launch, at -O0 and
 // -O2, and each record replays to the results it generated. Without hints the
-// default range, 0 to 16, never reaches 500 or 9000.
+// default range, 0 to 16, never reaches 500 or 9000. Every thread shares the
+// argument, so each switches on its own element of it.
 // RUN: %inputgen-gpu-build cases -O0 %s %t.o0
 // RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=2 %t.o0.generate --inputgen-data=%t.o0.0.record | sed -n "s/^result\[.\] = //p" > %t.o0.0.generated
 // RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.0.record | sed -n "s/^replay result\[.\] = //p" > %t.o0.0.replayed
@@ -59,8 +60,10 @@
 // OFF: {{^}}0{{$}}
 // OFF-NOT: {{^[23]$}}
 
-int cases(int X) {
-  switch (X) {
+#include "apps/gpu-thread-id.h"
+
+int cases(const int *X) {
+  switch (X[GPU_TEAM_ID() * 2 + GPU_THREAD_ID()]) {
   case 3:
     return 1;
   case 500:

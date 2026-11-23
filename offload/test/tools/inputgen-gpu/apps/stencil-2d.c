@@ -6,7 +6,7 @@
 //
 // RUN: %inputgen-gpu-build stencil -O0 %s %t
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay %t.replay --max-objects=2 | FileCheck --check-prefix=REPLAY %s
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=4
 // RUN: cmp %t.inputgen %t.again
 //
@@ -15,23 +15,23 @@
 // Each thread's result for seed 0, as generated and replayed. The values are
 // what seed 0 gives, not derived by hand.
 //
-// GENERATE: {{^}}result[0] = 433.359375{{$}}
-// GENERATE-NEXT: {{^}}result[1] = -188.66015625{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 664.6796875{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 397.2109375{{$}}
-// GENERATE-NEXT: {{^}}result[4] = -560.70703125{{$}}
-// GENERATE-NEXT: {{^}}result[5] = 668.9765625{{$}}
-// GENERATE-NEXT: {{^}}result[6] = -160.17578125{{$}}
-// GENERATE-NEXT: {{^}}result[7] = -394.1328125{{$}}
+// GENERATE: {{^}}result[0] = 146.21484375{{$}}
+// GENERATE-NEXT: {{^}}result[1] = -497.1328125{{$}}
+// GENERATE-NEXT: {{^}}result[2] = -88.23046875{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[4] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[5] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[7] = 0{{$}}
 //
-// REPLAY: {{^}}replay result[0] = 433.359375{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = -188.66015625{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 664.6796875{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 397.2109375{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = -560.70703125{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = 668.9765625{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = -160.17578125{{$}}
-// REPLAY-NEXT: {{^}}replay result[7] = -394.1328125{{$}}
+// REPLAY: {{^}}replay result[0] = 146.21484375{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = -497.1328125{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = -88.23046875{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[7] = 0{{$}}
 
 #include "gpu-thread-id.h"
 

@@ -39,12 +39,10 @@
 // REPLAY-NEXT: {{^}}replay result[2] = [[R2]]{{$}}
 // REPLAY-NEXT: {{^}}replay result[3] = [[R3]]{{$}}
 //
-// Without hints and with the same options, seeds 0 and 4 take no case, seed 4
-// never runs the loop, and seed 1 reads past the end of the 1024-byte object,
-// which grows it.
-// OFF0: {{^}}result[0] = 12{{$}}
-// OFF4: {{^}}result[0] = 0{{$}}
-// OFF1: {{^}}result[0] = 8{{$}}
+// Without hints and with the same options, seeds 0, 4 and 1 take no case.
+// OFF0: {{^}}result[0] = 5{{$}}
+// OFF4: {{^}}result[0] = 8{{$}}
+// OFF1: {{^}}result[0] = 2{{$}}
 
 struct Work {
   int Count;

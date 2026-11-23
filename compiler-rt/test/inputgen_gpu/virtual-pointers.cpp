@@ -13,6 +13,7 @@
 // REQUIRES: inputgen-gpu-host-test
 
 #include "inputgen_gpu/InputGenGPUCodec.h"
+#include "Inputs/launch.h"
 #include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
@@ -37,7 +38,7 @@ static void roundTrip(uint64_t Id, int64_t Offset) {
 static void checkLayout() {
   // Object 0 of thread 0, and the fields at their limits.
   assert(inputgenGPUEncodePointer(0, 0) == 0x4000000b00000000ull);
-  const uint64_t MaxId = INPUTGEN_GPU_MAX_OBJECT_SLOTS - 1;
+  const uint64_t MaxId = INPUTGEN_GPU_MAX_OBJECTS - 1;
   const int64_t MinOffset = -((int64_t)1 << 32);
   const int64_t MaxOffset = ((int64_t)1 << 32) - 1;
   for (uint64_t Id : {(uint64_t)0, (uint64_t)1, (uint64_t)12345, MaxId})
@@ -75,25 +76,22 @@ static void checkLayout() {
   assert(!inputgenGPUHasPointerTag(0xffff800000000000ull));
 }
 
-static FactoryConfig geometry(uint32_t Threads, uint32_t ObjectsPerThread) {
+static FactoryConfig geometry(uint32_t Threads, uint32_t MaxObjects) {
   FactoryConfig Config;
   Config.NumTeamsX = Config.NumTeamsY = Config.NumTeamsZ = 1;
   Config.NumThreadsX = Threads;
   Config.NumThreadsY = Config.NumThreadsZ = 1;
   Config.ObjectBytes = 16;
-  Config.ObjectsPerThread = ObjectsPerThread;
+  Config.MaxObjects = MaxObjects;
   return Config;
 }
 
-// Each slot of the launch needs its own id, so generate and checked replay
-// allow at most 2^26; native replay, which has no tokens, does not ask.
+// Each object of the launch needs its own id, so a launch has at most 2^26
+// objects, however many threads share them.
 static void checkSlotLimit() {
-  assert(!checkPointerIds(geometry(1u << 16, 1u << 10)));
-  Error TooMany = checkPointerIds(geometry((1u << 16) + 1, 1u << 10));
-  assert(TooMany && TooMany.message().find("too many object slots") !=
-                        std::string::npos);
-  assert(validateGenerationConfig(geometry((1u << 16) + 1, 1u << 10)));
-  assert(!validateGenerationConfig(geometry(1u << 16, 1u << 10)));
+  assert(!validateGenerationConfig(geometry(1, 1u << 26)));
+  assert(validateGenerationConfig(geometry(1, (1u << 26) + 1)));
+  assert(!validateGenerationConfig(geometry(1u << 20, 4)));
 }
 
 // A thread whose local or shared addresses carry the tag fails at start-up
@@ -133,13 +131,6 @@ static Factory replayOf(const std::string &Path) {
   return std::move(R).value();
 }
 
-static InputGenGPUFactorySliceHeader *slice(Factory &F) {
-  const InputGenGPUFactoryHeader *H =
-      reinterpret_cast<const InputGenGPUFactoryHeader *>(F.data());
-  return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-      F.data() + inputgenGPUSliceOffset(H->ObjectsPerThread, 0));
-}
-
 static void *loadPointer(void *Field) {
   void *Checked = __ig_pre_load(Field, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER,
                                 INT64_MIN, INT64_MAX);
@@ -158,7 +149,7 @@ static void checkObjectTokens(const std::string &Path) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   assert(reinterpret_cast<uint64_t>(A) == inputgenGPUEncodePointer(0, 0));
   char *Field = static_cast<char *>(loadPointer(A));
-  assert(Field == objectToken(A, 1) && slice(F)->ObjectCount == 2);
+  assert(Field == objectToken(A, 1) && objectCount(F) == 2);
   // A success gives the real address, a field's later load included.
   char *Real = objectData(F.data(), 0, 0);
   assert(__ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN,
@@ -180,7 +171,7 @@ static void checkObjectTokens(const std::string &Path) {
                 : Case == 1 ? objectToken(B, 3)
                             : objectToken(B, 2);
     storeInt(Bad);
-    assert(slice(G)->Error == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
+    assert(launchError(G) == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   }
 }
 
@@ -192,7 +183,7 @@ static void checkReplayLiveness(const std::string &Path) {
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   loadPointer(A);
   loadPointer(A + 8);
-  assert(!__ig_error_pending() && slice(F)->ObjectCount == 3);
+  assert(!__ig_error_pending() && objectCount(F) == 3);
   __ig_store_result(0, 0, INPUTGEN_GPU_VALUE_INTEGER);
   assert(!writeGenerationRecord(Path, F));
 
@@ -200,8 +191,7 @@ static void checkReplayLiveness(const std::string &Path) {
   std::ifstream In(Path, std::ios::binary);
   std::string Bytes((std::istreambuf_iterator<char>(In)), {});
   In.close();
-  const size_t First = sizeof(InputGenGPUInputFileHeader) +
-                       sizeof(InputGenGPUFactorySliceHeader);
+  const size_t First = sizeof(InputGenGPUInputFileHeader);
   const size_t Row = sizeof(InputGenGPUFactoryPointerRelation);
   std::string Swapped = Bytes;
   Swapped.replace(First, Row, Bytes, First + Row, Row);
@@ -216,7 +206,7 @@ static void checkReplayLiveness(const std::string &Path) {
     Factory R = replayOf(Record);
     A = static_cast<char *>(__ig_prepare_thread(R.data(), 16));
     storeInt(objectToken(A, 1));
-    assert(slice(R)->Error == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
+    assert(launchError(R) == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
     // After it, the store succeeds; object 2 is not live yet.
     R = replayOf(Record);
     A = static_cast<char *>(__ig_prepare_thread(R.data(), 16));
@@ -224,7 +214,7 @@ static void checkReplayLiveness(const std::string &Path) {
     storeInt(objectToken(A, 1));
     assert(!__ig_error_pending());
     storeInt(objectToken(A, 2));
-    assert(slice(R)->Error == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
+    assert(launchError(R) == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   }
 }
 
@@ -241,7 +231,6 @@ static void checkRelationToObjectZero(const std::string &Path) {
   std::string Bytes((std::istreambuf_iterator<char>(In)), {});
   In.close();
   const size_t Target = sizeof(InputGenGPUInputFileHeader) +
-                        sizeof(InputGenGPUFactorySliceHeader) +
                         offsetof(InputGenGPUFactoryPointerRelation, TargetObject);
   uint32_t Zero = 0;
   Bytes.replace(Target, 4, reinterpret_cast<const char *>(&Zero), 4);
@@ -271,12 +260,12 @@ static void checkAlignment() {
     assert(storeInt(Object, 32) == Real && !__ig_error_pending());
     assert(__ig_pre_memset(Object, 0, 4, 32) == Real && !__ig_error_pending());
     storeInt(Object + 16, 32);
-    assert(slice(F)->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+    assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
     // A memset checks its alignment the same way.
     F = generation({1, 1, 48, 2, /*Seed=*/0});
     A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
     __ig_pre_memset(A + 1, 0, 4, 32);
-    assert(slice(F)->Error == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+    assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
     return;
   }
   assert(false && "no object at 16 modulo 32");
@@ -290,7 +279,7 @@ static void checkRealAddresses() {
   int Local = 0;
   assert(storeInt(&Local) == &Local && !__ig_error_pending());
   storeInt(objectData(F.data(), 0, 0));
-  assert(slice(F)->Error == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
+  assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_POINTER);
   (void)A;
 }
 
@@ -303,7 +292,7 @@ static void checkSegmentCasts() {
   __ig_check_segment_cast(&Local);
   assert(!__ig_error_pending());
   __ig_check_segment_cast(A + 4);
-  assert(slice(F)->Error == INPUTGEN_GPU_FACTORY_ERROR_SEGMENT_CAST);
+  assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_SEGMENT_CAST);
 }
 #endif
 

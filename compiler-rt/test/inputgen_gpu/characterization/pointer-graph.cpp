@@ -45,10 +45,10 @@ static Factory generate(char *Nodes[4], char *Data[4]) {
   char *R = pointer(P + 8), *S = pointer(Q + 8);
   assert(P != Q && P != R && P != S && Q != R && Q != S && R != S);
   assert(pointer(P + 8) == R && pointer(Q + 8) == S);
-  // Seed 0 gives R + 4 the value 11 and S + 4 the value 7.
-  assert(read(R + 4) == 11 && read(S + 4) == 7);
+  // Seed 0 gives R + 4 and S + 4 the value 11; the writes below tell them apart.
+  assert(read(R + 4) == 11 && read(S + 4) == 11);
   write(R + 4, 31);
-  assert(read(R + 4) == 31 && read(S + 4) == 7);
+  assert(read(R + 4) == 31 && read(S + 4) == 11);
   write(S + 4, 47);
   assert(read(R + 4) == 31 && read(S + 4) == 47);
   assert(!__ig_error_pending());
@@ -81,9 +81,9 @@ int main(int, char **Argv) {
     assert(realAddress(New[I]) != OldData[I]);
   assert(NewP != NewQ && NewR != NewS);
   assert(pointer(NewP + 8) == NewR && pointer(NewQ + 8) == NewS);
-  assert(read(NewS + 4) == 7 && read(NewR + 4) == 11);
+  assert(read(NewS + 4) == 11 && read(NewR + 4) == 11);
   write(NewR + 4, 61);
-  assert(read(NewR + 4) == 61 && read(NewS + 4) == 7);
+  assert(read(NewR + 4) == 61 && read(NewS + 4) == 11);
   write(NewS + 4, 73);
   assert(read(NewR + 4) == 61 && read(NewS + 4) == 73);
   assert(!__ig_error_pending());

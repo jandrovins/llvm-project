@@ -2,11 +2,11 @@
 // interior address through helpers, plus local pointer fields. (It went to
 // printf before virtual-pointers-simple, which does not support printf.)
 // RUN: %inputgen-gpu-build constant_paths -O0 %s %t.o0
-// RUN: %inputgen-gpu generate %t.o0.generate --num-teams=2 --num-threads=3 --objects-per-thread=1 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate %t.o0.generate --num-teams=2 --num-threads=3 --max-objects=1 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o0.replay --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build constant_paths -O2 %s %t.o2
-// RUN: %inputgen-gpu generate %t.o2.generate --num-teams=2 --num-threads=3 --objects-per-thread=1 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate %t.o2.generate --num-teams=2 --num-threads=3 --max-objects=1 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu replay-checked %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher

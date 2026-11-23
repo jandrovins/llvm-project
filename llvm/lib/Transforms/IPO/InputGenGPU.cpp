@@ -1112,6 +1112,121 @@ struct ResultWords {
   Value *High;
 };
 
+// Each copy load of a by-value argument and the program load whose piece it
+// copies, so that the copy can take that load's hint once hints exist.
+using ByValCopies = SmallVector<std::pair<LoadInst *, WeakTrackingVH>>;
+
+// The bytes of a by-value argument the copy takes as one access each, from
+// Base on: the scalar and pointer leaves of Ty, through structs and arrays.
+// A leaf type with no callback is left out; a load of it was rejected already.
+void collectByValLeaves(Type *Ty, uint64_t Base, const DataLayout &DL,
+                        SmallVectorImpl<std::pair<uint64_t, Type *>> &Leaves) {
+  if (auto *STy = dyn_cast<StructType>(Ty)) {
+    const StructLayout *SL = DL.getStructLayout(STy);
+    for (unsigned I = 0; I < STy->getNumElements(); ++I)
+      collectByValLeaves(STy->getElementType(I),
+                         Base + SL->getElementOffset(I), DL, Leaves);
+    return;
+  }
+  if (auto *ATy = dyn_cast<ArrayType>(Ty)) {
+    uint64_t Stride = DL.getTypeAllocSize(ATy->getElementType());
+    for (uint64_t I = 0; I < ATy->getNumElements(); ++I)
+      collectByValLeaves(ATy->getElementType(), Base + I * Stride, DL, Leaves);
+    return;
+  }
+  if ((Ty->isPointerTy() &&
+       addressSpaceUse(Ty->getPointerAddressSpace()) ==
+           AddressSpaceUse::MayBeInput) ||
+      isSupportedScalarType(Ty, DL))
+    Leaves.push_back({Base, Ty});
+}
+
+// The program's own loads of a by-value argument at constant offsets in the
+// entry function, by offset.
+void collectByValLoads(Argument &Arg, const DataLayout &DL,
+                       SmallVectorImpl<std::pair<uint64_t, LoadInst *>> &Loads) {
+  SmallVector<std::pair<Value *, uint64_t>> Work = {{&Arg, 0}};
+  while (!Work.empty()) {
+    auto [V, Offset] = Work.pop_back_val();
+    for (User *U : V->users()) {
+      if (auto *Load = dyn_cast<LoadInst>(U)) {
+        if (Load->getPointerOperand() == V && !Load->isAtomic() &&
+            (Load->getType()->isPointerTy() ||
+             isSupportedScalarType(Load->getType(), DL)))
+          Loads.push_back({Offset, Load});
+      } else if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
+        APInt Delta(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+        if (GEP->getPointerOperand() == V &&
+            GEP->accumulateConstantOffset(DL, Delta) && !Delta.isNegative())
+          Work.push_back({GEP, Offset + Delta.getZExtValue()});
+      }
+    }
+  }
+  llvm::sort(Loads, [](const auto &A, const auto &B) {
+    return A.first < B.first;
+  });
+}
+
+// A private copy of the by-value argument Arg, whose struct is the object
+// Shared points to, which every thread shares: each thread writes only its
+// copy, and pointer members copy tokens, so they reach the shared objects. The
+// copy's loads are ordinary instrumented loads of the shared object: each of
+// the program's constant-offset loads of the argument is one piece, keeping
+// its metadata, and the bytes no such load covers are copied by the struct's
+// own leaves.
+Value *copyByValArgument(IRBuilder<> &IRB, Argument &Arg, Value *Shared,
+                         ByValCopies &Copies) {
+  Function *EntryFn = Arg.getParent();
+  const DataLayout &DL = EntryFn->getDataLayout();
+  Type *Ty = EntryFn->getParamByValType(Arg.getArgNo());
+  Align Alignment = EntryFn->getParamAlign(Arg.getArgNo())
+                        .value_or(DL.getABITypeAlign(Ty));
+  BasicBlock &Entry = IRB.GetInsertBlock()->getParent()->getEntryBlock();
+  IRBuilder<> AllocaIRB(&*Entry.getFirstInsertionPt());
+  AllocaInst *Copy = AllocaIRB.CreateAlloca(Ty, nullptr, Arg.getName() + ".copy");
+  Copy->setAlignment(Alignment);
+
+  SmallVector<std::pair<uint64_t, LoadInst *>> Loads;
+  collectByValLoads(Arg, DL, Loads);
+  SmallVector<std::tuple<uint64_t, Type *, LoadInst *>> Pieces;
+  uint64_t Size = DL.getTypeStoreSize(Ty);
+  auto Overlaps = [&](uint64_t Offset, uint64_t Bytes) {
+    for (auto &[Start, PieceTy, Load] : Pieces)
+      if (Offset < Start + DL.getTypeStoreSize(PieceTy) &&
+          Start < Offset + Bytes)
+        return true;
+    return false;
+  };
+  for (auto [Offset, Load] : Loads) {
+    uint64_t Bytes = DL.getTypeStoreSize(Load->getType());
+    if (Offset + Bytes <= Size && !Overlaps(Offset, Bytes))
+      Pieces.push_back({Offset, Load->getType(), Load});
+  }
+  SmallVector<std::pair<uint64_t, Type *>> Leaves;
+  collectByValLeaves(Ty, 0, DL, Leaves);
+  for (auto [Offset, LeafTy] : Leaves)
+    if (!Overlaps(Offset, DL.getTypeStoreSize(LeafTy)))
+      Pieces.push_back({Offset, LeafTy, nullptr});
+
+  for (auto &[Offset, PieceTy, Program] : Pieces) {
+    Value *From = IRB.CreateInBoundsGEP(IRB.getInt8Ty(), Shared,
+                                        IRB.getInt64(Offset));
+    Value *To = IRB.CreateInBoundsGEP(IRB.getInt8Ty(), Copy,
+                                      IRB.getInt64(Offset));
+    Align PieceAlign = commonAlignment(Alignment, Offset);
+    LoadInst *Load = IRB.CreateAlignedLoad(PieceTy, From, PieceAlign);
+    if (Program) {
+      for (unsigned Kind : {LLVMContext::MD_tbaa, LLVMContext::MD_range,
+                            LLVMContext::MD_noundef})
+        if (MDNode *MD = Program->getMetadata(Kind))
+          Load->setMetadata(Kind, MD);
+      Copies.push_back({Load, WeakTrackingVH(Program)});
+    }
+    IRB.CreateAlignedStore(Load, To, PieceAlign);
+  }
+  return Copy;
+}
+
 // Load the arguments from object zero and call the entry function. Gives the
 // call, and in Result the words of its result the launcher prints from the
 // kind alone, or nulls for void. IR integers have no sign: an integer of up to
@@ -1120,14 +1235,20 @@ struct ResultWords {
 // its two halves. A floating-point value keeps its bits, with a zero high word.
 CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
                             const EntryCall &Entry, Value *ArgumentData,
-                            ResultWords &Result) {
+                            ResultWords &Result,
+                            ByValCopies *Copies = nullptr) {
   Function *EntryFn = Entry.EntryFn;
   SmallVector<Value *> CallArguments;
   for (auto [Arg, Offset] : zip(EntryFn->args(), Entry.ArgumentOffsets)) {
     Value *Address = IRB.CreateInBoundsGEP(
         IIRB.Int8Ty, ArgumentData, ConstantInt::get(IIRB.Int64Ty, Offset));
-    CallArguments.push_back(
-        IRB.CreateLoad(Arg.getType(), Address, Arg.getName()));
+    Value *Loaded = IRB.CreateLoad(Arg.getType(), Address, Arg.getName());
+    // In the generate image object 0 holds a by-value argument's pointer to an
+    // object every thread shares; each thread gets a private copy of its
+    // struct. The replay image passes the pointer, and the call copies.
+    if (Copies && Arg.hasByValAttr())
+      Loaded = copyByValArgument(IRB, Arg, Loaded, *Copies);
+    CallArguments.push_back(Loaded);
   }
 
   CallInst *Call =
@@ -1162,7 +1283,8 @@ CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
 // function.
 void createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
                                   const EntryCall &Entry,
-                                  FunctionSet &Instrumented) {
+                                  FunctionSet &Instrumented,
+                                  ByValCopies &Copies) {
   Function *EntryPoint =
       createKernel(M, IIRB, InputGenGPUEntryPointName, Entry);
   EntryPoint->addFnAttr("instrument");
@@ -1183,7 +1305,7 @@ void createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   // The arguments are ordinary loads, so that they are instrumented like any
   // other.
   ResultWords Result;
-  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Result);
+  callEntryFunction(IRB, IIRB, Entry, ArgumentData, Result, &Copies);
   if (Result.Low) {
     FunctionCallee StoreResult =
         M.getOrInsertFunction("__ig_store_result", IIRB.VoidTy, IIRB.Int64Ty,
@@ -2092,7 +2214,8 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   }
   // Before anything moves or lowers the reads they guard.
   insertGlobalPointerChecks(M, *InputGlobals);
-  createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
+  ByValCopies Copies;
+  createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented, Copies);
   emitGlobalLayout(M, *InputGlobals);
   emitInputGlobalTable(M, *InputGlobals,
                        *M.getFunction(InputGenGPUEntryPointName));
@@ -2137,6 +2260,11 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
                mayBeFactoryMemory(Load.getPointerOperand());
       },
       mayBeInputPointer);
+  // A by-value argument's copy draws its pieces as the program reads them.
+  for (auto &[Copy, Program] : Copies)
+    if (auto *Load = dyn_cast_or_null<LoadInst>(Program))
+      if (auto It = Hints.find(Load); It != Hints.end())
+        Hints[Copy] = It->second;
   InputGenGPUConfig IConf(Instrumented, Hints);
   (void)InstrumentorPass(/*FS=*/nullptr, &IConf, &IIRB).run(M, MAM);
   addMemsetCallbacks(M, Instrumented);

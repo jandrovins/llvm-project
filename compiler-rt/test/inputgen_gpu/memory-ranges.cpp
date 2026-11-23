@@ -14,6 +14,7 @@
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "Inputs/tokens.h"
 #include "inputgen_gpu_runtime_internal.h"
+#include "Inputs/launch.h"
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -28,11 +29,7 @@ static Factory generation() {
   return std::move(G).value();
 }
 
-static uint32_t error(Factory &F) {
-  return reinterpret_cast<InputGenGPUFactorySliceHeader *>(
-             F.data() + inputgenGPUSliceOffset(2, 0))
-      ->Error;
-}
+static uint32_t error(Factory &F) { return launchError(F); }
 
 // Each helper accesses memory only through what a successful callback gives.
 static uint32_t loadInteger(char *P) {

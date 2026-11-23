@@ -1,5 +1,6 @@
 // Generated values vary between fields and depend only on the seed, the
-// ranges, the thread and the field: GPU thread I uses seed Seed + I. Integers
+// ranges and the field, not on the thread: every GPU thread of a launch draws
+// from the same seed. Integers
 // lie in their inclusive range, 0 to 16 by default, and in what their access
 // holds as a signed integer; floating-point values are the multiples of 1/16 in
 // theirs, -16 to 16 by default.
@@ -32,7 +33,7 @@ static std::vector<double> generate(FactoryConfig Config, unsigned ThreadIndex,
   Config.NumTeamsX = 1;
   Config.NumThreadsX = 2;
   Config.ObjectBytes = Fields * 8;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   auto G = createGenerationFactory(Config);
   assert(G);
   Factory F = std::move(G).value();
@@ -61,7 +62,7 @@ static std::vector<int64_t> generateInts(FactoryConfig Config, int Size) {
   Config.NumTeamsX = 1;
   Config.NumThreadsX = 1;
   Config.ObjectBytes = Fields * 8;
-  Config.ObjectsPerThread = 1;
+  Config.MaxObjects = 1;
   auto G = createGenerationFactory(Config);
   assert(G);
   Factory F = std::move(G).value();
@@ -201,15 +202,14 @@ int main() {
     assert(allIn(Values, -16, 0.0625));
   }
 
-  // The same seed, ranges and thread give the same values; another seed or
-  // another thread does not. Thread 1 uses seed 7 + 1.
+  // The same seed and ranges give the same values, in any thread; another seed
+  // does not.
   for (int Kind : {INPUTGEN_GPU_VALUE_INTEGER, INPUTGEN_GPU_VALUE_FLOAT,
                    INPUTGEN_GPU_VALUE_DOUBLE}) {
     std::vector<double> Values = generate(withSeed(7), 0, Kind);
     assert(generate(withSeed(7), 0, Kind) == Values);
     assert(generate(withSeed(8), 0, Kind) != Values);
-    assert(generate(withSeed(7), 1, Kind) != Values);
-    assert(generate(withSeed(7), 1, Kind) == generate(withSeed(8), 0, Kind));
+    assert(generate(withSeed(7), 1, Kind) == Values);
   }
 
   // A minimum above the maximum is rejected before anything is generated.

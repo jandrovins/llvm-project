@@ -4,23 +4,23 @@
 // scratch for this test.
 //
 // RUN: %inputgen-gpu-build lookup -O0 %s %t
-// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu replay %t.replay --max-objects=2 | FileCheck --check-prefix=REPLAY %s
 //
 // The result is a weak oracle, so also check the record is reproducible.
-// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.again --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.again --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192
 // RUN: cmp %t.inputgen %t.again
 //
-// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.threads --num-teams=2 --num-threads=2 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE-THREADS %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.threads --num-teams=2 --num-threads=2 --max-objects=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE-THREADS %s
 // RUN: %inputgen-gpu replay %t.replay --inputgen-data %t.threads --num-threads=1 | FileCheck --check-prefix=REPLAY-THREADS %s
 //
-// RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=6 --object-bytes=8192 2>&1 | FileCheck --check-prefix=CAPACITY %s
-// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.grown --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=256 2>&1 | FileCheck --check-prefix=GROWN %s
+// RUN: %not %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --max-objects=6 --object-bytes=8192 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.generate --inputgen-data %t.grown --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=256 2>&1 | FileCheck --check-prefix=GROWN %s
 //
 // At -O1 the local arrays get lifetime markers, which the pass accepts.
 // RUN: %inputgen-gpu-build lookup -O1 %s %t.o1
-// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.o1.generate --num-teams=1 --num-threads=1 --objects-per-thread=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.o1.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu generate --seed=0 --int-min=1 --int-max=3 --float-min=0 %t.o1.generate --num-teams=1 --num-threads=1 --max-objects=7 --object-bytes=8192 | FileCheck --check-prefix=GENERATE %s
+// RUN: %inputgen-gpu replay %t.o1.replay --max-objects=2 | FileCheck --check-prefix=REPLAY %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
@@ -47,10 +47,9 @@
 // UnifiedEnergies, which this path never dereferences.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
-// With these values the lookup reaches past the end of a 256-byte object, and
-// growing it needs more than the default pool of seven 256-byte objects:
-// generation runs again with twice the pool.
-// GROWN: the pool of 1792 bytes ran out; generating again with 3584
+// With these values the lookup reaches past the end of a 256-byte object:
+// generation runs again with objects large enough for it.
+// GROWN: an access needs objects of 584 bytes; generating again with objects of 592 bytes
 // GROWN: {{^}}result[0] = 0{{$}}
 
 #define NUM_CHANNELS 5

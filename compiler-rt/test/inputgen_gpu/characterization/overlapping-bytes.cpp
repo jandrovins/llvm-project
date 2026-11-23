@@ -8,6 +8,7 @@
 #include "inputgen_gpu/InputGenGPUCodec.h"
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
+#include <string>
 #include <cstring>
 
 using namespace inputgen_gpu;
@@ -59,14 +60,34 @@ int main(int, char **Argv) {
   Factory Replay = std::move(R).value();
   trace(Replay);
 
-  // Bytes 4..6 were supplied by stores, so reading them before those stores on
-  // a fresh replay is a mismatch, even though they were read later in trace().
+  // Bytes 4..5 were written first by a store, so the record keeps them with 0
+  // as their initial value: reading them before that store on a fresh replay,
+  // as another thread may, reads 0.
   R = createReplayFactory(Argv[1]);
   assert(R);
   Replay = std::move(R).value();
   char *A = static_cast<char *>(__ig_prepare_thread(Replay.data(), 16));
   unsigned char Seen[2];
   read(A + 4, 2, Seen);
+  assert(Seen[0] == 0 && Seen[1] == 0 && !__ig_error_pending());
+
+  // A pointer field stored first has no initial value, so loading it before
+  // that store on a replay is a mismatch.
+  G = createGenerationFactory({1, 1, 64, 1, /*Seed=*/0});
+  assert(G);
+  F = std::move(G).value();
+  A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+  void *Field = __ig_pre_store(A + 8, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER);
+  std::memcpy(Field, &A, 8);
+  assert(!__ig_error_pending());
+  const std::string PointerRecord = std::string(Argv[1]) + ".pointer";
+  assert(!writeGenerationRecord(PointerRecord, F));
+  R = createReplayFactory(PointerRecord);
+  assert(R);
+  Replay = std::move(R).value();
+  A = static_cast<char *>(__ig_prepare_thread(Replay.data(), 16));
+  __ig_pre_load(A + 8, 0, 8, 8, INPUTGEN_GPU_VALUE_POINTER, INT64_MIN,
+                INT64_MAX);
   auto Results = inspectThreadResults(Replay);
   assert(Results && Results.value()[0].ErrorCode == 4);
 }

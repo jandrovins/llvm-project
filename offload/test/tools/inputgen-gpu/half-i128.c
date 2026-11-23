@@ -94,29 +94,30 @@
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
-// Each mode prints both threads' results, with or without "replay ".
-// SHIFTED: {{^(replay )?}}result[0] = 2{{$}}
-// SHIFTED-NEXT: {{^(replay )?}}result[1] = 2{{$}}
+// Each mode prints both threads' results, with or without "replay ". The two
+// threads share the launch's arguments, so they print the same value.
+// SHIFTED: {{^(replay )?}}result[0] = 4{{$}}
+// SHIFTED-NEXT: {{^(replay )?}}result[1] = 4{{$}}
 // ABOVE: {{^(replay )?}}result[0] = 12986507827891524337671{{$}}
-// ABOVE-NEXT: {{^(replay )?}}result[1] = 11805916207174113034247{{$}}
+// ABOVE-NEXT: {{^(replay )?}}result[1] = 12986507827891524337671{{$}}
 // BELOW: {{^(replay )?}}result[0] = -14167099448608935641091{{$}}
-// BELOW-NEXT: {{^(replay )?}}result[1] = -12986507827891524337667{{$}}
+// BELOW-NEXT: {{^(replay )?}}result[1] = -14167099448608935641091{{$}}
 // IDENTITY: {{^(replay )?}}result[0] = 11{{$}}
-// IDENTITY-NEXT: {{^(replay )?}}result[1] = 10{{$}}
+// IDENTITY-NEXT: {{^(replay )?}}result[1] = 11{{$}}
 // NEGATIVE: {{^(replay )?}}result[0] = -29{{$}}
-// NEGATIVE-NEXT: {{^(replay )?}}result[1] = -6{{$}}
-// DOUBLED: {{^(replay )?}}result[0] = -35.875{{$}}
-// DOUBLED-NEXT: {{^(replay )?}}result[1] = 38.625{{$}}
+// NEGATIVE-NEXT: {{^(replay )?}}result[1] = -29{{$}}
+// DOUBLED: {{^(replay )?}}result[0] = 1.5{{$}}
+// DOUBLED-NEXT: {{^(replay )?}}result[1] = 1.5{{$}}
 // HALF-IDENTITY: {{^(replay )?}}result[0] = -7.5625{{$}}
-// HALF-IDENTITY-NEXT: {{^(replay )?}}result[1] = -19.375{{$}}
+// HALF-IDENTITY-NEXT: {{^(replay )?}}result[1] = -7.5625{{$}}
 // THIRD: {{^(replay )?}}result[0] = -2.5215{{$}}
-// THIRD-NEXT: {{^(replay )?}}result[1] = -6.457{{$}}
+// THIRD-NEXT: {{^(replay )?}}result[1] = -2.5215{{$}}
 // NEGATIVE-ZERO: {{^(replay )?}}result[0] = -0{{$}}
 // NEGATIVE-ZERO-NEXT: {{^(replay )?}}result[1] = -0{{$}}
 // LARGEST: {{^(replay )?}}result[0] = 65504{{$}}
 // LARGEST-NEXT: {{^(replay )?}}result[1] = 65504{{$}}
 // TINY: {{^(replay )?}}result[0] = -7.2122e-06{{$}}
-// TINY-NEXT: {{^(replay )?}}result[1] = -1.8477e-05{{$}}
+// TINY-NEXT: {{^(replay )?}}result[1] = -7.2122e-06{{$}}
 
 // The probe: a value read through a pointer, shifted, returned as a long.
 long shifted(__int128 *P) { return (long)(P[0] >> 3); }

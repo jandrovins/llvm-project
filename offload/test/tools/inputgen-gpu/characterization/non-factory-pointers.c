@@ -2,10 +2,10 @@
 // them, including null and interior pointers. A helper obscures the slot's
 // provenance, so callbacks must filter it at run time at either optimization.
 // RUN: %inputgen-gpu-build ordinary_pointers -O0 %s %t.o0
-// RUN: %inputgen-gpu generate %t.o0.generate --objects-per-thread=1 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate %t.o0.generate --max-objects=1 --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay-checked %t.o0.generate --inputgen-data=%t.o0.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu-build ordinary_pointers -O2 %s %t.o2
-// RUN: %inputgen-gpu generate %t.o2.generate --objects-per-thread=1 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate %t.o2.generate --max-objects=1 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay-checked %t.o2.generate --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 111{{$}}

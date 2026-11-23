@@ -29,7 +29,7 @@ int main(int, char **V) {
   assert(P == *(void **)load(A, 8, INPUTGEN_GPU_VALUE_POINTER));
   void *Q = *(void **)load(A + 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(P != Q);
-  assert(*(uint32_t *)load((char *)Q + 8, 4) == 13);
+  assert(*(uint32_t *)load((char *)Q + 8, 4) == 4);
   assert(*(uint8_t *)load(A + 16, 1) == 5);
   assert(*(uint16_t *)load(A + 18, 2) == 7);
   assert(*(uint32_t *)load(A + 20, 4) == 3);
@@ -53,13 +53,15 @@ int main(int, char **V) {
   Factory Replay = std::move(R).value();
   A = (char *)__ig_prepare_thread(Replay.data(), 64);
   assert(*(uint32_t *)load(A + 20, 4) == 3);
-  // Write-before-read bytes were never input and must be missing on replay.
-  // A failed callback gives back its argument, and the bytes stay zero.
-  void *Scratch = load(A+48, 4);
-  assert(Scratch == A + 48);
-  // Object 0 of the only thread starts the replay's pool, after the slice.
-  char *Data0 = (char *)Replay.data() + inputgenGPUPoolOffset(4, 1);
-  assert(*(uint32_t *)(Data0 + 48) == 0);
+  // Write-before-read bytes are recorded with 0 as their initial value, which a
+  // read before the write reads. A byte nobody touched is missing on replay: a
+  // failed callback gives back its argument, and the bytes stay zero.
+  assert(*(uint32_t *)load(A + 48, 4) == 0 && !__ig_error_pending());
+  void *Scratch = load(A+52, 4);
+  assert(Scratch == A + 52);
+  // Object 0 starts the replay's pool, after the table of its 3 objects.
+  char *Data0 = (char *)Replay.data() + inputgenGPUPoolOffset(1, 3);
+  assert(*(uint32_t *)(Data0 + 52) == 0);
   assert(error(Replay) == 4 && __ig_error_pending());
   load(A+1, 4); // A later alignment error must not replace REPLAY.
   assert(error(Replay) == 4);
@@ -71,10 +73,19 @@ int main(int, char **V) {
   auto Mismatch = createReplayFactory(V[1]); assert(Mismatch);
   Factory MM = std::move(Mismatch).value();
   assert(!__ig_prepare_thread(MM.data(), 56) && error(MM) == 1);
+  // The first error of a launch wins, so each case starts a new one.
+  auto Fresh = [] {
+    auto New = createGenerationFactory({1, 1, 128, 4, /*Seed=*/0});
+    assert(New);
+    return std::move(New).value();
+  };
+  F = Fresh();
   A = (char *)__ig_prepare_thread(F.data(), 64);
   load(A, 4, 99); assert(error(F) == 5);
+  F = Fresh();
   A = (char *)__ig_prepare_thread(F.data(), 64);
   load(A+1, 4); assert(error(F) == 3);
+  F = Fresh();
   A = (char *)__ig_prepare_thread(F.data(), 64);
   for (int I=0; I<4; ++I) load(A+I*8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(error(F) == 2);
@@ -94,7 +105,6 @@ int main(int, char **V) {
   Bad = Bytes;
   uint32_t Offset = 8;
   const size_t LastRelation = sizeof(InputGenGPUInputFileHeader) +
-                              sizeof(InputGenGPUFactorySliceHeader) +
                               sizeof(InputGenGPUFactoryPointerRelation);
   std::memcpy(&Bad[LastRelation+12], &Offset, sizeof(Offset));
   { std::ofstream Out(std::string(V[1])+".offset", std::ios::binary);
@@ -104,7 +114,7 @@ int main(int, char **V) {
   Factory S = std::move(Shifted).value();
   A = (char *)__ig_prepare_thread(S.data(), 64);
   Q = *(void **)load(A+8, 8, INPUTGEN_GPU_VALUE_POINTER);
-  assert(*(uint32_t *)load(Q, 4) == 13 && !error(S));
+  assert(*(uint32_t *)load(Q, 4) == 4 && !error(S));
   // Out-of-range relation targets and field offsets are rejected at the API.
   Bad = Bytes; Offset = 129;
   std::memcpy(&Bad[LastRelation+12], &Offset, 4); reject(Bad);

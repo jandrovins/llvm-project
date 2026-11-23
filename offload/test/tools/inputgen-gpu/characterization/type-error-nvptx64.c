@@ -10,7 +10,7 @@
 // RUN: opt -passes=inputgen-gpu -inputgen-gpu-runtime-bitcode=%inputgen-gpu-runtime-bc -inputgen-gpu-entry-function=wrong_width %t.bc -S -o - 2>&1 | FileCheck %s --check-prefix=REJECT
 // RUN: %inputgen-gpu generate --seed=0 %t.recorded.image --inputgen-data %t.record | FileCheck %s --check-prefix=GEN
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
-// GEN: {{^}}result[0] = 12{{$}}
+// GEN: {{^}}result[0] = 2{{$}}
 // REJECT: warning: InputGen GPU does not support reading a pointer outside the generic and global address spaces from memory that may be input in 'wrong_width'
 // REJECT-NOT: define {{.*}} @__ig_entry(
 

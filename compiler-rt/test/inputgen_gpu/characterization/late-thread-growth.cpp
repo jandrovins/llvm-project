@@ -1,6 +1,8 @@
 // A thread may start after a peer has already used its arguments. Interleave
-// complete accesses. The late start and distant write must preserve the first
-// thread's near write and the input it read before overwriting it.
+// complete accesses. The late start must preserve the first thread's write and
+// the input it read before overwriting it; the threads share the object, so
+// the late thread reads that write. A write past the object's capacity is
+// error 9, asking for larger objects.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -51,11 +53,12 @@ static void run(Factory &F) {
   writeWord(First, 41);
 
   char *Second = start(F, 1);
-  writeWord(Second + 256, 83);
+  assert(Second == First && readWord(Second) == 41);
+  writeWord(Second + 16, 83);
   Lane = 0;
   assert(readWord(First) == 41);
   Lane = 1;
-  assert(readWord(Second + 256) == 83);
+  assert(readWord(Second + 16) == 83);
 }
 
 int main(int, char **Argv) {
@@ -72,4 +75,12 @@ int main(int, char **Argv) {
   auto Replay = createReplayFactory(Argv[1]);
   assert(Replay);
   run(Replay.value());
+
+  auto Far = createGenerationFactory(Config);
+  assert(Far);
+  char *Late = start(Far.value(), 1);
+  __ig_pre_store(Late + 256, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
+  assert(inspectLaunchError(Far.value()).Code ==
+             INPUTGEN_GPU_FACTORY_ERROR_OBJECT &&
+         neededObjectBytes(Far.value()) == 260);
 }

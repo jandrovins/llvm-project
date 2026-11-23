@@ -27,9 +27,9 @@
 //
 // The backend rejects the launch. The small capacities keep the factory small,
 // so that allocating it cannot be what fails.
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.generate --num-threads=100000 --object-bytes=16 --objects-per-thread=1 --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.generate --num-threads=100000 --object-bytes=16 --max-objects=1 --inputgen-data=%t.record 2>&1 | FileCheck %s --check-prefix=REJECTED
 // RUN: cmp %t.original %t.record
-// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.generate --num-threads=100000 --object-bytes=16 --objects-per-thread=1 --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate %t.read.generate --num-threads=100000 --object-bytes=16 --max-objects=1 --inputgen-data=%t.absent 2>&1 | FileCheck %s --check-prefix=REJECTED
 // RUN: not test -e %t.absent
 //
 // No device can run the image: there is no GPU, or the file is not an image.

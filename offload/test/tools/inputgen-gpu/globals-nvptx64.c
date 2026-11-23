@@ -44,18 +44,20 @@ extern "C" __device__ long globals(int *p) {
 
 // Every thread reads the same generated globals, Config=14 Table=1,13,8,0
 // Count=9 Scale=7.1875 (115 sixteenths); Fixed keeps its 7. Table's sum is 22.
-// GEN: {{^}}result[0] = 221401091157{{$}}
-// GEN-NEXT: {{^}}result[1] = 221401091157{{$}}
+// Every thread also reads the same p[0], the launch's one argument object, so
+// each picks Table[2], 8.
+// GEN: {{^}}result[0] = 221408091157{{$}}
+// GEN-NEXT: {{^}}result[1] = 221408091157{{$}}
 // GEN-NEXT: {{^}}result[2] = 221408091157{{$}}
-// GEN-NEXT: {{^}}result[3] = 221401091157{{$}}
-// GEN-NEXT: {{^}}result[4] = 221401091157{{$}}
-// GEN-NEXT: {{^}}result[5] = 221400091157{{$}}
-// REP: {{^}}replay result[0] = 221401091157{{$}}
-// REP-NEXT: {{^}}replay result[1] = 221401091157{{$}}
+// GEN-NEXT: {{^}}result[3] = 221408091157{{$}}
+// GEN-NEXT: {{^}}result[4] = 221408091157{{$}}
+// GEN-NEXT: {{^}}result[5] = 221408091157{{$}}
+// REP: {{^}}replay result[0] = 221408091157{{$}}
+// REP-NEXT: {{^}}replay result[1] = 221408091157{{$}}
 // REP-NEXT: {{^}}replay result[2] = 221408091157{{$}}
-// REP-NEXT: {{^}}replay result[3] = 221401091157{{$}}
-// REP-NEXT: {{^}}replay result[4] = 221401091157{{$}}
-// REP-NEXT: {{^}}replay result[5] = 221400091157{{$}}
+// REP-NEXT: {{^}}replay result[3] = 221408091157{{$}}
+// REP-NEXT: {{^}}replay result[4] = 221408091157{{$}}
+// REP-NEXT: {{^}}replay result[5] = 221408091157{{$}}
 // NAMED: 1
 // Seed 1 draws other values, Config=2 Table=5,5,9,11 Count=3 Scale=-8.25
 // (-132 sixteenths), and replay repeats them. Table's sum is 30.

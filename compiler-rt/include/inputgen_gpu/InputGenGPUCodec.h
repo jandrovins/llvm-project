@@ -22,10 +22,13 @@ struct FactoryConfig {
   // Teams to launch and threads per team, in X here and in Y and Z at the end.
   uint32_t NumTeamsX = 1;
   uint32_t NumThreadsX = 1;
+  // The capacity of every object but object zero, and the most argument bytes.
   uint64_t ObjectBytes = 0;
-  uint32_t ObjectsPerThread = 4;
-  // Generation gives GPU thread I the seed Seed + I, and makes integers from
-  // IntMin to IntMax and floating-point multiples of 1/16 from FloatMin to
+  // Object ids of the launch, which every thread shares, including object
+  // zero, the arguments.
+  uint32_t MaxObjects = 1024;
+  // Generation draws every value from Seed, the same for every GPU thread, and
+  // makes integers from IntMin to IntMax and floating-point multiples of 1/16 from FloatMin to
   // FloatMax, all inclusive. An integer keeps to what its access holds as a
   // signed integer, and a load where no value of the range fits is error 5; the
   // floating-point range must lie within 2^20 of zero and include a multiple of
@@ -41,11 +44,11 @@ struct FactoryConfig {
   uint32_t NumTeamsZ = 1;
   uint32_t NumThreadsY = 1;
   uint32_t NumThreadsZ = 1;
-  // Bytes of the pool, which holds every object of every thread; ObjectBytes
-  // is a new object's initial capacity. 0 means the thread count times
-  // max(ObjectsPerThread, 6) times ObjectBytes. An object grows up to
-  // MaxPoolBytes, and an access ending past it is error 3; 0 means the larger
-  // of 500 MiB and PoolBytes. A factory's Config holds the values used.
+  // Bytes of the pool, which holds every object of the launch; 0 means 16
+  // times ObjectBytes. MaxPoolBytes bounds the pool a generation runs again
+  // with when objects or the pool turn out too small, and the largest object;
+  // 0 means the larger of 500 MiB and PoolBytes. A factory's Config holds the
+  // values used.
   uint64_t PoolBytes = 0;
   uint64_t MaxPoolBytes = 0;
 };
@@ -87,6 +90,9 @@ struct InputGlobal {
 
 struct Factory {
   FactoryConfig Config;
+  // Where object 1 starts in the pool, as the host set it: ObjectBytes in a
+  // generation, the recorded arguments rounded up to 16 in a replay.
+  uint64_t ArgumentReservation = 0;
   // The input globals, in the order of the factory's global section.
   std::vector<InputGlobal> Globals;
   std::vector<uint8_t> Bytes;
@@ -99,12 +105,15 @@ struct Factory {
 // Whether a generation configuration is valid, as createGenerationFactory
 // checks it, without allocating a factory.
 Error validateGenerationConfig(const FactoryConfig &Config);
-// Whether every object slot of the launch has its own id in a pointer token, as
-// generate and checked replay need; native replay has no tokens.
-Error checkPointerIds(const FactoryConfig &Config);
 Result<Factory> createGenerationFactory(const FactoryConfig &Config,
                                         std::vector<InputGlobal> Globals = {});
-Result<Factory> createReplayFactory(const std::string &Filename);
+// The largest pool a replay allocates by default: a record claiming more is
+// rejected, so that a corrupt one cannot exhaust host memory.
+constexpr uint64_t DefaultMaxPoolBytes = uint64_t(500) << 20;
+// A replay factory for the record in Filename, whose pool may take at most
+// MaxPoolBytes, or DefaultMaxPoolBytes for 0.
+Result<Factory> createReplayFactory(const std::string &Filename,
+                                    uint64_t MaxPoolBytes = 0);
 // Whether the program's own code can run on a replay factory without the
 // callbacks. The device then writes every recorded pointer field before the
 // program starts, so each must be unseen, not scalar input, and overlap no
@@ -131,6 +140,7 @@ enum class ResultKind : uint32_t {
 };
 
 struct ThreadResult {
+  // The launch's error, for the thread that reported it, and 0 for the others.
   uint32_t ErrorCode = 0;
   ResultKind Kind = ResultKind::None;
   uint64_t ResultBits[2] = {0, 0};
@@ -138,9 +148,21 @@ struct ThreadResult {
 
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value);
 
-// Whether every thread of a run either succeeded or found no room left in the
-// pool, and one did: a larger pool might let the run succeed.
-bool poolRanOut(const Factory &Value);
+// The device's error codes a generation can recover from by running again:
+// the pool had no room for an object, or an access needed larger objects.
+constexpr uint32_t PoolErrorCode = 8;
+constexpr uint32_t ObjectErrorCode = 9;
+
+// The launch's first error and the thread that reported it; Code 0 for none.
+struct LaunchError {
+  uint32_t Code = 0;
+  uint32_t Thread = 0;
+};
+LaunchError inspectLaunchError(const Factory &Value);
+
+// After a generation that stopped with error 9: the end of the largest access
+// past an object's capacity, which larger objects would hold.
+uint64_t neededObjectBytes(const Factory &Value);
 
 
 // Generates the input globals a generate image's layout describes (the bytes

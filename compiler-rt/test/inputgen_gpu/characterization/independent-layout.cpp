@@ -13,31 +13,35 @@
 
 using namespace inputgen_gpu;
 
+// The offset of the pool in a factory of Threads threads and Objects object
+// ids: the header (120 bytes, padded to 128), the 64-byte launch state, a
+// 32-byte result slot per thread, then a 32-byte table row per object after
+// the first (version 17); every part is a multiple of 16.
+static uint64_t poolAt(uint64_t Threads, uint64_t Objects) {
+  return 128 + 64 + 32 * Threads + 32 * (Objects - 1);
+}
+
 int main(int, char **Argv) {
-  // Header: 120 bytes, padded to 128. Then a slice per thread: its 48-byte
-  // header and a 32-byte table row per object after the first, padded to 16
-  // (version 16). Then the pool's three regions of PoolBytes, by default the
-  // thread count times the larger of 6 and Slots, times ObjectBytes. A
-  // generation's pool starts with an ObjectBytes block for each thread's object
-  // 0, then each object takes ObjectBytes, in the order its pointer is first
-  // loaded. A replay's pool holds the recorded objects only: object 0 in 16
-  // bytes for its 8 bytes of arguments, then each object at its size.
+  // After the table come the pool's three regions of PoolBytes, by default 16
+  // objects of ObjectBytes. A generation's pool starts with ObjectBytes for
+  // object 0, which every thread shares, then each object takes ObjectBytes,
+  // in the order its pointer is first loaded. A replay's pool holds the
+  // recorded objects only: object 0 in 16 bytes for its 8 bytes of arguments,
+  // then each object at ObjectBytes.
   for (uint64_t ObjectBytes : {16, 48, 128}) {
     for (uint32_t Slots : {1, 2, 5, 7}) {
-      uint64_t SliceBytes = (48 + 32 * (Slots - 1) + 15) & ~uint64_t(15);
-      uint64_t Grants = Slots > 6 ? Slots : 6;
       auto Multi =
           createGenerationFactory({3, 2, ObjectBytes, Slots, /*Seed=*/0});
       assert(Multi && Multi.value().size() ==
-                          128 + 6 * SliceBytes + 3 * 6 * Grants * ObjectBytes);
+                          poolAt(6, Slots) + 3 * 16 * ObjectBytes);
 
       auto G = createGenerationFactory({1, 1, ObjectBytes, Slots, /*Seed=*/0});
       assert(G);
       Factory F = std::move(G).value();
-      assert(F.size() == 128 + SliceBytes + 3 * Grants * ObjectBytes);
+      assert(F.size() == poolAt(1, Slots) + 3 * 16 * ObjectBytes);
       char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
       char *Data0 = static_cast<char *>(realAddress(A));
-      assert(Data0 == reinterpret_cast<char *>(F.data()) + 128 + SliceBytes);
+      assert(Data0 == reinterpret_cast<char *>(F.data()) + poolAt(1, Slots));
       char *Object = A;
       for (uint32_t I = 1; I < Slots; ++I) {
         char *Target = *static_cast<char **>(
@@ -61,12 +65,18 @@ int main(int, char **Argv) {
       assert(!writeGenerationRecord(Argv[1], F));
       auto R = createReplayFactory(Argv[1]);
       uint64_t Recorded = 16 + (Slots - 1) * ObjectBytes;
-      assert(R && R.value().size() == 128 + SliceBytes + 3 * Recorded);
+      assert(R && R.value().size() == poolAt(1, Slots) + 3 * Recorded);
       Factory Replay = std::move(R).value();
       Object = static_cast<char *>(__ig_prepare_thread(Replay.data(), 8));
-      for (uint32_t I = 1; I < Slots; ++I)
+      assert(realAddress(Object) ==
+             reinterpret_cast<char *>(Replay.data()) + poolAt(1, Slots));
+      for (uint32_t I = 1; I < Slots; ++I) {
         Object = *static_cast<char **>(
             __ig_pre_load(Object, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
+        assert(realAddress(Object) == reinterpret_cast<char *>(Replay.data()) +
+                                          poolAt(1, Slots) + 16 +
+                                          (I - 1) * ObjectBytes);
+      }
       Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
       assert(*static_cast<unsigned char *>(__ig_pre_load(
                  Last, 0, 1, 1, 1, INT64_MIN, INT64_MAX)) == Value);

@@ -7,9 +7,9 @@
 // RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=%inputgen-gpu-amdgpu-arch -filetype=obj %t.replay.bc -o %t.replay.o
 // RUN: ld.lld -flavor gnu -shared %t.replay.o -o %t.replay
 // RUN: %not %inputgen-gpu replay %t.replay --inputgen-data %t.missing 2>&1 | FileCheck --check-prefix=MISSING-DATA %S/direct-entry-reduction.h
-// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=1 --num-threads=1 --objects-per-thread=3 | FileCheck --check-prefix=GENERATE %S/direct-entry-reduction.h
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=1 --num-threads=1 --max-objects=3 | FileCheck --check-prefix=GENERATE %S/direct-entry-reduction.h
 // RUN: test -s %t.inputgen
-// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %S/direct-entry-reduction.h
+// RUN: %inputgen-gpu replay %t.replay --max-objects=2 | FileCheck --check-prefix=REPLAY %S/direct-entry-reduction.h
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.no-such-dir/value 2>&1 | FileCheck --check-prefix=OUTPUT-ERROR %S/direct-entry-reduction.h
 
 // REQUIRES: amdgpu, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-amdgpu-image

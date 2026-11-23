@@ -5,7 +5,7 @@
 // RUN: %inputgen-gpu-build accumulate -O0 %s %t
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=3 --num-threads=4 | FileCheck --check-prefix=GENERATE %s
 // RUN: %inputgen-gpu replay %t.replay --num-threads=1 | FileCheck --check-prefix=REPLAY %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --objects-per-thread=3 2>&1 | FileCheck --check-prefix=CAPACITY %s
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --max-objects=3 2>&1 | FileCheck --check-prefix=CAPACITY %s
 // RUN: %inputgen-gpu generate --seed=4 %t.generate --inputgen-data %t.grown --num-teams=1 --num-threads=1 --object-bytes=128 | FileCheck --check-prefix=GROWN %s
 // RUN: %inputgen-gpu replay %t.replay --inputgen-data %t.grown | FileCheck --check-prefix=GROWN-REPLAY %s
 //
@@ -15,48 +15,45 @@
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
-// Each thread generates its own strides, zone count and node index from its
-// seed, so each sums different nodes. With seed 0, threads 1, 2 and 7 to 10 get
-// a zone count no larger than their zone, so they have no zone and report 0.
-// The strides and node indices reach indices, so they take values from 0 to 8.
-// Generated values can be negative, and so can a sum.
+// Every thread shares the strides, the zone count, the zone-to-node map and the
+// nodes; zones that share a corner add onto it atomically, since one zone's
+// addition may land between another's. A thread reports what it added; a
+// thread whose zone is past the zone count reports 0. Generated values can be
+// negative.
 //
-// The input is overwritten before the launch ends, and a replay that did not
-// restore the recorded input would not report the same values.
-//
-// GENERATE:      {{^}}result[0] = -131{{$}}
-// GENERATE-NEXT: {{^}}result[1] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 369{{$}}
-// GENERATE-NEXT: {{^}}result[4] = -122{{$}}
-// GENERATE-NEXT: {{^}}result[5] = 423{{$}}
-// GENERATE-NEXT: {{^}}result[6] = 80{{$}}
+// GENERATE:      {{^}}result[0] = 6{{$}}
+// GENERATE-NEXT: {{^}}result[1] = 8{{$}}
+// GENERATE-NEXT: {{^}}result[2] = -3{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 11{{$}}
+// GENERATE-NEXT: {{^}}result[4] = -3{{$}}
+// GENERATE-NEXT: {{^}}result[5] = -1{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 6{{$}}
 // GENERATE-NEXT: {{^}}result[7] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[8] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[9] = 0{{$}}
 // GENERATE-NEXT: {{^}}result[10] = 0{{$}}
-// GENERATE-NEXT: {{^}}result[11] = 30{{$}}
+// GENERATE-NEXT: {{^}}result[11] = 0{{$}}
 //
-// REPLAY:      {{^}}replay result[0] = -131{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 369{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = -122{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = 423{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = 80{{$}}
+// REPLAY:      {{^}}replay result[0] = 6{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = 8{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = -3{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 11{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = -3{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = -1{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 6{{$}}
 // REPLAY-NEXT: {{^}}replay result[7] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[8] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[9] = 0{{$}}
 // REPLAY-NEXT: {{^}}replay result[10] = 0{{$}}
-// REPLAY-NEXT: {{^}}replay result[11] = 30{{$}}
+// REPLAY-NEXT: {{^}}replay result[11] = 0{{$}}
 //
 // The 4 objects are the arguments, ZoneValues, Nodes, and ZoneToNode.
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
-// With seed 4, thread 0 reaches a node past the end of a 128-byte object, which
-// grows it.
-// GROWN: {{^}}result[0] = -173{{$}}
-// GROWN-REPLAY: {{^}}replay result[0] = -173{{$}}
+// With seed 4, thread 0 reaches a node past the end of a 128-byte object, and
+// generation runs again with larger objects.
+// GROWN: {{^}}result[0] = 15{{$}}
+// GROWN-REPLAY: {{^}}replay result[0] = 15{{$}}
 
 #include "gpu-thread-id.h"
 
@@ -74,27 +71,20 @@ addToCorners(double *Nodes, long Node, long RowStride, long PlaneStride,
   for (int Z = 0; Z < 2; ++Z)
     for (int Y = 0; Y < 2; ++Y)
       for (int X = 0; X < 2; ++X)
-        Nodes[cornerOf(Node, X, Y, Z, RowStride, PlaneStride)] += Share;
+        __atomic_fetch_add(
+            &Nodes[cornerOf(Node, X, Y, Z, RowStride, PlaneStride)], Share,
+            __ATOMIC_RELAXED);
 }
 
-static double sumCorners(const double *Nodes, long Node, long RowStride,
-                         long PlaneStride) {
-  double Sum = 0.0;
-  for (int Z = 0; Z < 2; ++Z)
-    for (int Y = 0; Y < 2; ++Y)
-      for (int X = 0; X < 2; ++X)
-        Sum += Nodes[cornerOf(Node, X, Y, Z, RowStride, PlaneStride)];
-  return Sum;
-}
-
-// The entry function.
+// The entry function: adds its zone's value onto the zone's corners, which
+// zones of other threads share, and returns what it added.
 long accumulate(const double *ZoneValues, double *Nodes, const long *ZoneToNode,
                 long RowStride, long PlaneStride, long NumZones) {
   long Zone = GPU_TEAM_ID() * THREADS_PER_TEAM + GPU_THREAD_ID();
   if (Zone >= NumZones)
     return 0;
   long Node = ZoneToNode[Zone];
-  addToCorners(Nodes, Node, RowStride, PlaneStride,
-               ZoneValues[Node] / 8.0);
-  return (long)(8.0 * sumCorners(Nodes, Node, RowStride, PlaneStride));
+  double Share = ZoneValues[Node] / 8.0;
+  addToCorners(Nodes, Node, RowStride, PlaneStride, Share);
+  return (long)(8.0 * Share);
 }

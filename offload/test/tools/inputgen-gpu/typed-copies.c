@@ -3,12 +3,12 @@
 // generated values, and a pointer field copied from an unread source names the
 // source's object, so a store through the copy is seen through the source.
 // RUN: %inputgen-gpu-build typed_copies -O1 %s %t.o1
-// RUN: %inputgen-gpu generate --seed=0 %t.o1.generate --objects-per-thread=12 --inputgen-data=%t.o1.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate --seed=0 %t.o1.generate --max-objects=12 --inputgen-data=%t.o1.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o1.replay --inputgen-data=%t.o1.record | FileCheck %s --check-prefix=REP
-// RUN: %inputgen-gpu generate --seed=0 %t.o1.generate --objects-per-thread=12 --inputgen-data=%t.o1.again
+// RUN: %inputgen-gpu generate --seed=0 %t.o1.generate --max-objects=12 --inputgen-data=%t.o1.again
 // RUN: cmp %t.o1.record %t.o1.again
 // RUN: %inputgen-gpu-build typed_copies -O2 %s %t.o2
-// RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --objects-per-thread=12 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
+// RUN: %inputgen-gpu generate --seed=0 %t.o2.generate --max-objects=12 --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=GEN
 // RUN: %inputgen-gpu replay %t.o2.replay --inputgen-data=%t.o2.record | FileCheck %s --check-prefix=REP
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 // GEN: {{^}}result[0] = 7{{$}}

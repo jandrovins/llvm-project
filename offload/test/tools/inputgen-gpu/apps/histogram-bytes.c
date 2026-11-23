@@ -5,32 +5,33 @@
 //
 // RUN: %inputgen-gpu-build histogram -O0 %s %t
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --num-teams=2 --num-threads=4 --object-bytes=2048 | FileCheck --check-prefix=GENERATE %s
-// RUN: %inputgen-gpu replay %t.replay --objects-per-thread=2 | FileCheck --check-prefix=REPLAY %s
+// RUN: %inputgen-gpu replay %t.replay --max-objects=2 | FileCheck --check-prefix=REPLAY %s
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.again --num-teams=2 --num-threads=4 --object-bytes=2048
 // RUN: cmp %t.inputgen %t.again
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
 // Each thread's result for seed 0, as generated and replayed. The values are
-// what seed 0 gives, not derived by hand.
+// what seed 0 gives, not derived by hand. Every thread shares the data and
+// ItemsPerThread, 1 here, so each team's four threads count four items.
 //
-// GENERATE: {{^}}result[0] = 4{{$}}
-// GENERATE-NEXT: {{^}}result[1] = 3{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 3{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 5{{$}}
-// GENERATE-NEXT: {{^}}result[4] = 4{{$}}
-// GENERATE-NEXT: {{^}}result[5] = 6{{$}}
-// GENERATE-NEXT: {{^}}result[6] = 4{{$}}
-// GENERATE-NEXT: {{^}}result[7] = 3{{$}}
+// GENERATE: {{^}}result[0] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[1] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[2] = 1{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 3{{$}}
+// GENERATE-NEXT: {{^}}result[4] = 1{{$}}
+// GENERATE-NEXT: {{^}}result[5] = 1{{$}}
+// GENERATE-NEXT: {{^}}result[6] = 0{{$}}
+// GENERATE-NEXT: {{^}}result[7] = 2{{$}}
 //
-// REPLAY: {{^}}replay result[0] = 4{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = 3{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 3{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 5{{$}}
-// REPLAY-NEXT: {{^}}replay result[4] = 4{{$}}
-// REPLAY-NEXT: {{^}}replay result[5] = 6{{$}}
-// REPLAY-NEXT: {{^}}replay result[6] = 4{{$}}
-// REPLAY-NEXT: {{^}}replay result[7] = 3{{$}}
+// REPLAY: {{^}}replay result[0] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = 1{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 3{{$}}
+// REPLAY-NEXT: {{^}}replay result[4] = 1{{$}}
+// REPLAY-NEXT: {{^}}replay result[5] = 1{{$}}
+// REPLAY-NEXT: {{^}}replay result[6] = 0{{$}}
+// REPLAY-NEXT: {{^}}replay result[7] = 2{{$}}
 
 #include "gpu-thread-id.h"
 

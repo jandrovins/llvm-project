@@ -6,8 +6,8 @@
 // RUN: %inputgen-gpu replay %t.replay --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.record | FileCheck %s --check-prefix=REP
 // REQUIRES: nvptx64-nvidia-cuda, inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
-// GEN: {{^}}result[0] = 2{{$}}
-// REP: {{^}}replay result[0] = 2{{$}}
+// GEN: {{^}}result[0] = 30{{$}}
+// REP: {{^}}replay result[0] = 30{{$}}
 // IR: [[FN:%.*]] = load volatile ptr,
 // IR: call i32 [[FN]](i32
 

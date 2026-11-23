@@ -1,8 +1,9 @@
 // The seed and the value ranges decide the generated input: the same seed gives
 // the same record, another seed or range a different one, and the defaults are
-// seed 0, integers 0 to 16 and floating-point values -16 to 16. Each thread uses
-// the seed plus its thread index, so threads read different values, and replay
-// gives each thread what it generated.
+// seed 0, integers 0 to 16 and floating-point values -16 to 16. Every thread
+// draws from the same seed and shares the argument, reading its own four
+// elements of it, so threads read different values, and replay gives each
+// thread what it generated.
 //
 // RUN: %inputgen-gpu-build sum -O0 %s %t
 // RUN: %inputgen-gpu generate %t.generate --seed=3 --num-teams=2 --num-threads=2 --inputgen-data %t.three | FileCheck --check-prefix=GENERATE %s
@@ -24,22 +25,24 @@
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
-// With seed 3, thread 0 reads 8 + 11 + 11 + 11, and the other threads use seeds
-// 4, 5 and 6.
+// The values are what seed 3 gives, not derived by hand.
 //
-// GENERATE:      {{^}}result[0] = 41{{$}}
-// GENERATE-NEXT: {{^}}result[1] = 22{{$}}
-// GENERATE-NEXT: {{^}}result[2] = 43{{$}}
-// GENERATE-NEXT: {{^}}result[3] = 19{{$}}
+// GENERATE:      {{^}}result[0] = 30{{$}}
+// GENERATE-NEXT: {{^}}result[1] = 25{{$}}
+// GENERATE-NEXT: {{^}}result[2] = 17{{$}}
+// GENERATE-NEXT: {{^}}result[3] = 33{{$}}
 //
-// REPLAY:      {{^}}replay result[0] = 41{{$}}
-// REPLAY-NEXT: {{^}}replay result[1] = 22{{$}}
-// REPLAY-NEXT: {{^}}replay result[2] = 43{{$}}
-// REPLAY-NEXT: {{^}}replay result[3] = 19{{$}}
+// REPLAY:      {{^}}replay result[0] = 30{{$}}
+// REPLAY-NEXT: {{^}}replay result[1] = 25{{$}}
+// REPLAY-NEXT: {{^}}replay result[2] = 17{{$}}
+// REPLAY-NEXT: {{^}}replay result[3] = 33{{$}}
 
 // Every integer is 100.
 // HUNDRED-COUNT-4: result[{{[0-3]}}] = 400{{$}}
 
+#include "apps/gpu-thread-id.h"
+
 long sum(const int *Values) {
+  Values += 4 * (GPU_TEAM_ID() * 2 + GPU_THREAD_ID());
   return Values[0] + Values[1] + Values[2] + Values[3];
 }
