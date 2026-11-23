@@ -2,10 +2,10 @@
 // kernel of the RAJA Performance Suite: C = Scale * A * B for 32 x 32 integer
 // matrices every thread shares. Four teams of 256 threads each compute one
 // 16 x 16 tile of C, loading tiles of A and B into __shared__ memory between
-// barriers; each thread also takes its element directly from A and B and
-// returns the tiled one, or -1 if the two differ; the output's digest, which
-// the three modes of one record share, checks the writes of C. Written from
-// scratch for this test.
+// barriers; each thread also takes its element directly from A and B, and its
+// neighbour's, which it reads back from C after a barrier. It returns its tiled
+// element, or -1 if it differs from the direct one or C holds anything else for
+// the neighbour. Written from scratch for this test.
 // The RAJA Performance Suite: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build matmul -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --object-bytes=4096 --num-teams=4 --num-threads=256 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
@@ -52,9 +52,13 @@ int matmul(const int *A, const int *B, int *C, int Scale) {
       Sum += As[Ty][I] * Bs[I][Tx];
     GPU_TEAM_BARRIER();
   }
-  int Direct = 0;
-  for (int K = 0; K < N; ++K)
+  int Direct = 0, Neighbour = 0;
+  for (int K = 0; K < N; ++K) {
     Direct += A[Row * N + K] * B[K * N + Col];
+    Neighbour += A[Row * N + K] * B[K * N + (Col ^ 1)];
+  }
   C[Row * N + Col] = Scale * Sum;
-  return Sum == Direct ? Scale * Sum : -1;
+  GPU_TEAM_BARRIER();
+  int Ok = Sum == Direct && C[Row * N + (Col ^ 1)] == Scale * Neighbour;
+  return Ok ? Scale * Sum : -1;
 }
