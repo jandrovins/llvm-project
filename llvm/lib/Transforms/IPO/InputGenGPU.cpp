@@ -1583,9 +1583,19 @@ private:
     ValueHint Hint = Hints.lookup(Load);
     if (!Load)
       return Hint;
+    // Another thread may store to an atomic load's bytes outside the
+    // runtime's lock, so the runtime does not read them to check the value:
+    // the interval only bounds what is drawn, and the generate image drops
+    // the load's !range (dropAtomicRanges).
     if (isBoolTyped(*Load) && !Load->getType()->isIntegerTy(8)) {
       ValueHint Bytes;
-      Bytes.BoolBytes = true;
+      if (Load->isAtomic()) {
+        Bytes.Min = 0;
+        Bytes.Max = 1;
+        Bytes.Exact = true;
+      } else {
+        Bytes.BoolBytes = true;
+      }
       return Bytes;
     }
     if (std::optional<std::pair<int64_t, int64_t>> Interval =
@@ -1595,7 +1605,8 @@ private:
                [&](int64_t C) { return C < Min || C > Max; });
       Hint.Min = Min;
       Hint.Max = Max;
-      Hint.Exact = Hint.Legal = true;
+      Hint.Exact = true;
+      Hint.Legal = !Load->isAtomic();
       Hint.Bound = Hint.Ascending = false;
       return Hint;
     }
@@ -2277,6 +2288,12 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
       if (auto *GEP = dyn_cast<GetElementPtrInst>(&I))
         GEP->setNoWrapFlags(GEPNoWrapFlags::none());
   capCheckedAlignment(Instrumented);
+  // An atomic load's value is not checked against its interval (hintFor), so
+  // a value another thread stored outside it must not become poison.
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn))
+      if (auto *Load = dyn_cast<LoadInst>(&I); Load && Load->isAtomic())
+        Load->setMetadata(LLVMContext::MD_range, nullptr);
   // Wrapper creation itself mutates the module even when no callback is
   // inserted, so the Instrumentor's change result alone is insufficient.
   return PreservedAnalyses::none();
