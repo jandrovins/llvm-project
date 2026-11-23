@@ -406,6 +406,17 @@ Result<Factory> createReplayFactory(const std::string &Filename,
   if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
       !isValidFloatRange(Config))
     return Invalid;
+  // The result slots and the table grow with the recorded geometry, for which
+  // the record holds no bytes, so a few bytes of it could ask for gigabytes:
+  // they may take no more than the larger of the largest pool and its default.
+  uint64_t Slots =
+      inputgenGPUPoolOffset(numGPUThreads(Config), Config.MaxObjects);
+  uint64_t SlotLimit = std::max(MaxPoolBytes, DefaultMaxPoolBytes);
+  if (Slots > SlotLimit)
+    return Error("invalid InputGen data file '" + Filename +
+                 "': its launch needs " + std::to_string(Slots) +
+                 " bytes of result slots and object table, more than " +
+                 std::to_string(SlotLimit) + " bytes; raise --max-pool-bytes");
 
   // The table's rows, then each object's recorded bytes: check every count
   // against the file before anything is allocated.

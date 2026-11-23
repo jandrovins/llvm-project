@@ -359,6 +359,10 @@ static void checkMalformed(const Bytes &Good) {
   rejects(
       with32(with32(Good, NumTeamsAt + 8, 0x10000), NumThreadsAt + 4, 0x10000),
       Invalid);
+  // 2^30 threads fit 32 bits, but their result slots would take 32 GiB: the
+  // larger of the largest pool and its default, 500 MiB, bounds them too.
+  rejects(with32(with32(Good, NumTeamsAt, 0x4000), NumThreadsAt, 0x10000),
+          "bytes of result slots and object table, more than 524288000 bytes");
   rejects(with32(Good, ObjectBytesAt, 7), Invalid);
   rejects(with32(Good, ObjectBytesAt, 24), Invalid);
   rejects(with32(Good, ArgumentBytesAt, 72), Invalid);
