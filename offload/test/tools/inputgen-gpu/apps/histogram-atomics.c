@@ -8,6 +8,7 @@
 // B < 9 of each team returns its team's count in bin B, so each team's counts
 // add up to its 128 samples, over more than one bin. The samples drawn at -O0
 // and -O2 differ, as the loads' hints do. Written from scratch for this test.
+// The RAJA Performance Suite: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build histogram -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --int-min=0 --int-max=0 --num-teams=2 --num-threads=128 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep

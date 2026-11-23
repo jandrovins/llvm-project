@@ -6,6 +6,7 @@
 // returns the tiled one, or -1 if the two differ; the output's digest, which
 // the three modes of one record share, checks the writes of C. Written from
 // scratch for this test.
+// The RAJA Performance Suite: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build matmul -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --object-bytes=4096 --num-teams=4 --num-threads=256 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep

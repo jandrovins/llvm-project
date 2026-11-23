@@ -13,6 +13,7 @@
 // of the last team to finish the sum over every node, which must be the sum of
 // the two (conservation, Inputs/last-team.awk). Every other thread returns its
 // zone's volume. Written from scratch for this test.
+// The RAJA Performance Suite: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build nodal -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --int-min=-64 --int-max=64 --float-min=0 --float-max=0 --num-teams=2 --num-threads=128 --object-bytes=4096 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep

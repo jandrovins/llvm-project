@@ -14,6 +14,7 @@
 // writes are checked; thread 0 of each team returns its team's energy, nonzero,
 // and thread 1 of the last team the total, which must be their sum
 // (Inputs/last-team.awk). Written from scratch for this test.
+// The CUDA Samples: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build nbody -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --int-min=0 --int-max=0 --float-min=1 --num-teams=2 --num-threads=128 --object-bytes=4096 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep

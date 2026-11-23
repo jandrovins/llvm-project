@@ -20,6 +20,7 @@
 // (Inputs/team-sums.awk), with the array of the teams' counters left out.
 // Every other thread returns its edge count if it is in the frontier, else
 // -1. Written from scratch for this test.
+// The GAP Benchmark Suite: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build bfs_level -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --int-min=0 --int-max=3 --num-teams=2 --num-threads=128 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep

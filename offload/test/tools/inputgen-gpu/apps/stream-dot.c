@@ -15,6 +15,7 @@
 // total, which must be their sum. Which team finishes last differs from run to
 // run, so Inputs/last-team.awk takes the total out before the runs are
 // compared. Written from scratch for this test.
+// The RAJA Performance Suite: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build stream_dot -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --int-min=0 --int-max=0 --num-teams=2 --num-threads=128 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep

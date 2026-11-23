@@ -6,6 +6,7 @@
 // row's product, truncated, and some are nonzero; the output vector, which
 // only the threads' writes reach, has a digest, the same in the three modes of
 // one record. Written from scratch for this test.
+// HPCG: BSD 3-Clause license, which allows a rewrite.
 // RUN: %inputgen-gpu-build spmv -O0 %s %t.O0
 // RUN: %inputgen-gpu generate --seed=0 --num-teams=2 --num-threads=8 %t.O0.generate --inputgen-data=%t.O0.record 2>/dev/null | grep -v '^serialized' > %t.O0.gen
 // RUN: %inputgen-gpu replay %t.O0.replay --inputgen-data=%t.O0.record | sed -e 's/^replay //' > %t.O0.rep
