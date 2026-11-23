@@ -405,6 +405,10 @@ static void checkMalformed(const Bytes &Good) {
     Stray[At] = 1;
     rejects(Stray, Invalid);
   }
+  // A write-first byte starts at 0.
+  Bytes Written = Good;
+  Written[Object1At + 8] = 7;
+  rejects(Written, Invalid);
   // An extent ending on a block with nothing recorded is not one the writer
   // writes.
   {

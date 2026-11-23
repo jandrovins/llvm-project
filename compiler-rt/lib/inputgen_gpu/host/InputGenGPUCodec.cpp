@@ -453,8 +453,11 @@ Result<Factory> createReplayFactory(const std::string &Filename,
     const uint8_t *Mask = Data + Extent;
     bool LastBlockUsed = !Extent;
     for (uint64_t Offset = 0; Offset < Extent; ++Offset) {
+      // A byte stored to before anything read it starts at 0, in the run and
+      // in its record.
       bool Input = Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN;
-      if (!isRecordedMask(Mask[Offset]) || (!Input && Data[Offset]) ||
+      bool Zero = !Input || Mask[Offset] == INPUTGEN_GPU_BYTE_WRITTEN;
+      if (!isRecordedMask(Mask[Offset]) || (Zero && Data[Offset]) ||
           (Input && Offset >= Capacity))
         return Invalid;
       LastBlockUsed |= Input && Offset >= Extent - 16;
