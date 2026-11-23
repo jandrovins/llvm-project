@@ -352,6 +352,21 @@ static int isLive(InputGenGPUFactoryHeader *Factory, uint64_t Index) {
                         tableOf(Factory)[Index - 1].Live);
 }
 
+// Where the accessed bytes of a by-value object are in the thread's slot.
+// Out of line: the thread's index takes many registers, which inlined into
+// every callback would raise the generate kernel's count for every program,
+// with by-value arguments or not, and so lower the largest team that fits.
+static __attribute__((noinline)) void
+byValSlotAccess(InputGenGPUFactoryHeader *Factory,
+                const InputGenGPUByValSlot *ByVal, int64_t Offset,
+                ObjectAccess *Access) {
+  InputGenGPULaunchState *Launch = launchState(Factory);
+  char *Slots = (char *)Factory + Launch->ByValSlotOffset +
+                2 * threadIndex(Factory) * Launch->ByValSlotBytes;
+  Access->Slot = Slots + ByVal->SlotOffset + Offset;
+  Access->Present = (unsigned char *)Access->Slot + Launch->ByValSlotBytes;
+}
+
 // Resolve the token an access of Size bytes uses; under the lock. The token
 // must name a live object (error 6 otherwise), at an offset that is not
 // negative and is a multiple of Alignment (error 3 otherwise): the object's
@@ -425,14 +440,8 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
   Access->Input = Data + 2 * Factory->PoolBytes;
   Access->Slot = 0;
   Access->Present = 0;
-  if (ByVal) {
-    InputGenGPULaunchState *Launch = launchState(Factory);
-    char *Slots = (char *)Factory + Launch->ByValSlotOffset +
-                  2 * threadIndex(Factory) * Launch->ByValSlotBytes;
-    Access->Slot = Slots + ByVal->SlotOffset + Offset;
-    Access->Present =
-        (unsigned char *)Access->Slot + Launch->ByValSlotBytes;
-  }
+  if (ByVal)
+    byValSlotAccess(Factory, ByVal, Offset, Access);
   return 1;
 }
 
