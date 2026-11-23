@@ -11,10 +11,14 @@
 // CHECK-NEXT: result[1] = [[R1:[-+0-9.eE]+]]{{$}}
 // CHECK-NEXT: result[2] = [[R2:[-+0-9.eE]+]]{{$}}
 // CHECK-NEXT: result[3] = [[R3:[-+0-9.eE]+]]{{$}}
+// CHECK-NEXT: object args = [[O0:0x[0-9a-f]+]]{{$}}
+// CHECK-NEXT: object args+16 = [[O1:0x[0-9a-f]+]]{{$}}
 // CHECK-NEXT: replay result[0] = [[R0]]{{$}}
 // CHECK-NEXT: replay result[1] = [[R1]]{{$}}
 // CHECK-NEXT: replay result[2] = [[R2]]{{$}}
 // CHECK-NEXT: replay result[3] = [[R3]]{{$}}
+// CHECK-NEXT: object args = [[O0]]{{$}}
+// CHECK-NEXT: object args+16 = [[O1]]{{$}}
 // CHECK-NOT: {{.}}
 
 double mixed(int I, float F, double D, const double *P) {

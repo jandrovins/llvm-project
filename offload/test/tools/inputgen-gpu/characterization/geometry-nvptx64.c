@@ -20,7 +20,7 @@
 // GEN-NEXT: result[9] = 9{{$}}
 // GEN-NEXT: result[10] = 10{{$}}
 // GEN-NEXT: result[11] = 11{{$}}
-// GEN-NOT: {{.}}
+// GEN-NOT: result
 // REP: {{^}}replay result[0] = 0{{$}}
 // REP-NEXT: replay result[1] = 1{{$}}
 // REP-NEXT: replay result[2] = 2{{$}}
@@ -33,7 +33,7 @@
 // REP-NEXT: replay result[9] = 9{{$}}
 // REP-NEXT: replay result[10] = 10{{$}}
 // REP-NEXT: replay result[11] = 11{{$}}
-// REP-NOT: {{.}}
+// REP-NOT: result
 
 unsigned geometry(void) {
   if (__nvvm_read_ptx_sreg_nctaid_x() != 3 ||

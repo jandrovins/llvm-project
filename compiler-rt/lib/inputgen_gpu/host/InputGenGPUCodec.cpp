@@ -11,6 +11,7 @@
 #include "../inputgen_gpu_runtime_internal.h"
 #include "../inputgen_gpu_value_draw.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -534,6 +535,78 @@ LaunchError inspectLaunchError(const Factory &Value) {
 
 uint64_t neededObjectBytes(const Factory &Value) {
   return launchStateOf(Value).NeededObjectBytes;
+}
+
+Result<ObjectLayout> describeObjects(const Factory &Value) {
+  InputGenGPULaunchState Launch = launchStateOf(Value);
+  const InputGenGPUFactoryPointerRelation *Relations = tableOf(Value);
+  if (!hasValidCounts(Value, Launch.ObjectCount, Launch.ArgumentBytes) ||
+      !hasValidRelations(Value.Config, Relations, Launch.ObjectCount,
+                         Launch.ArgumentBytes))
+    return Error("the launch's object table is invalid");
+  ObjectLayout Layout;
+  Layout.ObjectCount = Launch.ObjectCount;
+  Layout.ArgumentBytes = Launch.ArgumentBytes;
+  for (uint32_t I = 0; I + 1 < Launch.ObjectCount; ++I)
+    Layout.Relations.push_back({Relations[I].OwnerObject,
+                                Relations[I].FieldOffset,
+                                Relations[I].TargetObject,
+                                Relations[I].TargetOffset});
+  return Layout;
+}
+
+std::vector<ObjectDigest> objectDigests(const Factory &Value,
+                                        const ObjectLayout &Layout) {
+  // Breadth-first from the arguments, each object's fields by offset; the
+  // first path that reaches an object names it.
+  std::vector<std::string> Paths(Layout.ObjectCount);
+  std::vector<uint32_t> Order;
+  std::vector<bool> Seen(Layout.ObjectCount);
+  Paths[0] = "args";
+  Seen[0] = true;
+  Order.push_back(0);
+  for (size_t Next = 0; Next < Order.size(); ++Next) {
+    std::vector<ObjectRelation> Fields;
+    for (const ObjectRelation &R : Layout.Relations)
+      if (R.Owner == Order[Next])
+        Fields.push_back(R);
+    std::sort(Fields.begin(), Fields.end(),
+              [](const ObjectRelation &A, const ObjectRelation &B) {
+                return A.FieldOffset < B.FieldOffset;
+              });
+    for (const ObjectRelation &R : Fields) {
+      if (Seen[R.Target])
+        continue;
+      Seen[R.Target] = true;
+      Paths[R.Target] =
+          Paths[Order[Next]] + "+" + std::to_string(R.FieldOffset);
+      Order.push_back(R.Target);
+    }
+  }
+  for (uint32_t I = 0; I < Layout.ObjectCount; ++I)
+    if (!Seen[I]) {
+      Paths[I] = "#" + std::to_string(I);
+      Order.push_back(I);
+    }
+  std::vector<ObjectDigest> Digests;
+  for (uint32_t Object : Order) {
+    const uint8_t *Data = objectData(Value, Object);
+    uint64_t Capacity =
+        objectCapacity(Value.Config, Layout.ArgumentBytes, Object);
+    std::vector<bool> Skip(Capacity);
+    for (const ObjectRelation &R : Layout.Relations)
+      if (R.Owner == Object)
+        for (uint64_t I = 0; I < sizeof(uint64_t); ++I)
+          Skip[R.FieldOffset + I] = true;
+    uint64_t Hash = 0xcbf29ce484222325ULL;
+    for (uint64_t I = 0; I < Capacity; ++I)
+      if (!Skip[I]) {
+        Hash ^= Data[I];
+        Hash *= 0x100000001b3ULL;
+      }
+    Digests.push_back({Paths[Object], Hash});
+  }
+  return Digests;
 }
 
 Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {

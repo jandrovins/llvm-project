@@ -50,15 +50,15 @@
 // what seed 0 gives, not derived by hand.
 // NOEXT: serialized input = {{.*}}.dir.with.dot/program.inputgen{{$}}
 // NOEXT-NEXT: result[0] = 19{{$}}
-// NOEXT-NOT: {{.}}
+// NOEXT-NOT: result
 // MULTI: serialized input = {{.*}}.dir.with.dot/program.part.inputgen{{$}}
 // MULTI-NEXT: result[0] = 19{{$}}
-// MULTI-NOT: {{.}}
+// MULTI-NOT: result
 // EXPLICIT: serialized input = {{.*}}.explicit{{$}}
 // EXPLICIT-NEXT: result[0] = 19{{$}}
-// EXPLICIT-NOT: {{.}}
+// EXPLICIT-NOT: result
 // REPLAY: {{^}}replay result[0] = 19{{$}}
-// REPLAY-NOT: {{.}}
+// REPLAY-NOT: result
 // IMAGE: {{^}}llvm-inputgen-gpu: error: failed to read image file '{{.*}}.missing.image'{{$}}
 // WRITE: {{^}}llvm-inputgen-gpu: error: failed to open generated data file '{{.*}}/missing-dir/record'{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2

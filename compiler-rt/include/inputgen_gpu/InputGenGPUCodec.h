@@ -165,6 +165,37 @@ LaunchError inspectLaunchError(const Factory &Value);
 uint64_t neededObjectBytes(const Factory &Value);
 
 
+// The objects of a launch as the host may trust them: how many, the argument
+// bytes, and each relation's {owner, field offset} -> {target, offset}, read
+// from a factory and checked against its configuration.
+struct ObjectRelation {
+  uint32_t Owner = 0;
+  uint32_t FieldOffset = 0;
+  uint32_t Target = 0;
+  uint32_t TargetOffset = 0;
+};
+struct ObjectLayout {
+  uint32_t ObjectCount = 0;
+  uint64_t ArgumentBytes = 0;
+  std::vector<ObjectRelation> Relations;
+};
+// Read before a replay's launch, whose program may overwrite the table, or
+// after a generation, from the table the runtime filled.
+Result<ObjectLayout> describeObjects(const Factory &Value);
+
+// One object's final bytes: its path from the arguments ("args", then
+// "+<field offset>" for each relation from them, "#<id>" for an object no
+// path reaches) and an FNV-1a digest of its data, leaving out the 8 bytes of
+// each recorded pointer field it owns, which hold a token in the generate
+// image and an address in native replay. In breadth-first order from the
+// arguments, fields by offset, so the order follows the paths, not the ids.
+struct ObjectDigest {
+  std::string Path;
+  uint64_t Digest = 0;
+};
+std::vector<ObjectDigest> objectDigests(const Factory &Value,
+                                        const ObjectLayout &Layout);
+
 // Generates the input globals a generate image's layout describes (the bytes
 // of its __ig_global_layout), from Config's seed and ranges. Every thread reads
 // the same values: they depend on the seed, the global's name and the field's

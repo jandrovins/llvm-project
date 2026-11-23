@@ -301,6 +301,15 @@ int runInputGenGPU() {
       return fail(FactoryOrErr.error().message());
     HostFactory = std::move(FactoryOrErr).value();
   }
+  // A replay's objects as the record gives them, before the program, which
+  // may overwrite the device's table, runs.
+  std::optional<inputgen_gpu::ObjectLayout> Objects;
+  if (!IsGenerate) {
+    auto Layout = inputgen_gpu::describeObjects(HostFactory);
+    if (!Layout)
+      return fail(Layout.error().message());
+    Objects = std::move(Layout).value();
+  }
   // Nothing checks the program's own code as it runs, so the record must be one
   // it can start from.
   if (IsNativeReplay)
@@ -555,6 +564,18 @@ int runInputGenGPU() {
       outs() << int64_t(Result.ResultBits[0]);
     outs() << "\n";
   }
+  // What the kernel left in each object, for comparing the modes of one
+  // record; a generation's objects come from the table the run filled.
+  if (IsGenerate) {
+    auto Layout = inputgen_gpu::describeObjects(HostFactory);
+    if (!Layout)
+      return fail(Layout.error().message());
+    Objects = std::move(Layout).value();
+  }
+  for (const inputgen_gpu::ObjectDigest &Object :
+       inputgen_gpu::objectDigests(HostFactory, *Objects))
+    outs() << "object " << Object.Path << " = "
+           << format_hex(Object.Digest, 18) << "\n";
   return 0;
 }
 
