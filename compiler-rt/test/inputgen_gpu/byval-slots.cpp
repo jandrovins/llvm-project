@@ -6,10 +6,11 @@
 // elsewhere, the argument's value; a byte one thread writes first is still
 // input for another; a pointer member reaches one shared object; bytes that
 // entered a slot stay there, so an atomic's write through a load's address
-// holds; an access past the struct is error 3; the record holds only the
-// shared object, and checked replay fills the slots from it. A struct larger
-// than the objects is error 9, so that generation runs again with objects
-// that hold it, and never reaches another object's bytes.
+// holds; a bool and then an int read at one offset share its byte; an access
+// past the struct is error 3; the record holds only the shared object, and
+// checked replay fills the slots from it. A struct larger than the objects is
+// error 9, so that generation runs again with objects that hold it, and never
+// reaches another object's bytes.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -207,6 +208,17 @@ int main(int, char **Argv) {
   assert(PointeeMask[0] == INPUTGEN_GPU_BYTE_INPUT && SharedX == X &&
          !__ig_error_pending());
   (void)Data;
+
+  // A bool, then an int at the same offset, as a union's members: the int
+  // keeps the bool's byte, drawn as 0 or 1, and draws the other three.
+  uint8_t Bool = *static_cast<uint8_t *>(
+      __ig_pre_load(S + 72, 0, 1, 1,
+                    INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_BOOL_BYTES,
+                    INT64_MIN, INT64_MAX, 0, 0));
+  int32_t Wide = read(S + 72);
+  assert(Bool <= 1 && (uint8_t)Wide == Bool && !__ig_error_pending());
+  for (int I = 72; I < 76; ++I)
+    assert(StructMask[I] == INPUTGEN_GPU_BYTE_INPUT);
 
   // A replay whose objects are smaller than the image's struct: error 3 on the
   // first access to it.
