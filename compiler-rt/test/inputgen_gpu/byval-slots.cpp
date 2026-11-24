@@ -7,7 +7,9 @@
 // input for another; a pointer member reaches one shared object; bytes that
 // entered a slot stay there, so an atomic's write through a load's address
 // holds; an access past the struct is error 3; the record holds only the
-// shared object, and checked replay fills the slots from it.
+// shared object, and checked replay fills the slots from it. A struct larger
+// than the objects is error 9, so that generation runs again with objects
+// that hold it, and never reaches another object's bytes.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -43,6 +45,20 @@ static void withSlots(Factory &F) {
   __ig_set_byval_slots(Table, 1);
 }
 
+// struct { int *Data; char Pad[56]; int X; char Rest[60]; }: 128 bytes, or
+// 2048 with a larger Rest.
+static InputGenGPUByValSlot Large[] = {{0, 0, 128}};
+
+static void withLargeSlots(Factory &F, uint32_t Size) {
+  Large[0].Size = Size;
+  std::vector<uint8_t> Bytes(sizeof(Large));
+  std::memcpy(Bytes.data(), Large, sizeof(Large));
+  auto SlotBytes = byValSlotBytes(Bytes);
+  assert(SlotBytes && SlotBytes.value() == Size);
+  assert(!addByValSlots(F, SlotBytes.value()));
+  __ig_set_byval_slots(Large, 1);
+}
+
 static void *load(char *P, int Size, int Kind = INPUTGEN_GPU_VALUE_INTEGER) {
   return __ig_pre_load(P, 0, Size, Size, Kind, INT64_MIN, INT64_MAX, 0, 0);
 }
@@ -68,6 +84,15 @@ static char *structOf(Factory &F, unsigned T) {
   char *Args = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
   assert(Args);
   return pointerAt(Args, INPUTGEN_GPU_VALUE_BYVAL_POINTER);
+}
+
+// Thread 0's load of the struct's pointer, for a load that fails: what the
+// callback gives is not read.
+static void touchStruct(Factory &F) {
+  Thread = 0;
+  char *Args = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+  assert(Args);
+  load(Args, 8, INPUTGEN_GPU_VALUE_BYVAL_POINTER);
 }
 
 int main(int, char **Argv) {
@@ -139,6 +164,59 @@ int main(int, char **Argv) {
   withSlots(Past);
   load(structOf(Past, 0) + 24, 4);
   assert(launchError(Past) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+
+  // A struct of 128 bytes in objects of 64: error 9 on the argument's first
+  // touch, asking for objects of 128, even before the program reads the
+  // struct, whose bytes past 64 would be the next object's.
+  G = createGenerationFactory({1, 1, 64, 4, /*Seed=*/0});
+  assert(G);
+  Factory Small = std::move(G).value();
+  withLargeSlots(Small, 128);
+  touchStruct(Small);
+  assert(launchError(Small) == INPUTGEN_GPU_FACTORY_ERROR_OBJECT &&
+         neededObjectBytes(Small) == 128 && objectCount(Small) == 1);
+
+  // No larger objects fit the pool's limit: error 3.
+  FactoryConfig Limited{1, 1, 64, 4, /*Seed=*/0};
+  Limited.PoolBytes = Limited.MaxPoolBytes = 1024;
+  G = createGenerationFactory(Limited);
+  assert(G);
+  Factory Capped = std::move(G).value();
+  withLargeSlots(Capped, 2048);
+  touchStruct(Capped);
+  assert(launchError(Capped) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
+
+  // In objects of 128, the struct's X and its pointer member's object are
+  // apart: reading X leaves the pointee unseen, and the pointee's first read
+  // draws its own value.
+  G = createGenerationFactory({1, 1, 128, 4, /*Seed=*/0});
+  assert(G);
+  Factory Fits = std::move(G).value();
+  withLargeSlots(Fits, 128);
+  char *S = structOf(Fits, 0);
+  char *D = pointerAt(S);
+  int32_t X = read(S + 64);
+  uint8_t *Pointee = objectData(Fits, 2);
+  uint8_t *PointeeMask = Pointee + header(Fits)->PoolBytes;
+  uint8_t *StructMask = objectData(Fits, 1) + header(Fits)->PoolBytes;
+  assert(PointeeMask[0] == INPUTGEN_GPU_BYTE_UNSEEN &&
+         StructMask[64] == INPUTGEN_GPU_BYTE_INPUT);
+  int32_t Data = read(D);
+  int32_t SharedX;
+  std::memcpy(&SharedX, objectData(Fits, 1) + 64, 4);
+  assert(PointeeMask[0] == INPUTGEN_GPU_BYTE_INPUT && SharedX == X &&
+         !__ig_error_pending());
+  (void)Data;
+
+  // A replay whose objects are smaller than the image's struct: error 3 on the
+  // first access to it.
+  assert(!writeGenerationRecord(Argv[1], Fits));
+  R = createReplayFactory(Argv[1]);
+  assert(R);
+  Factory Shrunk = std::move(R).value();
+  withLargeSlots(Shrunk, 256);
+  load(structOf(Shrunk, 0) + 64, 4);
+  assert(launchError(Shrunk) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
 
   // A table that is not one.
   assert(!byValSlotBytes(std::vector<uint8_t>(23)));

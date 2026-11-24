@@ -367,6 +367,23 @@ byValSlotAccess(InputGenGPUFactoryHeader *Factory,
   Access->Present = (unsigned char *)Access->Slot + Launch->ByValSlotBytes;
 }
 
+// Objects of End bytes are needed; under the lock. In a generation, when an
+// object of up to MaxPoolBytes would do, error 9, recording End so that the
+// host can generate again with larger objects; error 3 otherwise.
+static void needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
+  uint64_t Largest = Factory->MaxPoolBytes < INPUTGEN_GPU_MAX_OBJECT_BYTES
+                         ? Factory->MaxPoolBytes
+                         : INPUTGEN_GPU_MAX_OBJECT_BYTES;
+  if (Factory->Mode != INPUTGEN_MODE_GENERATE || End > Largest) {
+    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return;
+  }
+  InputGenGPULaunchState *Launch = launchState(Factory);
+  if (End > Launch->NeededObjectBytes)
+    Launch->NeededObjectBytes = End;
+  fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_OBJECT, 0);
+}
+
 // Resolve the token an access of Size bytes uses; under the lock. The token
 // must name a live object (error 6 otherwise), at an offset that is not
 // negative and is a multiple of Alignment (error 3 otherwise): the object's
@@ -375,10 +392,12 @@ byValSlotAccess(InputGenGPUFactoryHeader *Factory,
 // MaxPoolBytes would hold it, recording the end it needs so that the host can
 // generate again with larger objects; it is error 3 otherwise, for object 0,
 // the arguments, and in a replay, where every object has the capacity the
-// recording gave it. A by-value object's capacity is its struct's size, and
-// an access past it is error 3. Objects never move, so the address Access
-// gives stays valid for the access that uses it. Returns whether Access
-// describes bytes.
+// recording gave it. An access past a by-value object's struct is error 3;
+// its object must hold the whole struct, which the program's own copy reads in
+// native replay, so an object smaller than the struct is treated as an access
+// up to the struct's end. Objects never move, so the address Access gives
+// stays valid for the access that uses it. Returns whether Access describes
+// bytes.
 static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
                    uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
   uint64_t Id;
@@ -403,32 +422,25 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
       fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
       return 0;
     }
-    Capacity = ByVal->Size;
   }
   if (Offset < 0 || (Alignment && (uint64_t)Offset % Alignment)) {
     fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return 0;
   }
-  if (ByVal && ((uint64_t)Offset > Capacity ||
-                Size > Capacity - (uint64_t)Offset)) {
+  if (ByVal && ((uint64_t)Offset > ByVal->Size ||
+                Size > ByVal->Size - (uint64_t)Offset)) {
     fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return 0;
   }
-  if ((uint64_t)Offset > Capacity || Size > Capacity - (uint64_t)Offset) {
-    // A size near 2^64, as a memset may have, wraps: no object holds it.
-    uint64_t End = (uint64_t)Offset + Size;
-    uint64_t Largest = Factory->MaxPoolBytes < INPUTGEN_GPU_MAX_OBJECT_BYTES
-                           ? Factory->MaxPoolBytes
-                           : INPUTGEN_GPU_MAX_OBJECT_BYTES;
-    if (!Index || !Size || Factory->Mode != INPUTGEN_MODE_GENERATE ||
-        End < Size || End > Largest) {
+  // A size near 2^64, as a memset may have, wraps: no object holds it.
+  uint64_t End = (uint64_t)Offset + Size;
+  if (ByVal && ByVal->Size > Capacity)
+    End = ByVal->Size;
+  if (End > Capacity || End < Size) {
+    if (!Index || !Size || End < Size)
       fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-      return 0;
-    }
-    InputGenGPULaunchState *Launch = launchState(Factory);
-    if (End > Launch->NeededObjectBytes)
-      Launch->NeededObjectBytes = End;
-    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_OBJECT, 0);
+    else
+      needObjectBytes(Factory, End);
     return 0;
   }
   char *Data = getObject(Factory, Index) + Offset;
@@ -467,6 +479,20 @@ relationFor(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
   if (inputgenGPUObjectsEnd(Factory->ArgumentReservation, Factory->ObjectBytes,
                             Count + 1) > Factory->PoolBytes)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POOL, 0);
+  if (ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER) {
+    // Its object holds the whole struct, even when the program reads none of
+    // it, as the program's own copy reads all of it in native replay.
+    InputGenGPUFactoryPointerRelation Wanted = {0};
+    Wanted.OwnerObject = Access->Object;
+    Wanted.FieldOffset = Access->Offset;
+    const InputGenGPUByValSlot *ByVal = byValSlotFor(Factory, &Wanted);
+    if (!ByVal)
+      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
+    if (ByVal->Size > Factory->ObjectBytes) {
+      needObjectBytes(Factory, ByVal->Size);
+      return 0;
+    }
+  }
   InputGenGPUFactoryPointerRelation *Relation = &Relations[Count - 1];
   Relation->OwnerObject = Access->Object;
   Relation->FieldOffset = Access->Offset;
