@@ -827,14 +827,34 @@ static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
   return Access.Data;
 }
 
-// Serve a request without the lock when every byte it touches is already
-// decided, which never changes: the address, after the checks the locked path
-// makes for a decided access, or null when the lock is needed (an unseen byte,
-// a by-value object, an error to report or a larger object to ask for). Writes
-// nothing of the factory. A byte is read through its mark, loaded with acquire,
-// so that its data and saved input are in place; a row's Live and ObjectCount
-// are loaded with acquire by `locate`. Out of line: inlined into every callback
-// it would raise the generate kernel's registers, and so lower the largest team
+// What the marks of a pointer-kind load's bytes say of the field: every byte
+// supplied (it holds a pointer), an unseen byte (the lock decides), or all
+// decided and some scalar input (not a pointer: error 5). Each mark is loaded
+// with acquire.
+enum { FIELD_POINTER, FIELD_UNSEEN, FIELD_NOT_POINTER };
+static int pointerField(const ObjectAccess *Access, uint32_t Size) {
+  uint32_t Unseen = 0, Supplied = 0;
+  for (uint32_t I = 0; I < Size; ++I) {
+    unsigned char Mark = loadMask(&Access->Mask[I]);
+    Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+    Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
+                Mark == INPUTGEN_GPU_BYTE_WRITTEN;
+  }
+  return Supplied == Size ? FIELD_POINTER
+         : Unseen         ? FIELD_UNSEEN
+                          : FIELD_NOT_POINTER;
+}
+
+// Serve a request without the lock when everything it needs is already decided,
+// which never changes: the address, after the checks the locked path makes for a
+// decided access, or null when the lock is needed (an unseen byte, an error to
+// report other than the ones below, or a larger object to ask for). Writes
+// nothing of the factory's shared objects; it writes a thread's own by-value
+// slot, and reports, lock-free, a decided scalar read as a pointer and a partly
+// held pointer member. A byte is read through its mark, loaded with acquire, so
+// that its data and saved input are in place; a row's Live and ObjectCount are
+// loaded with acquire by `locate`. Out of line: inlined into every callback it
+// would raise the generate kernel's registers, and so lower the largest team
 // that launches.
 static __attribute__((noinline)) void *
 tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
@@ -861,17 +881,11 @@ tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
         return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
       if (R->Size != sizeof(void *))
         return 0;
-      uint32_t Unseen = 0, Supplied = 0;
-      for (uint32_t I = 0; I < Size; ++I) {
-        unsigned char Mark = loadMask(&Access.Mask[I]);
-        Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
-        Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
-                    Mark == INPUTGEN_GPU_BYTE_WRITTEN;
-      }
-      if (Supplied != Size)
-        return Unseen
-                   ? 0
-                   : fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+      int Field = pointerField(&Access, Size);
+      if (Field == FIELD_UNSEEN)
+        return 0;
+      if (Field == FIELD_NOT_POINTER)
+        return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
     } else {
       if (!isScalarKind(R->ValueKind, (int64_t)R->Size))
         return 0;
@@ -886,18 +900,11 @@ tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
   if (R->Kind == REQUEST_LOAD && isPointerKind(R->ValueKind)) {
     if (R->Size != sizeof(void *))
       return 0;
-    uint32_t Unseen = 0, Supplied = 0;
-    for (uint32_t I = 0; I < Size; ++I) {
-      unsigned char Mark = loadMask(&Access.Mask[I]);
-      Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
-      Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
-                  Mark == INPUTGEN_GPU_BYTE_WRITTEN;
-    }
-    if (Supplied == Size)
-      return Access.Data;
-    // Some bytes are scalar input and none is unseen: decided, and no pointer.
-    return Unseen ? 0
-                  : fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+    int Field = pointerField(&Access, Size);
+    return Field == FIELD_POINTER ? Access.Data
+           : Field == FIELD_UNSEEN
+               ? 0
+               : fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
   }
   if (R->Kind == REQUEST_LOAD && !isScalarKind(R->ValueKind, (int64_t)R->Size))
     return 0;
@@ -918,11 +925,12 @@ tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
 // active lanes in the branch is exactly those lanes, the same in each of them,
 // so the loop over it is uniform, and inside the if exactly one lane is active,
 // which takes the lock, serves and releases before the if ends; where lanes run
-// independently, each lane's own mask contains it, so it is served once. So a
-// lane spins only while a lane of another warp or wavefront holds the lock,
-// never one of its own, which on lockstep hardware could not run to release
-// it. The holder waits for nothing while it holds the lock: serve never takes
-// it again, and fail is one compare-and-swap.
+// independently, each lane's own mask contains it, so it is served once. So on
+// lockstep hardware a lane spins only while a lane of another warp or wavefront
+// holds the lock, never one of its own, which could not run to release it;
+// where lanes run independently a lane may wait for one of its own warp, which
+// can run. The holder waits for nothing while it holds the lock: serve never
+// takes it again, and fail is one compare-and-swap.
 static void *locked(InputGenGPUFactoryHeader *Factory, const Request *R) {
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
