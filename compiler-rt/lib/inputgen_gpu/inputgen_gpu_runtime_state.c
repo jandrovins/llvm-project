@@ -111,6 +111,16 @@ static InputGenGPULaunchState *launchState(InputGenGPUFactoryHeader *Factory) {
 // byte's data and saved input and with release, so a reader that sees the byte
 // decided sees what it was decided with. Live and ObjectCount are written with
 // release too, so a reader that sees a row's Live set sees the row.
+// A host test may stop a thread at the points where a first touch publishes its
+// bytes, to make the interleaving it wants: after the data and saved input are
+// written (0), after the target's Live is set (1), after the marks (2).
+#if defined(INPUTGEN_GPU_TEST_HOOKS)
+void inputgen_test_hook(int Point);
+#define INPUTGEN_TEST_HOOK(Point) inputgen_test_hook(Point)
+#else
+#define INPUTGEN_TEST_HOOK(Point) ((void)0)
+#endif
+
 static unsigned char loadMask(const unsigned char *Mask) {
   return __scoped_atomic_load_n(Mask, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
 }
@@ -556,9 +566,11 @@ static void markWritten(InputGenGPUFactoryHeader *Factory,
   for (uint64_t I = 0; I < Size; ++I)
     if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
       Access->Data[I] = Access->Input[I] = 0;
+  INPUTGEN_TEST_HOOK(0);
   for (uint64_t I = 0; I < Size; ++I)
     if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
       publishMask(&Access->Mask[I], State);
+  INPUTGEN_TEST_HOOK(2);
 }
 
 // The value of an unseen input, drawn from the seed and the accessed field,
@@ -691,11 +703,14 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     uint64_t Token = inputgenGPUEncodePointer(Relation->TargetObject,
                                               (int64_t)Relation->TargetOffset);
     __builtin_memcpy(Access.Data, &Token, sizeof(Token));
+    INPUTGEN_TEST_HOOK(0);
     // Object zero, a target a record may name, is always live.
     if (Relation->TargetObject)
       publishLive(&tableOf(Factory)[Relation->TargetObject - 1]);
+    INPUTGEN_TEST_HOOK(1);
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
       publishMask(&Access.Mask[I], INPUTGEN_GPU_BYTE_NOT_INPUT);
+    INPUTGEN_TEST_HOOK(2);
     return Access.Data;
   }
 
@@ -724,9 +739,11 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
     if (Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
       Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
+  INPUTGEN_TEST_HOOK(0);
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
     if (Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
       publishMask(&Access.Mask[I], INPUTGEN_GPU_BYTE_INPUT);
+  INPUTGEN_TEST_HOOK(2);
   if (Skip)
     return Access.Data;
   return legalRead(Factory, &Access, ValueSize, ValueKind, R->HintMin,
@@ -789,6 +806,50 @@ static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
   return Access.Data;
 }
 
+// Serve a request without the lock when every byte it touches is already
+// decided, which never changes: the address, after the checks the locked path
+// makes for a decided access, or null when the lock is needed (an unseen byte,
+// a by-value object, an error to report or a larger object to ask for). Writes
+// nothing of the factory. A byte is read through its mark, loaded with acquire,
+// so that its data and saved input are in place; a row's Live and ObjectCount
+// are loaded with acquire by `locate`. Out of line: inlined into every callback
+// it would raise the generate kernel's registers, and so lower the largest team
+// that launches.
+static __attribute__((noinline)) void *
+tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
+  ObjectAccess Access;
+  uint64_t End;
+  if (locate(Factory, R->Pointer, R->Size, R->Alignment, &Access, &End) ||
+      Access.Slot)
+    return 0;
+  uint32_t Size = (uint32_t)R->Size;
+  if (R->Kind == REQUEST_LOAD && isPointerKind(R->ValueKind)) {
+    if (R->Size != sizeof(void *))
+      return 0;
+    uint32_t Unseen = 0, Supplied = 0;
+    for (uint32_t I = 0; I < Size; ++I) {
+      unsigned char Mark = loadMask(&Access.Mask[I]);
+      Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+      Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
+                  Mark == INPUTGEN_GPU_BYTE_WRITTEN;
+    }
+    if (Supplied == Size)
+      return Access.Data;
+    // Some bytes are scalar input and none is unseen: decided, and no pointer.
+    return Unseen ? 0
+                  : fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+  }
+  if (R->Kind == REQUEST_LOAD && !isScalarKind(R->ValueKind, (int64_t)R->Size))
+    return 0;
+  for (uint64_t I = 0; I < R->Size; ++I)
+    if (loadMask(&Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
+      return 0;
+  if (R->Kind != REQUEST_LOAD)
+    return Access.Data;
+  return legalRead(Factory, &Access, (int64_t)R->Size, R->ValueKind, R->HintMin,
+                   R->HintMax, R->Pointer);
+}
+
 // Serve a request for a token under the launch-wide lock. The lanes of a warp
 // or wavefront take turns: the mask of active lanes is the same in each of
 // them, so the loop over it is uniform, and inside the if exactly one lane is
@@ -833,7 +894,8 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   Request R = {REQUEST_LOAD, Pointer,  (uint64_t)ValueSize,
                (uint64_t)Alignment, ValueKind, HintMin,
                HintMax,      Candidates, CandidateCount};
-  return locked(Factory, &R);
+  void *Fast = tryDecided(Factory, &R);
+  return Fast ? Fast : locked(Factory, &R);
 }
 
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
@@ -844,7 +906,8 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return untagged(Factory, Pointer);
   Request R = {REQUEST_STORE, Pointer, (uint64_t)ValueSize,
                (uint64_t)Alignment, ValueKind, 0, 0, 0, 0};
-  return locked(Factory, &R);
+  void *Fast = tryDecided(Factory, &R);
+  return Fast ? Fast : locked(Factory, &R);
 }
 
 void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
@@ -865,6 +928,9 @@ void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
     return Pointer;
   }
   Request R = {REQUEST_MEMSET, Pointer, Size, Alignment, 0, 0, 0, 0, 0};
+  void *Fast = tryDecided(Factory, &R);
+  if (Fast)
+    return Fast;
   void *Result = locked(Factory, &R);
   return Result ? Result : Pointer;
 }
