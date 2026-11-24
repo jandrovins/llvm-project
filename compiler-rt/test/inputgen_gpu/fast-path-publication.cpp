@@ -4,12 +4,14 @@
 // place. The test holds a writer at each step with the runtime's test hooks, and
 // a reader on the same bytes either waits for the lock (the marks are not
 // published) or finishes while the writer still holds it (they are), with the
-// right value. Both threads start before the writer touches the object, and the
-// test publishes nothing itself between the writer's data and the reader's call:
-// the only ordering between them is the runtime's. A reader that finishes early
-// on unpublished bytes, or waits on published ones, fails the test; on a runtime
-// where every access takes the lock, the "finishes while the writer holds the
-// lock" cases time out.
+// right value. Both threads start behind one gate before the writer touches the
+// object, and every flag the test uses between them is relaxed: it orders nothing
+// the runtime should order, so the only happens-before between the writer's data
+// and the reader's read is the runtime's. A reader that finishes early on
+// unpublished bytes, or waits on published ones, fails the test; where the
+// reader must wait, the test waits until the reader has failed to take the lock
+// (hook point 3) before it lets the writer go. On a runtime where every access
+// takes the lock, the "finishes while the writer holds the lock" cases time out.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -DINPUTGEN_GPU_TEST_HOOKS -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -pthread -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -35,12 +37,19 @@ extern "C" unsigned inputgen_test_thread() { return Thread; }
 // The writer stops at hook point Window until Release is set.
 static thread_local bool IsWriter;
 static std::atomic<int> Window{-1};
-static std::atomic<int> Held{0}, Release{0};
+static std::atomic<int> Held{0}, Release{0}, ReaderSpinning{0};
+static constexpr auto Relaxed = std::memory_order_relaxed;
 extern "C" void inputgen_test_hook(int Point) {
-  if (!IsWriter || Point != Window.load(std::memory_order_relaxed))
+  if (Point == 3) {
+    // A thread failed to take the lock: the reader, since the writer holds it.
+    if (!IsWriter)
+      ReaderSpinning.store(1, Relaxed);
     return;
-  Held.store(1);
-  while (!Release.load())
+  }
+  if (!IsWriter || Point != Window.load(Relaxed))
+    return;
+  Held.store(1, Relaxed);
+  while (!Release.load(Relaxed))
     std::this_thread::yield();
 }
 
@@ -48,14 +57,14 @@ static void check(bool Ok, const char *What) {
   if (Ok)
     return;
   std::fprintf(stderr, "FAILED: %s\n", What);
-  Release.store(1);
+  Release.store(1, Relaxed);
   std::_Exit(1);
 }
 
 static bool waitFor(std::atomic<int> &Flag, int Milliseconds) {
   auto End = std::chrono::steady_clock::now() +
              std::chrono::milliseconds(Milliseconds);
-  while (!Flag.load()) {
+  while (!Flag.load(Relaxed)) {
     if (std::chrono::steady_clock::now() > End)
       return false;
     std::this_thread::yield();
@@ -83,57 +92,74 @@ enum Shape { Scalar, Partial, Pointer };
 // bytes, then the reader reads 8; Pointer: the field at A, then the reader
 // follows the token to a decided scalar). Returns after both threads finished.
 static void window(Factory &F, Shape S, int Point, bool ReaderWaits) {
-  Window.store(Point);
-  Held.store(0);
-  Release.store(0);
+  Window.store(Point, Relaxed);
+  Held.store(0, Relaxed);
+  Release.store(0, Relaxed);
+  ReaderSpinning.store(0, Relaxed);
   Thread = 0;
   char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
   Thread = 1;
   __ig_prepare_thread(F.data(), 16);
   uint64_t WriterValue = 0, ReaderValue = 0;
   std::atomic<int> ReaderStarted{0}, ReaderDone{0}, WriterDone{0};
+  // Both workers start behind one gate, before the writer touches the object.
+  std::atomic<int> Ready{0}, Go{0};
+  auto gate = [&] {
+    Ready.fetch_add(1, Relaxed);
+    while (!Go.load(Relaxed))
+      std::this_thread::yield();
+  };
   std::thread Writer([&] {
     Thread = 0;
     IsWriter = true;
+    gate();
     if (S == Pointer)
       WriterValue = loadBytes(loadPointer(A), 4);
     else
       WriterValue = loadBytes(A + 8, 4);
-    WriterDone.store(1);
+    WriterDone.store(1, Relaxed);
   });
   std::thread Reader([&] {
     Thread = 1;
+    gate();
     if (!waitFor(Held, 3000))
       return;
-    ReaderStarted.store(1);
+    ReaderStarted.store(1, Relaxed);
     if (S == Pointer)
       ReaderValue = loadBytes(loadPointer(A), 4);
     else if (S == Partial)
       ReaderValue = loadBytes(A + 8, 8);
     else
       ReaderValue = loadBytes(A + 8, 4);
-    ReaderDone.store(1);
+    ReaderDone.store(1, Relaxed);
   });
+  while (Ready.load(Relaxed) < 2)
+    std::this_thread::yield();
+  Go.store(1, Relaxed);
   check(waitFor(Held, 3000), "the writer reached the hook point");
   check(waitFor(ReaderStarted, 3000), "the reader started");
   if (ReaderWaits) {
-    // The marks are not published: the reader must still be waiting.
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    check(!ReaderDone.load(), "a reader finished on bytes not yet published");
+    // The marks are not published: the reader must wait for the lock. Wait
+    // until it has failed to take it, then check it is still waiting.
+    check(waitFor(ReaderSpinning, 3000),
+          "the reader tried the lock on bytes not yet published");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    check(!ReaderDone.load(Relaxed),
+          "a reader finished on bytes not yet published");
   } else {
     // The marks are published: the reader finishes while the writer holds the
     // lock, without taking it.
     check(waitFor(ReaderDone, 5000),
           "a reader on published bytes finished without the lock");
   }
-  Release.store(1);
+  Release.store(1, Relaxed);
   Writer.join();
   Reader.join();
-  check(ReaderDone.load() && WriterDone.load(), "both finished");
+  check(ReaderDone.load(Relaxed) && WriterDone.load(Relaxed), "both finished");
   check((ReaderValue & 0xffffffffull) == WriterValue,
         "the reader read the value the writer drew");
   check(!__ig_error_pending(), "no error");
-  Window.store(-1);
+  Window.store(-1, Relaxed);
 }
 
 int main(int, char **Argv) {

@@ -115,7 +115,8 @@ static InputGenGPULaunchState *launchState(InputGenGPUFactoryHeader *Factory) {
 // release too, so a reader that sees a row's Live set sees the row.
 // A host test may stop a thread at the points where a first touch publishes its
 // bytes, to make the interleaving it wants: after the data and saved input are
-// written (0), after the target's Live is set (1), after the marks (2).
+// written (0), after the target's Live is set (1), after the marks (2); and see
+// a thread fail to take the lock (3).
 #if defined(INPUTGEN_GPU_TEST_HOOKS)
 void inputgen_test_hook(int Point);
 #define INPUTGEN_TEST_HOOK(Point) inputgen_test_hook(Point)
@@ -930,7 +931,7 @@ static void *locked(InputGenGPUFactoryHeader *Factory, const Request *R) {
     if (laneId() == (uint32_t)__builtin_ctzll(Left)) {
       while (__scoped_atomic_exchange_n(Lock, 1u, __ATOMIC_ACQUIRE,
                                         __MEMORY_SCOPE_DEVICE))
-        ;
+        INPUTGEN_TEST_HOOK(3);
       Result = serve(Factory, R);
       __scoped_atomic_store_n(Lock, 0u, __ATOMIC_RELEASE,
                               __MEMORY_SCOPE_DEVICE);
