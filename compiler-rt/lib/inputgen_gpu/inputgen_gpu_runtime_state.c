@@ -106,6 +106,24 @@ static InputGenGPULaunchState *launchState(InputGenGPUFactoryHeader *Factory) {
                                     inputgenGPULaunchStateOffset());
 }
 
+// The words other threads read without the lock are accessed atomically at
+// device scope. A byte of an object's mask is written under the lock, after the
+// byte's data and saved input and with release, so a reader that sees the byte
+// decided sees what it was decided with. Live and ObjectCount are written with
+// release too, so a reader that sees a row's Live set sees the row.
+static unsigned char loadMask(const unsigned char *Mask) {
+  return __scoped_atomic_load_n(Mask, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+}
+
+static void publishMask(unsigned char *Mask, unsigned char State) {
+  __scoped_atomic_store_n(Mask, State, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+}
+
+static void publishLive(InputGenGPUFactoryPointerRelation *Row) {
+  __scoped_atomic_store_n(&Row->Live, 1u, __ATOMIC_RELEASE,
+                          __MEMORY_SCOPE_DEVICE);
+}
+
 static InputGenGPUResultSlot *slotAt(InputGenGPUFactoryHeader *Factory,
                                      uint64_t ThreadIndex) {
   return (InputGenGPUResultSlot *)((char *)Factory +
@@ -348,8 +366,12 @@ byValSlotFor(const InputGenGPUFactoryHeader *Factory,
 // Whether object Index is one the program has been given a pointer to in this
 // run: object zero, and an object a relation's first touch has supplied.
 static int isLive(InputGenGPUFactoryHeader *Factory, uint64_t Index) {
-  return Index == 0 || (Index < launchState(Factory)->ObjectCount &&
-                        tableOf(Factory)[Index - 1].Live);
+  return Index == 0 ||
+         (Index < __scoped_atomic_load_n(&launchState(Factory)->ObjectCount,
+                                         __ATOMIC_ACQUIRE,
+                                         __MEMORY_SCOPE_DEVICE) &&
+          __scoped_atomic_load_n(&tableOf(Factory)[Index - 1].Live,
+                                 __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE));
 }
 
 // Where the accessed bytes of a by-value object are in the thread's slot.
@@ -501,9 +523,11 @@ relationFor(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
   Relation->TargetObject = Count;
   Relation->TargetOffset = 0;
   Relation->ValueKind = (uint32_t)ValueKind;
-  Relation->Live = 0;
+  // The row's Live is zero: rows past ObjectCount are zero, and Live is only
+  // ever set, atomically, by the first load of a field that points here.
   Relation->Key = inputgenGPUObjectKey(Access->Key, Access->Offset);
-  Launch->ObjectCount = Count + 1;
+  __scoped_atomic_store_n(&Launch->ObjectCount, Count + 1, __ATOMIC_RELEASE,
+                          __MEMORY_SCOPE_DEVICE);
   return Relation;
 }
 
@@ -520,10 +544,11 @@ static void markWritten(InputGenGPUFactoryHeader *Factory,
           ? INPUTGEN_GPU_BYTE_WRITTEN
           : INPUTGEN_GPU_BYTE_NOT_INPUT;
   for (uint64_t I = 0; I < Size; ++I)
-    if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN) {
+    if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
       Access->Data[I] = Access->Input[I] = 0;
-      Access->Mask[I] = State;
-    }
+  for (uint64_t I = 0; I < Size; ++I)
+    if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
+      publishMask(&Access->Mask[I], State);
 }
 
 // The value of an unseen input, drawn from the seed and the accessed field,
@@ -637,9 +662,9 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     __builtin_memcpy(Access.Data, &Token, sizeof(Token));
     // Object zero, a target a record may name, is always live.
     if (Relation->TargetObject)
-      tableOf(Factory)[Relation->TargetObject - 1].Live = 1;
+      publishLive(&tableOf(Factory)[Relation->TargetObject - 1]);
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
-      Access.Mask[I] = INPUTGEN_GPU_BYTE_NOT_INPUT;
+      publishMask(&Access.Mask[I], INPUTGEN_GPU_BYTE_NOT_INPUT);
     return Access.Data;
   }
 
@@ -678,12 +703,14 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
   if (!generatedBits(Factory, &Access, ValueSize, ValueKind, R->HintMin,
                      R->HintMax, R->Candidates, R->CandidateCount, Bits))
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
-  for (uint32_t I = First; I < (uint32_t)ValueSize; ++I) {
-    if (Access.Mask[I] != INPUTGEN_GPU_BYTE_UNSEEN || (Skip && Skip[I]))
-      continue;
-    Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
-    Access.Mask[I] = INPUTGEN_GPU_BYTE_INPUT;
-  }
+  // Data and saved input first, then the marks, so that no byte is seen
+  // decided before its value is in place.
+  for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
+    if (Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
+      Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
+  for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
+    if (Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
+      publishMask(&Access.Mask[I], INPUTGEN_GPU_BYTE_INPUT);
   if (Skip)
     return Access.Data;
   return legalRead(Factory, &Access, ValueSize, ValueKind, R->HintMin,

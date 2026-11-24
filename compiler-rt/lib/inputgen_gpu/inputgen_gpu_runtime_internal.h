@@ -89,9 +89,13 @@ typedef struct InputGenGPUFactoryHeader {
 
 // What the device writes during the program's launch, at a fixed offset after
 // the header, so that a program overwriting the header in native replay does
-// not change what the host reads. Lock, ObjectCount, the table and the masks
-// are accessed only under the lock; ErrorWord and ArgumentBytes only by
-// atomics.
+// not change what the host reads. The lock orders every change to ObjectCount,
+// the table, the masks, and the data and saved input of bytes not yet decided.
+// A reader without the lock reads a mask byte, a row's Live and ObjectCount
+// atomically with acquire, and the writer stores each of them with release
+// after what they publish: a byte's data and saved input, a row's fields. A
+// byte's mask never changes once it is decided. ErrorWord and ArgumentBytes
+// are accessed only by atomics.
 typedef struct InputGenGPULaunchState {
   uint32_t Lock;
   // Objects of the launch, including object zero.
