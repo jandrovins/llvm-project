@@ -750,6 +750,33 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
                    R->HintMax, Pointer);
 }
 
+// How many of the Size bytes of an access the thread's slot holds.
+static uint32_t heldBytes(const ObjectAccess *Access, uint32_t Size) {
+  uint32_t Held = 0;
+  for (uint32_t I = 0; I < Size; ++I)
+    Held += Access->Present[I] != 0;
+  return Held;
+}
+
+// Copy the bytes the thread's slot lacks from the shared object, which has
+// decided them, and mark them held.
+static void copyMissing(const ObjectAccess *Access, uint32_t Size) {
+  for (uint32_t I = 0; I < Size; ++I)
+    if (!Access->Present[I]) {
+      Access->Slot[I] = Access->Data[I];
+      Access->Present[I] = 1;
+    }
+}
+
+// The value a load reads from the thread's slot, which holds all its bytes.
+static void *readSlot(InputGenGPUFactoryHeader *Factory, const Request *R,
+                      const ObjectAccess *Access) {
+  ObjectAccess InSlot = *Access;
+  InSlot.Data = Access->Slot;
+  return legalRead(Factory, &InSlot, (int64_t)R->Size, R->ValueKind, R->HintMin,
+                   R->HintMax, R->Pointer);
+}
+
 // A load of a by-value object. The bytes the thread's slot lacks are first
 // loaded from the shared object, drawn as any object's on the launch's first
 // touch, and copied in; the slot holds them from then on, as it holds the
@@ -757,9 +784,7 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
 // it gives, use the slot. A pointer field takes its first value whole.
 static void *loadByVal(InputGenGPUFactoryHeader *Factory, const Request *R,
                        const ObjectAccess *Access) {
-  uint32_t Size = (uint32_t)R->Size, Held = 0;
-  for (uint32_t I = 0; I < Size; ++I)
-    Held += Access->Present[I] != 0;
+  uint32_t Size = (uint32_t)R->Size, Held = heldBytes(Access, Size);
   if (Held != Size) {
     int Pointer = isPointerKind(R->ValueKind);
     if (Pointer && Held)
@@ -767,16 +792,9 @@ static void *loadByVal(InputGenGPUFactoryHeader *Factory, const Request *R,
     void *Shared = loadObject(Factory, R, Access, Pointer ? 0 : Access->Present);
     if (Shared != Access->Data)
       return Shared;
-    for (uint32_t I = 0; I < Size; ++I)
-      if (!Access->Present[I]) {
-        Access->Slot[I] = Access->Data[I];
-        Access->Present[I] = 1;
-      }
+    copyMissing(Access, Size);
   }
-  ObjectAccess InSlot = *Access;
-  InSlot.Data = Access->Slot;
-  return legalRead(Factory, &InSlot, (int64_t)Size, R->ValueKind, R->HintMin,
-                   R->HintMax, R->Pointer);
+  return readSlot(Factory, R, Access);
 }
 
 static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
@@ -819,10 +837,49 @@ static __attribute__((noinline)) void *
 tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
   ObjectAccess Access;
   uint64_t End;
-  if (locate(Factory, R->Pointer, R->Size, R->Alignment, &Access, &End) ||
-      Access.Slot)
+  if (locate(Factory, R->Pointer, R->Size, R->Alignment, &Access, &End))
     return 0;
   uint32_t Size = (uint32_t)R->Size;
+  if (Access.Slot) {
+    // A thread's write to a by-value object is its own: no lock, no mark.
+    if (R->Kind != REQUEST_LOAD) {
+      for (uint32_t I = 0; I < Size; ++I)
+        Access.Present[I] = 1;
+      return Access.Slot;
+    }
+    // A load: what the slot holds, and for the bytes it lacks what the shared
+    // object has decided, as loadByVal reads them. An unseen byte, or a kind
+    // loadObject would reject, takes the lock.
+    uint32_t Held = heldBytes(&Access, Size);
+    if (Held == Size)
+      return readSlot(Factory, R, &Access);
+    if (isPointerKind(R->ValueKind)) {
+      if (Held)
+        return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+      if (R->Size != sizeof(void *))
+        return 0;
+      uint32_t Unseen = 0, Supplied = 0;
+      for (uint32_t I = 0; I < Size; ++I) {
+        unsigned char Mark = loadMask(&Access.Mask[I]);
+        Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+        Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
+                    Mark == INPUTGEN_GPU_BYTE_WRITTEN;
+      }
+      if (Supplied != Size)
+        return Unseen
+                   ? 0
+                   : fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+    } else {
+      if (!isScalarKind(R->ValueKind, (int64_t)R->Size))
+        return 0;
+      for (uint32_t I = 0; I < Size; ++I)
+        if (!Access.Present[I] &&
+            loadMask(&Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
+          return 0;
+    }
+    copyMissing(&Access, Size);
+    return readSlot(Factory, R, &Access);
+  }
   if (R->Kind == REQUEST_LOAD && isPointerKind(R->ValueKind)) {
     if (R->Size != sizeof(void *))
       return 0;
