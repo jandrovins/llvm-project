@@ -369,8 +369,10 @@ byValSlotAccess(InputGenGPUFactoryHeader *Factory,
 
 // Objects of End bytes are needed; under the lock. In a generation, when an
 // object of up to MaxPoolBytes would do, error 9, recording End so that the
-// host can generate again with larger objects; error 3 otherwise.
-static void needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
+// host can generate again with larger objects; error 3 otherwise. Out of
+// line: inlined into every callback, it added about 30 KB to each image.
+static __attribute__((noinline)) void
+needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
   uint64_t Largest = Factory->MaxPoolBytes < INPUTGEN_GPU_MAX_OBJECT_BYTES
                          ? Factory->MaxPoolBytes
                          : INPUTGEN_GPU_MAX_OBJECT_BYTES;
