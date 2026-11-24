@@ -408,29 +408,32 @@ needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
   fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_OBJECT, 0);
 }
 
-// Resolve the token an access of Size bytes uses; under the lock. The token
-// must name a live object (error 6 otherwise), at an offset that is not
-// negative and is a multiple of Alignment (error 3 otherwise): the object's
-// base is 16-byte aligned, so alignment is the offset's. An access past the
-// object's capacity is error 9 in a generation, when an object of up to
-// MaxPoolBytes would hold it, recording the end it needs so that the host can
-// generate again with larger objects; it is error 3 otherwise, for object 0,
-// the arguments, and in a replay, where every object has the capacity the
-// recording gave it. An access past a by-value object's struct is error 3;
-// its object must hold the whole struct, which the program's own copy reads in
-// native replay, so an object smaller than the struct is treated as an access
-// up to the struct's end. Objects never move, so the address Access gives
-// stays valid for the access that uses it. Returns whether Access describes
-// bytes.
-static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
-                   uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
+// What `locate` returns when the access is past the object's capacity and a
+// larger object would hold it: the end it needs is in *End.
+#define INPUTGEN_GPU_LOCATE_GROW 0xffffffffu
+
+// Locate the bytes an access of Size bytes uses: the token must name a live
+// object (error 6 otherwise), at an offset that is not negative and is a
+// multiple of Alignment (error 3 otherwise): the object's base is 16-byte
+// aligned, so alignment is the offset's. An access past a by-value object's
+// struct is error 3; its object must hold the whole struct, which the program's
+// own copy reads in native replay, so an object smaller than the struct is
+// treated as an access up to the struct's end. An access past the object's
+// capacity is INPUTGEN_GPU_LOCATE_GROW in a generation, when an object of up to
+// MaxPoolBytes would hold it, with the end it needs in *End; it is error 3
+// otherwise, for object 0, the arguments, and in a replay, where every object
+// has the capacity the recording gave it. Reports nothing and writes nothing
+// shared, so it can run with or without the lock. Objects never move: the
+// address Access gives stays valid for the access that uses it. Returns 0, or
+// the error or INPUTGEN_GPU_LOCATE_GROW.
+static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
+                       uint64_t Size, uint64_t Alignment,
+                       ObjectAccess *Access, uint64_t *End) {
   uint64_t Id;
   int64_t Offset;
   if (!inputgenGPUDecodePointer((uint64_t)(uintptr_t)Pointer, &Id, &Offset) ||
-      !isLive(Factory, Id)) {
-    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POINTER, 0);
-    return 0;
-  }
+      !isLive(Factory, Id))
+    return INPUTGEN_GPU_FACTORY_ERROR_POINTER;
   uint32_t Index = (uint32_t)Id;
   uint64_t Capacity =
       Index ? Factory->ObjectBytes
@@ -442,30 +445,22 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
   if (Index && tableOf(Factory)[Index - 1].ValueKind ==
                    INPUTGEN_GPU_VALUE_BYVAL_POINTER) {
     ByVal = byValSlotFor(Factory, &tableOf(Factory)[Index - 1]);
-    if (!ByVal) {
-      fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
-      return 0;
-    }
+    if (!ByVal)
+      return INPUTGEN_GPU_FACTORY_ERROR_LAYOUT;
   }
-  if (Offset < 0 || (Alignment && (uint64_t)Offset % Alignment)) {
-    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-    return 0;
-  }
+  if (Offset < 0 || (Alignment && (uint64_t)Offset % Alignment))
+    return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
   if (ByVal && ((uint64_t)Offset > ByVal->Size ||
-                Size > ByVal->Size - (uint64_t)Offset)) {
-    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-    return 0;
-  }
+                Size > ByVal->Size - (uint64_t)Offset))
+    return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
   // A size near 2^64, as a memset may have, wraps: no object holds it.
-  uint64_t End = (uint64_t)Offset + Size;
+  *End = (uint64_t)Offset + Size;
   if (ByVal && ByVal->Size > Capacity)
-    End = ByVal->Size;
-  if (End > Capacity || End < Size) {
-    if (!Index || !Size || End < Size)
-      fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-    else
-      needObjectBytes(Factory, End);
-    return 0;
+    *End = ByVal->Size;
+  if (*End > Capacity || *End < Size) {
+    if (!Index || !Size || *End < Size)
+      return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
+    return INPUTGEN_GPU_LOCATE_GROW;
   }
   char *Data = getObject(Factory, Index) + Offset;
   Access->Object = Index;
@@ -478,7 +473,22 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
   Access->Present = 0;
   if (ByVal)
     byValSlotAccess(Factory, ByVal, Offset, Access);
-  return 1;
+  return 0;
+}
+
+// Locate an access under the lock, and record the error it has, or the larger
+// objects it needs (error 9 in a generation, recording the end so that the
+// host can generate again with larger objects). Returns whether Access
+// describes bytes.
+static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
+                   uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
+  uint64_t End;
+  uint32_t Status = locate(Factory, Pointer, Size, Alignment, Access, &End);
+  if (Status == INPUTGEN_GPU_LOCATE_GROW)
+    needObjectBytes(Factory, End);
+  else if (Status)
+    fail(Factory, Status, 0);
+  return !Status;
 }
 
 // The relation of the pointer field being accessed; under the lock.
@@ -620,6 +630,27 @@ static int isPointerKind(int32_t ValueKind) {
          ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER;
 }
 
+// Whether a load of ValueSize bytes of value kind ValueKind is one the runtime
+// serves as a scalar input.
+static int isScalarKind(int32_t ValueKind, int64_t ValueSize) {
+  return ValueKind == INPUTGEN_GPU_VALUE_INTEGER ||
+         ValueKind ==
+             (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) ||
+         ValueKind ==
+             (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_EXACT_HINT) ||
+         (ValueKind == (INPUTGEN_GPU_VALUE_INTEGER |
+                        INPUTGEN_GPU_VALUE_EXACT_HINT |
+                        INPUTGEN_GPU_VALUE_LEGAL) &&
+          ValueSize <= 8) ||
+         (ValueKind ==
+              (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_BOOL_BYTES) &&
+          ValueSize <= 8) ||
+         ValueKind == INPUTGEN_GPU_VALUE_FLOAT ||
+         ValueKind == INPUTGEN_GPU_VALUE_DOUBLE ||
+         (ValueKind == INPUTGEN_GPU_VALUE_HALF && ValueSize == 2) ||
+         (ValueKind == INPUTGEN_GPU_VALUE_INTEGER128 && ValueSize == 16);
+}
+
 // A load of an object's bytes, which draws those still unseen in a generation
 // and gives their address. With Skip, the bytes it marks are a thread's own
 // (in a by-value object's slot), so they are neither drawn nor checked, and the
@@ -668,22 +699,7 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     return Access.Data;
   }
 
-  if (ValueKind != INPUTGEN_GPU_VALUE_INTEGER &&
-      ValueKind !=
-          (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_ASCENDING) &&
-      ValueKind !=
-          (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_EXACT_HINT) &&
-      !(ValueKind == (INPUTGEN_GPU_VALUE_INTEGER |
-                      INPUTGEN_GPU_VALUE_EXACT_HINT |
-                      INPUTGEN_GPU_VALUE_LEGAL) &&
-        ValueSize <= 8) &&
-      !(ValueKind ==
-            (INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_BOOL_BYTES) &&
-        ValueSize <= 8) &&
-      ValueKind != INPUTGEN_GPU_VALUE_FLOAT &&
-      ValueKind != INPUTGEN_GPU_VALUE_DOUBLE &&
-      !(ValueKind == INPUTGEN_GPU_VALUE_HALF && ValueSize == 2) &&
-      !(ValueKind == INPUTGEN_GPU_VALUE_INTEGER128 && ValueSize == 16))
+  if (!isScalarKind(ValueKind, ValueSize))
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   // Only unseen bytes take a generated value, so generate only when there is
   // one, and never on replay, whose input is all in the record.
