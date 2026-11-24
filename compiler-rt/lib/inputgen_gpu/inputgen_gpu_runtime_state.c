@@ -8,7 +8,9 @@
 //
 // The callbacks the instrumented program calls on the GPU. Every thread of a
 // launch shares the factory's objects; the callbacks check every access to
-// them and update their state under one launch-wide lock.
+// them. An access whose bytes are all decided is served without a lock, since
+// a decided byte never changes; an access that touches an unseen byte, which
+// decides it, takes one launch-wide lock.
 //
 //===----------------------------------------------------------------------===//
 
@@ -907,14 +909,19 @@ tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
                    R->HintMax, R->Pointer);
 }
 
-// Serve a request for a token under the launch-wide lock. The lanes of a warp
-// or wavefront take turns: the mask of active lanes is the same in each of
-// them, so the loop over it is uniform, and inside the if exactly one lane is
-// active, which takes the lock, serves and releases before the if ends. So a
+// Serve a request for a token under the launch-wide lock. Only the requests
+// tryDecided could not serve come here, behind a branch on its result, so the
+// lanes that reach it are the ones with a first touch to make, an error to
+// report or a larger object to ask for. The lanes of a warp or wavefront that
+// reach it take turns: on hardware that runs a wavefront in lockstep the mask of
+// active lanes in the branch is exactly those lanes, the same in each of them,
+// so the loop over it is uniform, and inside the if exactly one lane is active,
+// which takes the lock, serves and releases before the if ends; where lanes run
+// independently, each lane's own mask contains it, so it is served once. So a
 // lane spins only while a lane of another warp or wavefront holds the lock,
-// never one of its own, which on hardware that runs a wavefront in lockstep
-// could not run to release it. The holder waits for nothing while it holds
-// the lock: serve never takes it again, and fail is one compare-and-swap.
+// never one of its own, which on lockstep hardware could not run to release
+// it. The holder waits for nothing while it holds the lock: serve never takes
+// it again, and fail is one compare-and-swap.
 static void *locked(InputGenGPUFactoryHeader *Factory, const Request *R) {
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
