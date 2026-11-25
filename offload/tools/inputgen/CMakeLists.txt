@@ -7,7 +7,7 @@ if(NOT TARGET inputgen_gpu_host)
 endif()
 
 add_offload_tool(llvm-inputgen-gpu llvm-inputgen-gpu.cpp
-  LINK_COMPONENTS Support
+  LINK_COMPONENTS Demangle Support
 )
 
 target_link_libraries(llvm-inputgen-gpu PRIVATE

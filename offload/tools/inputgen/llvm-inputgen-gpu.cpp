@@ -26,6 +26,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/bit.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -55,6 +56,8 @@ constexpr StringLiteral GlobalLayoutName = "__ig_global_layout";
 // The generate image's by-value slot table, INPUTGEN_GPU_BYVAL_SLOTS_NAME in
 // the runtime.
 constexpr StringLiteral ByValSlotsName = "__ig_byval_slots";
+// Both images' copy of the entry function's name, NUL-terminated.
+constexpr StringLiteral EntryNameGlobalName = "__ig_entry_name";
 
 cl::opt<std::string> ModeArg(cl::Positional,
                              cl::desc("<generate|replay|replay-checked>"),
@@ -116,6 +119,10 @@ cl::opt<double>
     FloatMaxOpt("float-max",
                 cl::desc("Largest generated float or double, inclusive"),
                 cl::init(inputgen_gpu::FactoryConfig().FloatMax));
+cl::opt<bool> TimeKernelsOpt(
+    "time-kernels",
+    cl::desc("Print each kernel launch's GPU time, from liboffload's profiling "
+             "events, to standard error"));
 
 // Report a failure, and give the tool's exit code.
 int fail(const Twine &Message) {
@@ -348,6 +355,18 @@ int runInputGenGPU() {
   ol_context_handle_t Context;
   if (ol_result_t Result = olCreateContext(1, &Device, &Context))
     return fail("failed to create a context on the device", Result);
+  // To time the kernels, each launch goes on this queue between two profiling
+  // events. Without it, a launch with no queue returns when the kernel has
+  // finished.
+  ol_queue_handle_t Queue = nullptr;
+  if (TimeKernelsOpt)
+    if (ol_result_t Result = olCreateQueue(Context, Device, &Queue))
+      return fail("failed to create a queue on the device", Result);
+  // The entry function's name, demangled, which the timing lines give, and
+  // how many times generation ran again for memory, and why, last.
+  std::string EntryName;
+  unsigned Relaunches = 0;
+  StringRef RelaunchReason;
   // Generation runs again while the launch's first error is one more memory
   // fixes: with a pool twice as large when the pool ran out (error 8), with
   // larger objects when an access needed them (error 9), up to the largest
@@ -396,6 +415,16 @@ int runInputGenGPU() {
                       ImageFilename + "'",
                   Result);
     }
+    if (TimeKernelsOpt && EntryName.empty()) {
+      auto NameOrErr = readSymbol(Program, Device, EntryNameGlobalName);
+      if (!NameOrErr)
+        return fail("failed to read the entry function's name '" +
+                    EntryNameGlobalName + "' of image '" + ImageFilename +
+                    "': " + NameOrErr.error().message());
+      const std::vector<uint8_t> &Bytes = NameOrErr.value();
+      EntryName = demangle(std::string(
+          Bytes.begin(), std::find(Bytes.begin(), Bytes.end(), uint8_t(0))));
+    }
 
     // The generate image's input globals: generated for generation, and for
     // checked replay the same globals the record holds, by name and size.
@@ -443,11 +472,10 @@ int runInputGenGPU() {
                      /*SrcDevice=*/nullptr, HostFactory.size()))
       return fail("failed to copy factory to device", Result);
 
-    // Launch the kernels in order. Without a queue the call returns when the
-    // kernel has finished, so the replay image's program starts after every
-    // write of its setup kernel. Each element of Args points to an argument's
-    // value, so pass the address of this host variable, which holds the device
-    // allocation.
+    // Launch the kernels in order. Each launch returns when the kernel has
+    // finished, so the replay image's program starts after every write of its
+    // setup kernel. Each element of Args points to an argument's value, so pass
+    // the address of this host variable, which holds the device allocation.
     const inputgen_gpu::FactoryConfig &Launch = HostFactory.Config;
     ol_kernel_launch_size_args_t LaunchSize{};
     LaunchSize.Dimensions = 3;
@@ -456,20 +484,69 @@ int runInputGenGPU() {
                             Launch.NumThreadsZ};
     void *Args[] = {&DeviceFactory};
     size_t ArgSizes[] = {sizeof(DeviceFactory)};
-    auto LaunchKernel = [&](size_t Index) -> int {
-      if (ol_result_t Result = olLaunchKernel(
-              /*Queue=*/nullptr, Device, Kernels[Index], &LaunchSize,
-              /*Properties=*/nullptr, 1, Args, ArgSizes))
+    // Launch a kernel and wait for it; with --time-kernels, give its GPU time.
+    auto LaunchKernel = [&](size_t Index, float &Milliseconds) -> int {
+      auto LaunchFailed = [&](ol_result_t Result) {
         return fail("failed to launch kernel '" + KernelNames[Index] + "'",
                     Result);
+      };
+      if (!Queue) {
+        if (ol_result_t Result = olLaunchKernel(
+                /*Queue=*/nullptr, Device, Kernels[Index], &LaunchSize,
+                /*Properties=*/nullptr, 1, Args, ArgSizes))
+          return LaunchFailed(Result);
+        return 0;
+      }
+      // A fault in the kernel shows when the end event is waited for.
+      ol_event_handle_t Start, End;
+      if (ol_result_t Result =
+              olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &Start))
+        return fail("failed to record an event", Result);
+      if (ol_result_t Result =
+              olLaunchKernel(Queue, Device, Kernels[Index], &LaunchSize,
+                             /*Properties=*/nullptr, 1, Args, ArgSizes))
+        return LaunchFailed(Result);
+      if (ol_result_t Result =
+              olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &End))
+        return fail("failed to record an event", Result);
+      if (ol_result_t Result = olSyncEvent(End))
+        return LaunchFailed(Result);
+      if (ol_result_t Result = olGetEventElapsedTime(Start, End, &Milliseconds))
+        return fail("failed to time kernel '" + KernelNames[Index] + "'",
+                    Result);
+      for (ol_event_handle_t Event : {Start, End})
+        if (ol_result_t Result = olDestroyEvent(Event))
+          return fail("failed to destroy an event", Result);
       return 0;
+    };
+    // With --time-kernels, print a launch's GPU time, whether its run is a
+    // relaunch, and whether it ran out of memory and generation runs again.
+    auto PrintTime = [&](size_t Index, float Milliseconds,
+                         StringRef OutOfMemory, bool Relaunching) {
+      if (!Queue)
+        return;
+      errs() << "llvm-inputgen-gpu: kernel '" << KernelNames[Index] << "' of '"
+             << EntryName << "' took " << format("%.3f", Milliseconds) << " ms";
+      SmallVector<std::string, 2> Notes;
+      if (Relaunches)
+        Notes.push_back(
+            ("relaunch " + Twine(Relaunches) + ": " + RelaunchReason).str());
+      if (!OutOfMemory.empty())
+        Notes.push_back(("out of memory: " + OutOfMemory +
+                         (Relaunching ? "; relaunching" : ""))
+                            .str());
+      if (!Notes.empty())
+        errs() << " (" << join(Notes, "; ") << ")";
+      errs() << "\n";
     };
     // The setup kernel checks the image's input globals and gives their
     // addresses; write each one's bytes before the program runs. A generate
     // image without input globals has no setup kernel, and nothing to write.
     if (Kernels[0]) {
-      if (int Status = LaunchKernel(0))
+      float Milliseconds = 0;
+      if (int Status = LaunchKernel(0, Milliseconds))
         return Status;
+      PrintTime(0, Milliseconds, /*OutOfMemory=*/"", /*Relaunching=*/false);
       if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
                                         /*DstDevice=*/nullptr, DeviceFactory,
                                         Device, HostFactory.size()))
@@ -483,45 +560,60 @@ int runInputGenGPU() {
         return Status;
     }
 
-    if (int Status = LaunchKernel(1))
+    // The program's line waits for the run's first error, which says whether
+    // it ran out of memory.
+    float Milliseconds = 0;
+    if (int Status = LaunchKernel(1, Milliseconds))
       return Status;
-
-    if (ol_result_t Result =
-            olMemcpy(/*Queue=*/nullptr, HostFactory.data(), /*DstDevice=*/nullptr,
-                     DeviceFactory, Device, HostFactory.size()))
+    if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
+                                      /*DstDevice=*/nullptr, DeviceFactory,
+                                      Device, HostFactory.size())) {
+      PrintTime(1, Milliseconds, /*OutOfMemory=*/"", /*Relaunching=*/false);
       return fail("failed to copy factory from device", Result);
+    }
 
-    if (!IsGenerate)
-      break;
+    // Generation runs again, with a larger pool or larger objects, while one
+    // fits.
     const inputgen_gpu::FactoryConfig &Ran = HostFactory.Config;
     uint32_t Code = inputgen_gpu::inspectLaunchError(HostFactory).Code;
+    StringRef OutOfMemory;
+    uint64_t Larger = 0, Needed = 0;
     if (Code == inputgen_gpu::PoolErrorCode) {
-      if (Ran.PoolBytes >= Ran.MaxPoolBytes)
-        break;
-      uint64_t Larger = std::min(2 * Ran.PoolBytes, Ran.MaxPoolBytes);
+      OutOfMemory = "the pool ran out";
+      if (IsGenerate && Ran.PoolBytes < Ran.MaxPoolBytes)
+        Larger = std::min(2 * Ran.PoolBytes, Ran.MaxPoolBytes);
+    } else if (Code == inputgen_gpu::ObjectErrorCode) {
+      OutOfMemory = "objects too small";
+      if (IsGenerate) {
+        // The device made error 3 of any access an object of the largest size
+        // could not hold, so the needed size fits.
+        Needed = inputgen_gpu::neededObjectBytes(HostFactory);
+        uint64_t Limit =
+            std::min<uint64_t>(Ran.MaxPoolBytes, 0xfffffff0) & ~uint64_t(15);
+        Larger = std::min(Limit, std::max(2 * Ran.ObjectBytes,
+                                          (Needed + 15) & ~uint64_t(15)));
+        if (Larger <= Ran.ObjectBytes || Needed > Larger)
+          Larger = 0;
+      }
+    }
+    PrintTime(1, Milliseconds, OutOfMemory, /*Relaunching=*/Larger != 0);
+    if (!Larger)
+      break;
+    if (Code == inputgen_gpu::PoolErrorCode) {
       errs() << "llvm-inputgen-gpu: the pool of " << Ran.PoolBytes
              << " bytes ran out; generating again with " << Larger << "\n";
       Config.PoolBytes = Larger;
-    } else if (Code == inputgen_gpu::ObjectErrorCode) {
-      // The device made error 3 of any access an object of the largest size
-      // could not hold, so the needed size fits.
-      uint64_t Needed = inputgen_gpu::neededObjectBytes(HostFactory);
-      uint64_t Limit = std::min<uint64_t>(Ran.MaxPoolBytes, 0xfffffff0) &
-                       ~uint64_t(15);
-      uint64_t Larger = std::min(
-          Limit, std::max(2 * Ran.ObjectBytes, (Needed + 15) & ~uint64_t(15)));
-      if (Larger <= Ran.ObjectBytes || Needed > Larger)
-        break;
+    } else {
       errs() << "llvm-inputgen-gpu: an access needs objects of " << Needed
              << " bytes; generating again with objects of " << Larger
              << " bytes\n";
       Config.ObjectBytes = Larger;
       Config.PoolBytes =
           std::min(Ran.MaxPoolBytes, std::max(Ran.PoolBytes, 16 * Larger));
-    } else {
-      break;
     }
     Config.MaxPoolBytes = Ran.MaxPoolBytes;
+    ++Relaunches;
+    RelaunchReason = OutOfMemory;
     if (ol_result_t Result = olMemFree(Context, DeviceFactory))
       return fail("failed to free the factory on the device", Result);
     if (ol_result_t Result = olDestroyProgram(Program))
