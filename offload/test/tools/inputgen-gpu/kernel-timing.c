@@ -32,19 +32,20 @@
 //
 // A run that runs out of memory says so on its line, and whether generation
 // runs again; every launch of every run has a line, and a relaunched run's
-// line says which relaunch it is and why. read's object does not fit a pool
-// of one object (error 8); grow reads past the first objects (error 9).
-// RUN: %inputgen-gpu generate %t.generate --pool-bytes=1024 --inputgen-data=%t.pool --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=POOL --match-full-lines
+// line says which relaunch it is and why, and no other line is printed.
+// read's object does not fit a pool of one object (error 8); grow reads past
+// the first objects (error 9).
+// RUN: %inputgen-gpu generate %t.generate --pool-bytes=1024 --inputgen-data=%t.pool --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=POOL --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // RUN: %inputgen-gpu generate %t.grow.generate --inputgen-data=%t.grow.record > %t.grow.plain 2> %t.grow.plain.err
 // RUN: %inputgen-gpu generate %t.grow.generate --inputgen-data=%t.grow.record --time-kernels > %t.grow.timed 2> %t.grow.timed.err
 // RUN: cmp %t.grow.plain %t.grow.timed
-// RUN: FileCheck %s --check-prefix=OBJECTS --match-full-lines < %t.grow.timed.err
-// RUN: %inputgen-gpu generate %t.grow.generate --pool-bytes=1024 --inputgen-data=%t.both --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=BOTH --match-full-lines
+// RUN: FileCheck %s --check-prefix=OBJECTS --match-full-lines --implicit-check-not=llvm-inputgen-gpu < %t.grow.timed.err
+// RUN: %inputgen-gpu generate %t.grow.generate --pool-bytes=1024 --inputgen-data=%t.both --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=BOTH --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // A replay runs once, whatever the generation that made its record did.
 // RUN: %inputgen-gpu replay %t.grow.replay --inputgen-data=%t.grow.record --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=REPLAY-GROW --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // At the largest pool the run that runs out is not relaunched, and fails as
 // without the option.
-// RUN: %not %inputgen-gpu generate %t.generate --pool-bytes=1024 --max-pool-bytes=1024 --inputgen-data=%t.limit --time-kernels 2>&1 | FileCheck %s --check-prefix=LIMIT --match-full-lines
+// RUN: %not %inputgen-gpu generate %t.generate --pool-bytes=1024 --max-pool-bytes=1024 --inputgen-data=%t.limit --time-kernels 2>&1 | FileCheck %s --check-prefix=LIMIT --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 //
@@ -58,26 +59,22 @@
 // POOL:      llvm-inputgen-gpu: kernel '__ig_entry' of 'read' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out; relaunching)
 // POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with 2048
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'read' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out)
-// POOL-EMPTY:
 //
 // OBJECTS:      llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: objects too small; relaunching)
 // OBJECTS-NEXT: llvm-inputgen-gpu: an access needs objects of 1204 bytes; generating again with objects of 2048 bytes
 // OBJECTS-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: objects too small)
-// OBJECTS-EMPTY:
 //
 // BOTH:      llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out; relaunching)
 // BOTH-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with 2048
 // BOTH-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out; out of memory: objects too small; relaunching)
 // BOTH-NEXT: llvm-inputgen-gpu: an access needs objects of 1204 bytes; generating again with objects of 2048 bytes
 // BOTH-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 2: objects too small)
-// BOTH-EMPTY:
 //
 // REPLAY-GROW:      llvm-inputgen-gpu: kernel '__ig_replay_setup' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 // REPLAY-GROW-NEXT: llvm-inputgen-gpu: kernel '__ig_replay_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 //
 // LIMIT:      llvm-inputgen-gpu: kernel '__ig_entry' of 'read' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out)
 // LIMIT-NEXT: llvm-inputgen-gpu: error: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 1024 bytes; raise --max-pool-bytes
-// LIMIT-EMPTY:
 
 int read(int *P) { return *P; }
 
