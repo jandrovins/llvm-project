@@ -34,7 +34,7 @@
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=vvv_foo -S %s | llvm-extract --delete --rfunc='^(__ig_(replay_setup|replay_entry|write_pointer_fields|prepare_replay|store_replay_result)|find_slice[.]?1)$' -S | opt -passes=strip-dead-prototypes -S | sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' | diff %t.nvptx.expected -
 ;
 ; The comparison would notice a change: one dropped parameter attribute.
-; RUN: sed -e 's/ptr noalias readonly captures(none) %in/ptr readonly captures(none) %in/' %t.nvptx.stripped.ll | sed -e '/^; ModuleID/d' -e '/^source_filename/d' | not diff %t.nvptx.expected -
+; RUN: sed -e 's/ptr noalias readonly captures(none) %in/ptr readonly captures(none) %in/' %t.nvptx.stripped.ll | sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' | not diff %t.nvptx.expected -
 ;
 ; The generate kind changes each of these constructs.
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -data-layout=e-p:64:64-p5:32:32-i64:64-n32:64-A5 -passes=inputgen-gpu -inputgen-gpu-entry-function=vvv_foo -S %s 2>&1 | FileCheck %s --check-prefix=GENERATE
