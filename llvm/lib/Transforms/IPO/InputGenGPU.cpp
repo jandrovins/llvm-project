@@ -100,6 +100,8 @@ constexpr StringLiteral StoreReplayResultName = "__ig_store_replay_result";
 // setup kernels call to check the input globals and give their addresses.
 constexpr StringLiteral SetupName = "__ig_setup";
 constexpr StringLiteral SetupGlobalsName = "__ig_setup_globals";
+// Both images' copy of the entry function's name, which the host prints.
+constexpr StringLiteral EntryNameGlobalName = "__ig_entry_name";
 
 bool warn(LLVMContext &Ctx, const Twine &Message) {
   Ctx.diagnose(DiagnosticInfoInstrumentation(Message, DS_Warning));
@@ -1046,12 +1048,13 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
 
   // The replay image may not even declare what the pass adds to it, since the
   // pass leaves everything the module has as it is.
-  static constexpr StringLiteral GenerateNames[] = {InputGenGPUEntryPointName,
-                                                    SetupName};
+  static constexpr StringLiteral GenerateNames[] = {
+      InputGenGPUEntryPointName, SetupName, EntryNameGlobalName};
   ArrayRef<StringLiteral> Reserved = GenerateNames;
   static constexpr StringLiteral ReplayNames[] = {
-      ReplaySetupName,   ReplayEntryPointName,  WritePointerFieldsName,
-      PrepareReplayName, StoreReplayResultName, SetupGlobalsName};
+      ReplaySetupName,    ReplayEntryPointName,  WritePointerFieldsName,
+      PrepareReplayName,  StoreReplayResultName, SetupGlobalsName,
+      EntryNameGlobalName};
   if (Image == ImageKind::Replay)
     Reserved = ReplayNames;
   for (StringRef Name : Reserved)
@@ -1255,6 +1258,19 @@ void emitByValSlots(Module &M, const EntryCall &Entry, Function &EntryPoint) {
       "__ig_set_byval_slots", Type::getVoidTy(Ctx), PtrTy, Int32Ty);
   IRBuilder<> IRB(&*EntryPoint.getEntryBlock().getFirstInsertionPt());
   IRB.CreateCall(SetSlots, {Table, ConstantInt::get(Int32Ty, Entries.size())});
+}
+
+// Record the entry function's name, NUL-terminated, in the image, so that the
+// host can name the program its kernels run.
+void emitEntryName(Module &M, const Function &EntryFn) {
+  Constant *Init =
+      ConstantDataArray::getString(M.getContext(), EntryFn.getName());
+  auto *Name = new GlobalVariable(
+      M, Init->getType(), /*isConstant=*/true, GlobalValue::ExternalLinkage,
+      Init, EntryNameGlobalName, nullptr, GlobalValue::NotThreadLocal,
+      M.getDataLayout().getDefaultGlobalsAddressSpace());
+  // Exported, so that the host finds it by name on every target.
+  Name->setVisibility(GlobalValue::ProtectedVisibility);
 }
 
 // The runtime functions the replay kernels call, as the runtime declares them.
@@ -2157,6 +2173,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
                       !InputGlobals->empty()))
       return PreservedAnalyses::all();
     createReplayKernels(M, IIRB, *Entry, *InputGlobals);
+    emitEntryName(M, *Entry->EntryFn);
     Runtime.copyInto(M);
     return PreservedAnalyses::none();
   }
@@ -2165,6 +2182,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
   emitByValSlots(M, *Entry, *M.getFunction(InputGenGPUEntryPointName));
   emitGlobalLayout(M, *InputGlobals);
+  emitEntryName(M, *Entry->EntryFn);
   emitInputGlobalTable(M, *InputGlobals,
                        *M.getFunction(InputGenGPUEntryPointName));
   // The setup kernel, launched before __ig_entry: it checks the input globals

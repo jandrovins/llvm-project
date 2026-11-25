@@ -6,14 +6,14 @@
 ; the program's function compiles to the same PTX. The generate image gets the
 ; setup kernel __ig_setup, which does the same.
 ; Both sides go through the same llvm-extract; the input gets a function for it
-; to delete.
+; to delete. The global holding the entry function's name is deleted with sed.
 ; RUN: sed -e '$a define void @__ig_replay_setup() { ret void }' %s > %t.input.ll
 ; RUN: llvm-extract --delete --rfunc='^__ig_' -S %t.input.ll | opt -passes=strip-dead-prototypes -S -o %t.original.ll
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%S/runtimes/inputgen_gpu_replay_rt.ll -inputgen-gpu-entry-function=entry -S %s -o %t.replay.ll
 ; RUN: FileCheck %s --check-prefix=REPLAY < %t.replay.ll
 ; RUN: llvm-extract --delete --rfunc='^(__ig_.*|find_slice.*)$' -S %t.replay.ll | opt -passes=strip-dead-prototypes -S -o %t.stripped.ll
 ; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' %t.original.ll > %t.expected
-; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' %t.stripped.ll | diff %t.expected -
+; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' %t.stripped.ll | diff %t.expected -
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %s | FileCheck %s --check-prefix=GENERATE
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %s | FileCheck %s --check-prefix=GENERATE-AMDGPU
 ;
