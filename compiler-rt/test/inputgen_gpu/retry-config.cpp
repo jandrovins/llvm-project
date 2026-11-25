@@ -122,6 +122,26 @@ int main() {
                        Needs);
     assert(Next && Next->ObjectBytes == 3008);
   }
+  // Error 8 with a smaller pool that, at the largest, holds no more objects
+  // (8 of 4096 bytes in 32784): the objects shrink at once.
+  {
+    MemoryNeeds Needs;
+    std::optional<FactoryConfig> Next =
+        retryConfig(config(4096, 32768, 32784), PoolErrorCode, 8, 24, 0, Needs);
+    assert(Next && Next->ObjectBytes == 1808 && Next->PoolBytes == 32784);
+  }
+  // Error 9 after error 8 shrank the objects: the share is for twice the most
+  // objects any run needed (9, so 18 shares of 3632 bytes), and the objects
+  // hold the 3800 bytes needed.
+  {
+    MemoryNeeds Needs;
+    std::optional<FactoryConfig> Next =
+        retryConfig(config(8192, 65536, 65536), PoolErrorCode, 8, 24, 0, Needs);
+    assert(Next && Next->ObjectBytes == 3632);
+    Next = retryConfig(*Next, ObjectErrorCode, 2, 24, 3800, Needs);
+    assert(Next && Next->ObjectBytes == 3808 && Next->PoolBytes == 65536);
+    assert(65536 / Next->ObjectBytes >= Needs.Objects);
+  }
   // Error 8 with the largest pool, where no smaller objects hold what a run
   // needed: none.
   {

@@ -614,7 +614,9 @@ retryConfig(const FactoryConfig &Ran, uint32_t Code, uint32_t ObjectCount,
 
   FactoryConfig Next = Ran;
   Next.PoolBytes = Max;
-  if (Code == PoolErrorCode && Ran.PoolBytes < Max)
+  // A larger pool alone helps when it holds one more object.
+  if (Code == PoolErrorCode && Ran.PoolBytes < Max &&
+      Max / Ran.ObjectBytes >= Needs.Objects)
     return Next;
   uint64_t Slots = std::max<uint64_t>(16, 2 * uint64_t(Needs.Objects));
   uint64_t Objects =

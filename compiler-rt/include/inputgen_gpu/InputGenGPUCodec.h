@@ -188,12 +188,14 @@ struct MemoryNeeds {
 // ArgumentBytes of arguments, and for ObjectErrorCode an access needing
 // objects of NeededBytes; Needs gathers what the runs have shown. The next run
 // takes the largest pool, Ran.MaxPoolBytes, and objects of the largest
-// multiple of 16 that leaves room for twice the objects needed (at least 16
-// of them), but no smaller than any object needed: after error 9 they grow to
-// it, after error 8 with the largest pool they shrink to it, and after error 8
-// with a smaller pool only the pool grows. No configuration when no run
-// within Ran.MaxPoolBytes would get further. Each run again raises
-// Needs.ObjectBytes or Needs.Objects, so a generation ends.
+// multiple of 16 that leaves room for twice the most objects any run needed
+// (at least 16 of them), but no smaller than any object needed: after error 9
+// they grow to it, and after error 8 they shrink to it, unless the largest
+// pool with the same objects holds one more object, when only the pool grows.
+// No configuration when no run within Ran.MaxPoolBytes would get further. The
+// next run holds every object needed so far, each as large as needed so far,
+// so if it fails again it raises Needs.ObjectBytes (error 9) or Needs.Objects
+// (error 8), both bounded: a generation ends.
 std::optional<FactoryConfig>
 retryConfig(const FactoryConfig &Ran, uint32_t Code, uint32_t ObjectCount,
             uint64_t ArgumentBytes, uint64_t NeededBytes, MemoryNeeds &Needs);
