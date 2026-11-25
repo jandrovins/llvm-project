@@ -526,8 +526,10 @@ int runInputGenGPU() {
                          StringRef OutOfMemory, bool Relaunching) {
       if (!Queue)
         return;
-      errs() << "llvm-inputgen-gpu: kernel '" << KernelNames[Index] << "' of '"
-             << EntryName << "' took " << format("%.3f", Milliseconds) << " ms";
+      // Escaped, so that the name cannot break the line.
+      errs() << "llvm-inputgen-gpu: kernel '" << KernelNames[Index] << "' of '";
+      errs().write_escaped(EntryName);
+      errs() << "' took " << format("%.3f", Milliseconds) << " ms";
       SmallVector<std::string, 2> Notes;
       if (Relaunches)
         Notes.push_back(
