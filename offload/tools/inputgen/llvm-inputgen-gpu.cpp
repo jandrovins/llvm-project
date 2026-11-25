@@ -490,27 +490,28 @@ int runInputGenGPU() {
         return fail("failed to launch kernel '" + KernelNames[Index] + "'",
                     Result);
       };
-      if (!Queue) {
-        if (ol_result_t Result = olLaunchKernel(
-                /*Queue=*/nullptr, Device, Kernels[Index], &LaunchSize,
-                /*Properties=*/nullptr, 1, Args, ArgSizes))
-          return LaunchFailed(Result);
-        return 0;
-      }
-      // A fault in the kernel shows when the end event is waited for.
+      // To time it, the launch goes on the queue between two profiling events;
+      // without the queue, the call returns when the kernel has finished.
       ol_event_handle_t Start, End;
-      if (ol_result_t Result =
-              olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &Start))
-        return fail("failed to record an event", Result);
+      if (Queue)
+        if (ol_result_t Result =
+                olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &Start))
+          return fail("failed to record an event", Result);
       if (ol_result_t Result =
               olLaunchKernel(Queue, Device, Kernels[Index], &LaunchSize,
                              /*Properties=*/nullptr, 1, Args, ArgSizes))
         return LaunchFailed(Result);
-      if (ol_result_t Result =
-              olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &End))
-        return fail("failed to record an event", Result);
-      if (ol_result_t Result = olSyncEvent(End))
+      if (!Queue)
+        return 0;
+      // A fault in the kernel shows when the queue is waited for, or already
+      // when the end event is recorded: then the wait for the queue tells a
+      // fault from a failure to record.
+      ol_result_t Recorded =
+          olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &End);
+      if (ol_result_t Result = Recorded ? olSyncQueue(Queue) : olSyncEvent(End))
         return LaunchFailed(Result);
+      if (Recorded)
+        return fail("failed to record an event", Recorded);
       if (ol_result_t Result = olGetEventElapsedTime(Start, End, &Milliseconds))
         return fail("failed to time kernel '" + KernelNames[Index] + "'",
                     Result);
