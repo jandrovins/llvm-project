@@ -26,7 +26,7 @@
 // RUN: not grep 'generating again' %t.256.err
 //
 // RUN: %inputgen-gpu generate --seed=0 %t.add.generate --num-teams=4 --num-threads=256 --inputgen-data=%t.1024 > %t.1024.out 2> %t.1024.err
-// RUN: FileCheck %s --check-prefix=OBJECTS < %t.1024.err
+// RUN: FileCheck %s --check-prefix=OBJECTS --implicit-check-not='generating again' < %t.1024.err
 // RUN: FileCheck %s --check-prefix=LAST1024 < %t.1024.out
 // RUN: grep '^result' %t.1024.out | sed -e 's/^/replay /' > %t.1024.results
 // RUN: %inputgen-gpu replay %t.add.replay --inputgen-data=%t.1024 | grep '^replay result' > %t.1024.replay
@@ -35,7 +35,7 @@
 // RUN: cmp %t.1024.results %t.1024.checked
 //
 // RUN: %inputgen-gpu generate --seed=0 %t.add.generate --num-teams=16 --num-threads=256 --inputgen-data=%t.4096 > %t.4096.out 2> %t.4096.err
-// RUN: FileCheck %s --check-prefix=OBJECTS < %t.4096.err
+// RUN: FileCheck %s --check-prefix=OBJECTS --implicit-check-not='generating again' < %t.4096.err
 // RUN: FileCheck %s --check-prefix=LAST4096 < %t.4096.out
 // RUN: %inputgen-gpu replay %t.add.replay --inputgen-data=%t.4096 | FileCheck %s --check-prefix=REPLAY4096
 //
@@ -58,7 +58,6 @@
 // Thread I's result is A[I] + B[I], two values from 0 to 16.
 // LAST256: {{^}}result[255] = {{[0-9]+}}{{$}}
 // OBJECTS: an access needs objects of {{[0-9]+}} bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
-// OBJECTS-NOT: generating again
 // LAST1024: {{^}}result[1023] = {{[0-9]+}}{{$}}
 // LAST4096: {{^}}result[4095] = {{[0-9]+}}{{$}}
 // REPLAY4096: {{^}}replay result[4095] = {{[0-9]+}}{{$}}
