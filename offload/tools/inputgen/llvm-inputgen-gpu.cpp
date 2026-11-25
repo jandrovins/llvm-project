@@ -81,8 +81,9 @@ cl::opt<uint64_t> ObjectBytesOpt(
     "object-bytes",
     cl::desc("Capacity of each object of the first generation, and the most "
              "argument bytes, a multiple of 16; when an access needs larger "
-             "objects, generation runs again with the largest pool shared out "
-             "among twice the objects seen"),
+             "objects, generation runs again with the largest pool shared "
+             "out among twice the most objects a run needed, at least 16, "
+             "but with objects no smaller than any access needed"),
     cl::init(1024));
 cl::opt<uint64_t> PoolBytesOpt(
     "pool-bytes",
