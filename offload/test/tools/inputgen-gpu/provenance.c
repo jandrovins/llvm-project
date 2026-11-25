@@ -5,10 +5,10 @@
 // checked replay does not run again: the record of IDX=255 gives error 3 for
 // 256 and 768, and stays as it is. Before the object (-1) is error 3 in
 // generate and checked replay. At IDX=100000 an object needs 400016 bytes:
-// generation runs again with objects that large; it is error 8 when the
-// largest pool (401408 bytes) holds one such object but not the others, and
-// error 3 when no object of the largest pool could hold it (6144 bytes); no
-// error writes a record. A run that needed a larger pool records what one
+// generation runs again with objects that large; it is error 9, without
+// running again, when the largest pool (401408 bytes) holds one such object
+// but not the others, and error 3 when no object of the largest pool could
+// hold it (6144 bytes); no error writes a record. A run that needed a larger pool records what one
 // started with it records. The same through a pointer loaded from a field and
 // a global pointer (running past the other target, which keeps its value), a
 // select and a helper, and a pointer cast to global memory and back keeps its
@@ -229,7 +229,8 @@
 // VALUE: {{^}}result[0] = {{[0-9]+}}{{$}}
 // VALUE-REPLAY: {{^}}replay result[0] = {{[0-9]+}}{{$}}
 // ACCESS: device GPU thread 0 reported InputGen factory error 3
-// POOL: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 401408 bytes; raise --max-pool-bytes
+// POOL-NOT: generating again
+// POOL: device GPU thread 0 reported InputGen factory error 9: the objects need more than the largest pool, 401408 bytes; raise --max-pool-bytes
 // CAST: {{^}}result[0] = 18{{$}}
 // CAST-REPLAY: {{^}}replay result[0] = 18{{$}}
 // EXCURSION: {{^}}result[0] = 3{{$}}

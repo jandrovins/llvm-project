@@ -63,7 +63,7 @@
 // WRITE: {{^}}llvm-inputgen-gpu: error: failed to open generated data file '{{.*}}/missing-dir/record'{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 // FOUR: result[0] = 33{{$}}
-// RETRY: llvm-inputgen-gpu: an access needs objects of 1028 bytes; generating again with objects of 2048 bytes
+// RETRY: llvm-inputgen-gpu: an access needs objects of 1028 bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
 // ONE: result[0] = 12{{$}}
 
 int fits(int *A, int *B, int *C) { return A[255] + B[0] + C[0]; }

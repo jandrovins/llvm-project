@@ -590,6 +590,50 @@ uint64_t neededObjectBytes(const Factory &Value) {
   return launchStateOf(Value).NeededObjectBytes;
 }
 
+std::optional<FactoryConfig>
+retryConfig(const FactoryConfig &Ran, uint32_t Code, uint32_t ObjectCount,
+            uint64_t ArgumentBytes, uint64_t NeededBytes, MemoryNeeds &Needs) {
+  if (Code != PoolErrorCode && Code != ObjectErrorCode)
+    return std::nullopt;
+  uint64_t Max = Ran.MaxPoolBytes;
+  uint64_t Limit =
+      std::min<uint64_t>(Max, INPUTGEN_GPU_MAX_OBJECT_BYTES) & ~uint64_t(15);
+  // The device makes error 3 of an access no object up to Limit holds, and a
+  // generation starts ArgumentBytes at UINT64_MAX until a thread sets it.
+  if (ArgumentBytes == UINT64_MAX)
+    ArgumentBytes = 0;
+  if (ArgumentBytes > Limit || (Code == ObjectErrorCode && NeededBytes > Limit))
+    return std::nullopt;
+  uint64_t Least =
+      std::max(ArgumentBytes, Code == ObjectErrorCode ? NeededBytes : 0);
+  Needs.ObjectBytes = std::max(Needs.ObjectBytes, (Least + 15) & ~uint64_t(15));
+  // After error 8 the object that did not fit is one more.
+  uint64_t Count =
+      std::min<uint64_t>(ObjectCount, Ran.MaxObjects) + (Code == PoolErrorCode);
+  Needs.Objects = uint32_t(std::max<uint64_t>(Needs.Objects, Count));
+
+  FactoryConfig Next = Ran;
+  Next.PoolBytes = Max;
+  if (Code == PoolErrorCode && Ran.PoolBytes < Max)
+    return Next;
+  uint64_t Slots = std::max<uint64_t>(16, 2 * uint64_t(Needs.Objects));
+  uint64_t Objects =
+      std::max(std::min(Limit, Max / Slots) & ~uint64_t(15), Needs.ObjectBytes);
+  if (!Objects || Objects > Limit || Max / Objects < Needs.Objects ||
+      (Code == ObjectErrorCode ? Objects <= Ran.ObjectBytes
+                               : Objects >= Ran.ObjectBytes))
+    return std::nullopt;
+  Next.ObjectBytes = Objects;
+  return Next;
+}
+
+std::optional<FactoryConfig> retryConfig(const Factory &Ran,
+                                         MemoryNeeds &Needs) {
+  InputGenGPULaunchState Launch = launchStateOf(Ran);
+  return retryConfig(Ran.Config, uint32_t(Launch.ErrorWord), Launch.ObjectCount,
+                     Launch.ArgumentBytes, Launch.NeededObjectBytes, Needs);
+}
+
 Result<ObjectLayout> describeObjects(const Factory &Value) {
   InputGenGPULaunchState Launch = launchStateOf(Value);
   const InputGenGPUFactoryPointerRelation *Relations = tableOf(Value);

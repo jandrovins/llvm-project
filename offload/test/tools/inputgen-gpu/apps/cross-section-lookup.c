@@ -48,8 +48,9 @@
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 //
 // With these values the lookup reaches past the end of a 256-byte object:
-// generation runs again with objects large enough for it.
-// GROWN: an access needs objects of 584 bytes; generating again with objects of 592 bytes
+// generation runs again with the largest pool, 500 MiB, shared out among 16
+// objects.
+// GROWN: an access needs objects of 584 bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
 // GROWN: {{^}}result[0] = 0{{$}}
 
 #define NUM_CHANNELS 5

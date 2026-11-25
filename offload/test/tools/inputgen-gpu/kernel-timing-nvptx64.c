@@ -25,7 +25,7 @@
 //
 // POOL:      llvm-inputgen-gpu: kernel '__ig_setup' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out; relaunching)
-// POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with 2048
+// POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 1024 bytes in a pool of 524288000 bytes
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_setup' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out)
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out)
 //

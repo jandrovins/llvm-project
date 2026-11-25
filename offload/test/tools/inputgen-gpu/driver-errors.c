@@ -16,7 +16,9 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=1032 2>&1 | FileCheck --check-prefix=LAYOUT %s
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=512 2>&1 | FileCheck --check-prefix=POOL-ARGUMENTS %s
 // RUN: %inputgen-gpu generate --seed=0 %t.generate --pool-bytes=2048 --num-threads=4 --inputgen-data %t.four | FileCheck --check-prefix=FOUR-THREADS %s
-// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.nopool --pool-bytes=1024 --max-pool-bytes=1024 2>&1 | FileCheck --check-prefix=POOL %s
+// RUN: %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.shrunk --pool-bytes=1024 --max-pool-bytes=1024 2>&1 | FileCheck --check-prefix=SHRINK %s
+// RUN: rm -f %t.nopool
+// RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.nopool --object-bytes=16 --pool-bytes=16 --max-pool-bytes=16 2>&1 | FileCheck --check-prefix=POOL %s
 // RUN: not test -e %t.nopool
 // RUN: %inputgen-gpu generate %t.generate --inputgen-data %t.pool --pool-bytes=2048 --int-min=1000 --int-max=1000 | FileCheck --check-prefix=THOUSAND %s
 // A replay reads --max-pool-bytes as the most a record may make it allocate.
@@ -69,7 +71,13 @@
 // FOUR-THREADS: serialized input
 // REPLAY-POOL: its objects need a pool of 1040 bytes, more than the largest pool, 16 bytes; raise --max-pool-bytes
 // REPLAY-THOUSAND: replay result[0] = 1000
-// POOL: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 1024 bytes; raise --max-pool-bytes
+// The largest pool holds the arguments' object of 1024 bytes and nothing
+// more: the objects shrink to a 16th of it, as they need no more.
+// SHRINK: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 64 bytes in a pool of 1024 bytes
+// SHRINK: result[0] = 2
+// A largest pool of 16 bytes holds only the arguments' object, which cannot
+// shrink below the arguments.
+// POOL: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 16 bytes; raise --max-pool-bytes
 // MAX-ZERO: --max-pool-bytes must be a nonzero multiple of 16
 // INT-RANGE: invalid integer range: minimum 5 is above maximum 4
 // FLOAT-RANGE: invalid floating-point range

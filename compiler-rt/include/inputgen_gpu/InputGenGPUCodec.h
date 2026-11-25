@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -172,6 +173,33 @@ LaunchError inspectLaunchError(const Factory &Value);
 // past an object's capacity, which larger objects would hold.
 uint64_t neededObjectBytes(const Factory &Value);
 
+// What the runs of one generation have shown about the memory it needs: the
+// largest object any of them needed, at least the argument bytes, which object
+// zero's reservation of ObjectBytes holds, a multiple of 16; and the most
+// objects any of them needed, object zero included.
+struct MemoryNeeds {
+  uint64_t ObjectBytes = 0;
+  uint32_t Objects = 0;
+};
+
+// The configuration a generation runs again with after a run with
+// configuration Ran stopped with error Code, PoolErrorCode or ObjectErrorCode,
+// having created ObjectCount objects (object zero included), with
+// ArgumentBytes of arguments, and for ObjectErrorCode an access needing
+// objects of NeededBytes; Needs gathers what the runs have shown. The next run
+// takes the largest pool, Ran.MaxPoolBytes, and objects of the largest
+// multiple of 16 that leaves room for twice the objects needed (at least 16
+// of them), but no smaller than any object needed: after error 9 they grow to
+// it, after error 8 with the largest pool they shrink to it, and after error 8
+// with a smaller pool only the pool grows. No configuration when no run
+// within Ran.MaxPoolBytes would get further. Each run again raises
+// Needs.ObjectBytes or Needs.Objects, so a generation ends.
+std::optional<FactoryConfig>
+retryConfig(const FactoryConfig &Ran, uint32_t Code, uint32_t ObjectCount,
+            uint64_t ArgumentBytes, uint64_t NeededBytes, MemoryNeeds &Needs);
+// The same, from a generation factory's launch state after its run.
+std::optional<FactoryConfig> retryConfig(const Factory &Ran,
+                                         MemoryNeeds &Needs);
 
 // The objects of a launch as the host may trust them: how many, the argument
 // bytes, and each relation's {owner, field offset} -> {target, offset}, read

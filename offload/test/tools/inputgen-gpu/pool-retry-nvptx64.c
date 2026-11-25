@@ -1,17 +1,22 @@
 // Generation runs again, saying so on standard error, while the launch's first
-// error is one more memory fixes, and keeps the first run that fits: with
-// larger objects when an access needed them (error 9), with a pool twice as
-// large when the pool had no room for an object (error 8), up to
-// --max-pool-bytes. An elementwise kernel whose thread I reads element I of
-// three shared arrays needs 4 * N bytes per array for N threads: 256 threads
-// fit the default 1024-byte objects; 1024 and 4096 threads need larger ones.
-// Which thread runs past an object first decides how large the next run's
-// objects are, so a launch may take more than one run, and the record of the
-// run that is kept replays. A kernel reading four pointer targets needs six
-// objects: with a pool of two it runs again twice. Each run loads the image
-// again, so a global the program counts in starts at 0 in the run that is
-// kept. A run at the largest pool that still runs out is error 8, naming
-// --max-pool-bytes; a launch out of object ids (error 2) is not retried.
+// error is one more memory fixes, and keeps the first run that fits. The next
+// run takes the largest pool (--max-pool-bytes, 500 MiB by default) and objects
+// of a share of it for twice the objects seen, at least 16 shares, but no
+// smaller than any object needed: after an access needed larger objects
+// (error 9) they grow, after the pool had no room for an object (error 8) at
+// the largest pool they shrink, and after error 8 with a smaller pool only the
+// pool grows. An elementwise kernel whose thread I reads element I of three
+// shared arrays needs 4 * N bytes per array for N threads: 256 threads fit the
+// default 1024-byte objects; 1024 and 4096 threads run again exactly once,
+// with objects of 32768000 bytes, and the record of the run that is kept
+// replays. With a largest pool of 8192 bytes the 4064 bytes needed leave room
+// for two objects, fewer than the kernel needs: no run gets further, and
+// whichever error comes first (9, or 8 once the objects are as large as
+// needed) names --max-pool-bytes. A kernel reading four pointer targets needs
+// six objects: with a pool of two it runs again once, with the largest pool;
+// with a largest pool of 2048 bytes its objects shrink to 128 bytes. Each run
+// loads the image again, so a global the program counts in starts at 0 in the
+// run that is kept. A launch out of object ids (error 2) is not retried.
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher, inputgen-gpu-nvptx-image
 // RUN: %inputgen-gpu-build add -O2 %s %t.add
 // RUN: %inputgen-gpu-build counted -O2 %s %t.counted
@@ -40,25 +45,31 @@
 // RUN: %inputgen-gpu generate --seed=0 %t.counted.generate --pool-bytes=8192 --inputgen-data=%t.counted.once | FileCheck %s --check-prefix=COUNTED
 // RUN: cmp %t.counted %t.counted.once
 //
-// RUN: %not %inputgen-gpu generate --seed=0 %t.counted.generate --pool-bytes=2048 --max-pool-bytes=2048 --inputgen-data=%t.none 2>&1 | FileCheck %s --check-prefix=LARGEST
+// RUN: %inputgen-gpu generate --seed=0 %t.counted.generate --pool-bytes=2048 --max-pool-bytes=2048 --inputgen-data=%t.shrunk > %t.shrunk.out 2> %t.shrunk.err
+// RUN: FileCheck %s --check-prefix=SHRINK-COUNTED < %t.shrunk.err
+// RUN: FileCheck %s --check-prefix=COUNTED < %t.shrunk.out
+//
+// RUN: rm -f %t.none
+// RUN: %not %inputgen-gpu generate --seed=0 %t.add.generate --num-teams=4 --num-threads=256 --max-pool-bytes=8192 --inputgen-data=%t.none 2>&1 | FileCheck %s --check-prefix=LARGEST
 // RUN: not test -e %t.none
 // RUN: %not %inputgen-gpu generate --seed=0 %t.add.generate --max-objects=1 --inputgen-data=%t.ids > %t.ids.out 2>&1
 // RUN: FileCheck %s --check-prefix=IDS < %t.ids.out
 //
 // Thread I's result is A[I] + B[I], two values from 0 to 16.
 // LAST256: {{^}}result[255] = {{[0-9]+}}{{$}}
-// OBJECTS: an access needs objects of {{[0-9]+}} bytes; generating again with objects of {{[0-9]+}} bytes
-// OBJECTS-NOT: ran out
+// OBJECTS: an access needs objects of {{[0-9]+}} bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
+// OBJECTS-NOT: generating again
 // LAST1024: {{^}}result[1023] = {{[0-9]+}}{{$}}
 // LAST4096: {{^}}result[4095] = {{[0-9]+}}{{$}}
 // REPLAY4096: {{^}}replay result[4095] = {{[0-9]+}}{{$}}
-// RETRY-COUNTED: the pool of 2048 bytes ran out; generating again with 4096
-// RETRY-COUNTED-NEXT: the pool of 4096 bytes ran out; generating again with 8192
+// RETRY-COUNTED: the pool of 2048 bytes ran out; generating again with objects of 1024 bytes in a pool of 524288000 bytes
 // RETRY-COUNTED-NOT: generating again
+// SHRINK-COUNTED: the pool of 2048 bytes ran out; generating again with objects of 128 bytes in a pool of 2048 bytes
+// SHRINK-COUNTED-NOT: generating again
 // The counter starts at 0 in the run that is kept, the first in its launch.
 // COUNTED: {{^}}result[0] = {{[0-9]+}}{{$}}
 // COUNTED-NOT: {{^}}result[0] = 1{{[0-9][0-9]$}}
-// LARGEST: device GPU thread 0 reported InputGen factory error 8: the objects need more than the largest pool, 2048 bytes; raise --max-pool-bytes
+// LARGEST: device GPU thread {{[0-9]+}} reported InputGen factory error {{[89]}}: the objects need more than the largest pool, 8192 bytes; raise --max-pool-bytes
 // IDS: device GPU thread {{[0-9]+}} reported InputGen factory error 2
 // IDS-NOT: generating again
 
