@@ -43,11 +43,22 @@ inline InputGenGPUFactoryPointerRelation *relations(inputgen_gpu::Factory &F) {
       F.data() + inputgenGPUTableOffset(header(F)->NumGPUThreads));
 }
 
-// Where object Index's data is in F.
-inline uint8_t *objectData(inputgen_gpu::Factory &F, uint32_t Index) {
+// Where Offset of object Index's data is in F: object zero starts the pool,
+// another object's bytes are in the piece its row of the piece table names.
+inline uint8_t *objectData(inputgen_gpu::Factory &F, uint32_t Index,
+                           uint64_t Offset = 0) {
   const InputGenGPUFactoryHeader *H = header(F);
-  return F.data() + inputgenGPUPoolOffset(H->NumGPUThreads, H->MaxObjects) +
-         inputgenGPUObjectBase(H->ArgumentReservation, H->ObjectBytes, Index);
+  uint8_t *Pool =
+      F.data() + inputgenGPUPoolOffset(H->NumGPUThreads, H->MaxObjects);
+  if (!Index)
+    return Pool + Offset;
+  const auto *Row = reinterpret_cast<const InputGenGPUObjectPieces *>(
+                        F.data() + inputgenGPUPieceTableOffset(
+                                       H->NumGPUThreads, H->MaxObjects)) +
+                    (Index - 1);
+  uint64_t Start;
+  uint32_t Piece = inputgenGPUPieceOf(uint64_t(Row->First) * 16, Offset, &Start);
+  return Pool + uint64_t(Row->Bases[Piece]) * 16 + (Offset - Start);
 }
 
 #endif

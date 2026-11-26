@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-#define INPUTGEN_GPU_FACTORY_VERSION 18u
+#define INPUTGEN_GPU_FACTORY_VERSION 19u
 #define INPUTGEN_GPU_GLOBALS_UNCHECKED 0xffffffffu
 #define INPUTGEN_GPU_INPUT_MAGIC 0x494750554F424A31ULL
 
@@ -57,7 +57,8 @@ typedef struct InputGenGPUFactoryHeader {
   uint32_t NumGPUThreads;
   // Object ids of the launch, including argument object zero.
   uint32_t MaxObjects;
-  // The capacity of every object but object zero, and the most argument bytes.
+  // The first capacity of every object but object zero, and the most argument
+  // bytes.
   uint64_t ObjectBytes;
   // Where object 1 starts in the pool: object zero takes the bytes before it.
   // A generation reserves ObjectBytes, as the argument size is not known yet;
@@ -79,10 +80,12 @@ typedef struct InputGenGPUFactoryHeader {
   uint32_t GlobalCount;
   uint32_t GlobalMismatch;
   // The pool, which holds every object of the launch: PoolBytes of data, then
-  // as many of mask and of saved input. Object K > 0 starts at
-  // ArgumentReservation + (K - 1) * ObjectBytes; an object that does not fit
-  // is error 8. An access past an object's capacity in a generation is error 9
-  // when an object of up to MaxPoolBytes would hold it, else error 3.
+  // as many of mask and of saved input. Object zero takes its first
+  // ArgumentReservation bytes; every other object is made of pieces taken
+  // from the launch state's PoolTop, which its row of the piece table names.
+  // An object that does not fit is error 8. An access past an object's
+  // capacity in a generation is error 9 when an object of up to MaxPoolBytes
+  // would hold it, else error 3.
   uint64_t PoolBytes;
   uint64_t MaxPoolBytes;
 } InputGenGPUFactoryHeader;
@@ -90,7 +93,8 @@ typedef struct InputGenGPUFactoryHeader {
 // What the device writes during the program's launch, at a fixed offset after
 // the header, so that a program overwriting the header in native replay does
 // not change what the host reads. The lock orders every change to ObjectCount,
-// the table, the masks, and the data and saved input of bytes not yet decided.
+// PoolTop, the tables, the masks, and the data and saved input of bytes not
+// yet decided.
 // A reader without the lock reads a mask byte, a row's Live and ObjectCount
 // atomically with acquire, and the writer stores each of them with release
 // after what they publish: a byte's data and saved input, a row's fields. A
@@ -118,7 +122,13 @@ typedef struct InputGenGPULaunchState {
   // nothing by value.
   uint64_t ByValSlotOffset;
   uint64_t ByValSlotBytes;
-  uint64_t Reserved[2];
+  // The first pool byte no piece takes yet, a multiple of 16: pieces are taken
+  // from here, in order, and never given back, so the pool's used bytes are
+  // [0, PoolTop) of each of its three regions. The host starts it at object
+  // zero's reservation in a generation, and after the recorded objects in a
+  // replay.
+  uint64_t PoolTop;
+  uint64_t Reserved;
 } InputGenGPULaunchState;
 
 // One GPU thread's result, indexed by its thread index.
@@ -182,6 +192,36 @@ typedef struct InputGenGPUFactoryPointerRelation {
   uint32_t Reserved;
 } InputGenGPUFactoryPointerRelation;
 
+// Where the bytes of object K > 0 are, row K - 1 of the launch's piece table.
+// An object is made of pieces that never move: piece 0 holds offsets
+// [0, First) and piece J > 0 offsets [First * 2^(J-1), First * 2^J), where
+// First is the object's first capacity, so each piece doubles what the object
+// holds, apart from a last piece the pool or the largest object clips. The
+// object holds offsets [0, End), the end of its last piece. Every value is in
+// 16-byte units: First and End of the object, and each piece's pool offset in
+// Bases, 0 for a piece not taken yet. Object zero, at pool offset 0, has no
+// row. A piece's base is stored before End, with release; a reader loads End
+// with acquire before the base of any piece below it.
+#define INPUTGEN_GPU_MAX_PIECES 30u
+typedef struct InputGenGPUObjectPieces {
+  uint32_t First;
+  uint32_t End;
+  uint32_t Bases[INPUTGEN_GPU_MAX_PIECES];
+} InputGenGPUObjectPieces;
+
+// The piece of an object of first capacity First that holds Offset, and the
+// offset that piece starts at.
+static inline uint32_t inputgenGPUPieceOf(uint64_t First, uint64_t Offset,
+                                          uint64_t *Start) {
+  if (Offset < First) {
+    *Start = 0;
+    return 0;
+  }
+  uint32_t Piece = 64u - (uint32_t)__builtin_clzll(Offset / First);
+  *Start = First << (Piece - 1);
+  return Piece;
+}
+
 enum {
   INPUTGEN_GPU_FACTORY_ERROR_NONE = 0u,
   INPUTGEN_GPU_FACTORY_ERROR_LAYOUT = 1u,
@@ -206,19 +246,19 @@ enum {
 
 // The single definition of the factory's byte layout.  A factory is
 //
-//   header | launch state | result slots | object table | pool data | pool mask | pool input | globals | by-value slots
+//   header | launch state | result slots | object table | piece table | pool data | pool mask | pool input | globals | by-value slots
 //
-// with one result slot per GPU thread and MaxObjects - 1 table rows. Every
-// object of the launch lives in the pool: its data at its base in the data
-// region, the mask of each byte PoolBytes after it, and, 2 * PoolBytes after
-// it, the value each input byte had when it was first touched. Object 0, the
-// arguments, starts at 0; object K > 0 at ArgumentReservation + (K - 1) *
-// ObjectBytes, with ObjectBytes of capacity. The launch state and the pool
-// start at multiples of 16 bytes from the factory, zero-padded, and
-// ObjectBytes, ArgumentReservation and PoolBytes are multiples of 16, so every
-// object is 16-byte aligned, as a 128-bit access needs. The layout depends
-// only on the geometry, MaxObjects and PoolBytes, which the host validates
-// before using these.
+// with one result slot per GPU thread and MaxObjects - 1 rows in each table.
+// Every object of the launch lives in the pool: its data in the data region,
+// the mask of each byte PoolBytes after it, and, 2 * PoolBytes after it, the
+// value each input byte had when it was first touched. Object 0, the
+// arguments, starts at 0; object K > 0 is made of the pieces its row of the
+// piece table names. The launch state, the piece table and the pool start at
+// multiples of 16 bytes from the factory, zero-padded, and pieces,
+// ArgumentReservation and PoolBytes are multiples of 16, so every object is
+// 16-byte aligned, as a 128-bit access needs. The layout depends only on the
+// geometry, MaxObjects and PoolBytes, which the host validates before using
+// these.
 static inline uint64_t inputgenGPUAlign16(uint64_t Bytes) {
   return (Bytes + 15) & ~(uint64_t)15;
 }
@@ -238,12 +278,19 @@ static inline uint64_t inputgenGPUTableOffset(uint32_t NumGPUThreads) {
   return inputgenGPUResultOffset(NumGPUThreads);
 }
 
-// Where the pool's data region starts: right after the table, padded.
-static inline uint64_t inputgenGPUPoolOffset(uint32_t NumGPUThreads,
-                                             uint32_t MaxObjects) {
+// The piece table, right after the object table, padded.
+static inline uint64_t inputgenGPUPieceTableOffset(uint32_t NumGPUThreads,
+                                                   uint32_t MaxObjects) {
   return inputgenGPUAlign16(inputgenGPUTableOffset(NumGPUThreads) +
                             (uint64_t)(MaxObjects - 1) *
                                 sizeof(InputGenGPUFactoryPointerRelation));
+}
+
+// Where the pool's data region starts: right after the piece table.
+static inline uint64_t inputgenGPUPoolOffset(uint32_t NumGPUThreads,
+                                             uint32_t MaxObjects) {
+  return inputgenGPUPieceTableOffset(NumGPUThreads, MaxObjects) +
+         (uint64_t)(MaxObjects - 1) * sizeof(InputGenGPUObjectPieces);
 }
 
 // Where the global section starts: right after the pool's three regions.
@@ -257,22 +304,6 @@ static inline uint64_t inputgenGPUGlobalSectionOffset(uint32_t NumGPUThreads,
 // and at least 16, so that even a function without arguments has an object.
 static inline uint64_t inputgenGPUArgumentReservation(uint64_t ArgumentBytes) {
   return ArgumentBytes ? inputgenGPUAlign16(ArgumentBytes) : 16;
-}
-
-// Where object ObjectIndex starts in the pool.
-static inline uint64_t inputgenGPUObjectBase(uint64_t ArgumentReservation,
-                                             uint64_t ObjectBytes,
-                                             uint32_t ObjectIndex) {
-  return ObjectIndex ? ArgumentReservation +
-                           (uint64_t)(ObjectIndex - 1) * ObjectBytes
-                     : 0;
-}
-
-// The pool bytes Count objects take.
-static inline uint64_t inputgenGPUObjectsEnd(uint64_t ArgumentReservation,
-                                             uint64_t ObjectBytes,
-                                             uint32_t Count) {
-  return inputgenGPUObjectBase(ArgumentReservation, ObjectBytes, Count);
 }
 
 // The largest object, so that a one-past pointer fits a token's offset, and
@@ -359,8 +390,9 @@ static inline uint32_t inputgenGPUObjectKey(uint32_t OwnerKey,
 // documented address starts with 01, and each thread checks when it starts
 // that a shared and a local address of its own do not either.
 //
-// Objects never move during a launch, so the real address a callback gives an
-// access stays valid for that access, whichever thread runs next.
+// An object's pieces never move during a launch, so the real address a
+// callback gives an access stays valid for that access, whichever thread runs
+// next and whatever grows meanwhile.
 #define INPUTGEN_GPU_POINTER_TAG 1ull
 #define INPUTGEN_GPU_POINTER_ID_BITS 26u
 #define INPUTGEN_GPU_POINTER_CHECK 5ull

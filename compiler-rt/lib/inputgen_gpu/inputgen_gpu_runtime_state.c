@@ -174,13 +174,44 @@ static void *fail(InputGenGPUFactoryHeader *Factory, uint32_t Error,
   return Result;
 }
 
-// The data of object ObjectIndex in the pool.
-static char *getObject(const InputGenGPUFactoryHeader *Factory,
-                       uint32_t ObjectIndex) {
+// The pool's data region.
+static char *poolOf(InputGenGPUFactoryHeader *Factory) {
   return (char *)Factory +
-         inputgenGPUPoolOffset(Factory->NumGPUThreads, Factory->MaxObjects) +
-         inputgenGPUObjectBase(Factory->ArgumentReservation,
-                               Factory->ObjectBytes, ObjectIndex);
+         inputgenGPUPoolOffset(Factory->NumGPUThreads, Factory->MaxObjects);
+}
+
+// The piece table's row of object Index > 0.
+static InputGenGPUObjectPieces *
+piecesOf(InputGenGPUFactoryHeader *Factory, uint32_t Index) {
+  return (InputGenGPUObjectPieces *)((char *)Factory +
+                                     inputgenGPUPieceTableOffset(
+                                         Factory->NumGPUThreads,
+                                         Factory->MaxObjects)) +
+         (Index - 1);
+}
+
+// The bytes object Index > 0 holds: the end of its last piece, loaded with
+// acquire, so that the bases of the pieces below it are in place.
+static uint64_t objectEnd(InputGenGPUFactoryHeader *Factory,
+                          uint32_t Index) {
+  return (uint64_t)__scoped_atomic_load_n(&piecesOf(Factory, Index)->End,
+                                          __ATOMIC_ACQUIRE,
+                                          __MEMORY_SCOPE_DEVICE) *
+         16;
+}
+
+// The real address of Offset in object Index, which holds it: object zero's
+// bytes start the pool, another object's are in the piece holding Offset.
+static char *objectAddress(InputGenGPUFactoryHeader *Factory,
+                           uint32_t Index, uint64_t Offset) {
+  if (!Index)
+    return poolOf(Factory) + Offset;
+  const InputGenGPUObjectPieces *Row = piecesOf(Factory, Index);
+  uint64_t Start;
+  uint32_t Piece = inputgenGPUPieceOf((uint64_t)Row->First * 16, Offset, &Start);
+  uint64_t Base = __scoped_atomic_load_n(&Row->Bases[Piece], __ATOMIC_RELAXED,
+                                         __MEMORY_SCOPE_DEVICE);
+  return poolOf(Factory) + Base * 16 + (Offset - Start);
 }
 
 // This GPU thread's result slot, or null when the factory is of another
@@ -211,7 +242,7 @@ static void *prepareSlot(InputGenGPUFactoryHeader *Factory,
       __scoped_atomic_load_n(&Launch->ArgumentBytes, __ATOMIC_RELAXED,
                              __MEMORY_SCOPE_DEVICE) != ArgumentBytes)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
-  return getObject(Factory, 0);
+  return objectAddress(Factory, 0, 0);
 }
 
 #if defined(__NVPTX__) || defined(__AMDGCN__)
@@ -308,10 +339,10 @@ void __ig_write_pointer_fields(void *Context) {
   InputGenGPUFactoryPointerRelation *Relations = tableOf(Factory);
   uint32_t ObjectCount = launchState(Factory)->ObjectCount;
   for (uint32_t I = 0; I + 1 < ObjectCount; ++I)
-    writePointer(getObject(Factory, Relations[I].OwnerObject) +
-                     Relations[I].FieldOffset,
-                 getObject(Factory, Relations[I].TargetObject) +
-                     Relations[I].TargetOffset,
+    writePointer(objectAddress(Factory, Relations[I].OwnerObject,
+                               Relations[I].FieldOffset),
+                 objectAddress(Factory, Relations[I].TargetObject,
+                               Relations[I].TargetOffset),
                  (int32_t)Relations[I].ValueKind);
 }
 
@@ -436,8 +467,8 @@ needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
 // MaxPoolBytes would hold it, with the end it needs in *End; it is error 3
 // otherwise, for object 0, the arguments, and in a replay, where every object
 // has the capacity the recording gave it. Reports nothing and writes nothing
-// shared, so it can run with or without the lock. Objects never move: the
-// address Access gives stays valid for the access that uses it. Returns 0, or
+// shared, so it can run with or without the lock. An object's pieces never
+// move: the address Access gives stays valid for the access that uses it. Returns 0, or
 // the error or INPUTGEN_GPU_LOCATE_GROW.
 static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
                        uint64_t Size, uint64_t Alignment,
@@ -449,7 +480,7 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
     return INPUTGEN_GPU_FACTORY_ERROR_POINTER;
   uint32_t Index = (uint32_t)Id;
   uint64_t Capacity =
-      Index ? Factory->ObjectBytes
+      Index ? objectEnd(Factory, Index)
             : __scoped_atomic_load_n(&launchState(Factory)->ArgumentBytes,
                                      __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
   // A by-value object holds its struct: an access past it is error 3, which
@@ -475,7 +506,7 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
       return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
     return INPUTGEN_GPU_LOCATE_GROW;
   }
-  char *Data = getObject(Factory, Index) + Offset;
+  char *Data = objectAddress(Factory, Index, (uint64_t)Offset);
   Access->Object = Index;
   Access->Key = Index ? tableOf(Factory)[Index - 1].Key : 0;
   Access->Offset = (uint32_t)Offset;
@@ -506,7 +537,7 @@ static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
 
 // The relation of the pointer field being accessed; under the lock.
 // Generation creates it on the field's first touch, a load of a pointer of
-// kind ValueKind, taking the next object id, whose place in the pool is fixed;
+// kind ValueKind, taking the next object id and its first piece, from PoolTop;
 // replay requires it. Returns null after recording an error: error 2 when the
 // launch has no object id left, 8 when the pool has no room for the object.
 static InputGenGPUFactoryPointerRelation *
@@ -523,8 +554,8 @@ relationFor(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, 0);
   if (Count >= Factory->MaxObjects)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY, 0);
-  if (inputgenGPUObjectsEnd(Factory->ArgumentReservation, Factory->ObjectBytes,
-                            Count + 1) > Factory->PoolBytes)
+  uint64_t First = Factory->ObjectBytes, Top = Launch->PoolTop;
+  if (Top > Factory->PoolBytes || First > Factory->PoolBytes - Top)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POOL, 0);
   if (ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER) {
     // Its object holds the whole struct, even when the program reads none of
@@ -540,6 +571,12 @@ relationFor(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
       return 0;
     }
   }
+  // Its first piece, published with the row by ObjectCount's release below,
+  // and by the Live that the field's load sets after it.
+  InputGenGPUObjectPieces *Pieces = piecesOf(Factory, Count);
+  Pieces->First = Pieces->End = (uint32_t)(First / 16);
+  Pieces->Bases[0] = (uint32_t)(Top / 16);
+  Launch->PoolTop = Top + First;
   InputGenGPUFactoryPointerRelation *Relation = &Relations[Count - 1];
   Relation->OwnerObject = Access->Object;
   Relation->FieldOffset = Access->Offset;

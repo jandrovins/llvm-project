@@ -37,10 +37,12 @@ static void checkLaunch(Factory &F) {
   const uint32_t N = C.MaxObjects;
   const uint64_t SlotsAt = ((sizeof(InputGenGPUFactoryHeader) + 15) & ~15ull) +
                            sizeof(InputGenGPULaunchState);
+  // Then, since version 19, a piece row per object after the first.
   const uint64_t PoolAt =
-      (SlotsAt + Count * sizeof(InputGenGPUResultSlot) +
-       (N - 1) * sizeof(InputGenGPUFactoryPointerRelation) + 15) &
-      ~15ull;
+      ((SlotsAt + Count * sizeof(InputGenGPUResultSlot) +
+        (N - 1) * sizeof(InputGenGPUFactoryPointerRelation) + 15) &
+       ~15ull) +
+      (N - 1) * sizeof(InputGenGPUObjectPieces);
   const bool Replay = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data())
                           ->Mode == INPUTGEN_MODE_REPLAY;
   const uint64_t PoolBytes =

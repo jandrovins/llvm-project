@@ -91,9 +91,18 @@ struct InputGlobal {
 
 struct Factory {
   FactoryConfig Config;
-  // Where object 1 starts in the pool, as the host set it: ObjectBytes in a
-  // generation, the recorded arguments rounded up to 16 in a replay.
+  // What the host made the factory for: INPUTGEN_MODE_GENERATE or
+  // INPUTGEN_MODE_REPLAY, kept on the host, as the device's copy is in memory
+  // user code shares.
+  uint32_t Mode = 0;
+  // Object zero's bytes at the start of the pool, as the host set them:
+  // ObjectBytes in a generation, the recorded arguments rounded up to 16 in a
+  // replay.
   uint64_t ArgumentReservation = 0;
+  // A replay's capacity of each object, from the record, which places object
+  // K > 0 at ArgumentReservation plus the capacities of objects 1 to K - 1, in
+  // one piece. Empty in a generation, whose objects the device places.
+  std::vector<uint64_t> Capacities;
   // The input globals, in the order of the factory's global section.
   std::vector<InputGlobal> Globals;
   std::vector<uint8_t> Bytes;
@@ -212,10 +221,20 @@ struct ObjectRelation {
   uint32_t Target = 0;
   uint32_t TargetOffset = 0;
 };
+// One piece of an object: the object's offsets [Start, Start + Bytes), at
+// PoolAt in each of the pool's regions.
+struct ObjectPiece {
+  uint64_t Start = 0;
+  uint64_t PoolAt = 0;
+  uint64_t Bytes = 0;
+};
 struct ObjectLayout {
   uint32_t ObjectCount = 0;
   uint64_t ArgumentBytes = 0;
   std::vector<ObjectRelation> Relations;
+  // Each object's pieces, in offset order, as checked when the layout was
+  // read: what the digests read, whatever the factory's bytes say since.
+  std::vector<std::vector<ObjectPiece>> Pieces;
 };
 // Read before a replay's launch, whose program may overwrite the table, or
 // after a generation, from the table the runtime filled.

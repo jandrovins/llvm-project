@@ -15,18 +15,26 @@ inline char *objectToken(void *Object0, uint64_t K, int64_t Offset = 0) {
          (K << (INPUTGEN_GPU_POINTER_OFFSET_BITS + 3)) + Offset;
 }
 
-// The real address of Offset in object K of the factory at Factory, where its
-// fixed place in the pool is. Every thread shares the objects, so Thread does
-// not matter; it names the thread a test runs as.
+// The real address of Offset in object K of the factory at Factory: object
+// zero starts the pool, another object's bytes are in the piece its row of the
+// piece table names. Every thread shares the objects, so Thread does not
+// matter; it names the thread a test runs as.
 inline char *objectData(void *Factory, uint32_t Thread, uint32_t K,
                         uint64_t Offset = 0) {
   (void)Thread;
   auto *Header = static_cast<InputGenGPUFactoryHeader *>(Factory);
-  return static_cast<char *>(Factory) +
-         inputgenGPUPoolOffset(Header->NumGPUThreads, Header->MaxObjects) +
-         inputgenGPUObjectBase(Header->ArgumentReservation,
-                               Header->ObjectBytes, K) +
-         Offset;
+  char *Pool = static_cast<char *>(Factory) +
+               inputgenGPUPoolOffset(Header->NumGPUThreads, Header->MaxObjects);
+  if (!K)
+    return Pool + Offset;
+  const auto *Row = reinterpret_cast<const InputGenGPUObjectPieces *>(
+                        static_cast<char *>(Factory) +
+                        inputgenGPUPieceTableOffset(Header->NumGPUThreads,
+                                                    Header->MaxObjects)) +
+                    (K - 1);
+  uint64_t Start;
+  uint32_t Piece = inputgenGPUPieceOf(uint64_t(Row->First) * 16, Offset, &Start);
+  return Pool + uint64_t(Row->Bases[Piece]) * 16 + (Offset - Start);
 }
 
 // How far an object byte's mask is from it, and its saved input twice as far:

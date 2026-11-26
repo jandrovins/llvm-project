@@ -15,10 +15,11 @@ using namespace inputgen_gpu;
 
 // The offset of the pool in a factory of Threads threads and Objects object
 // ids: the header (120 bytes, padded to 128), the 64-byte launch state, a
-// 32-byte result slot per thread, then a 32-byte table row per object after
-// the first (version 17); every part is a multiple of 16.
+// 32-byte result slot per thread, a 32-byte table row per object after the
+// first (version 17), then a 128-byte piece row per object after the first
+// (version 19); every part is a multiple of 16.
 static uint64_t poolAt(uint64_t Threads, uint64_t Objects) {
-  return 128 + 64 + 32 * Threads + 32 * (Objects - 1);
+  return 128 + 64 + 32 * Threads + 32 * (Objects - 1) + 128 * (Objects - 1);
 }
 
 int main(int, char **Argv) {
