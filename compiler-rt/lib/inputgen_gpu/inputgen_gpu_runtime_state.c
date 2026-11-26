@@ -82,6 +82,22 @@ static uint64_t activeLanes(void) {
 #endif
 }
 
+// Make the lanes in Lanes, this one among them, rejoin before going on: where
+// lanes run independently (NVIDIA from Volta on), the lanes that took turns
+// otherwise leave the turn loop one by one, and the program's own access after
+// the callback, which the instrumented image runs on the address the callback
+// gave, runs in an order the program's own code would not run it in. On
+// hardware that runs a warp or wavefront in lockstep they rejoin anyway.
+static void rejoinLanes(uint64_t Lanes) {
+#if defined(INPUTGEN_GPU_TEST_LANES)
+  (void)Lanes;
+#elif defined(__NVPTX__) && defined(__PTX__)
+  __nvvm_bar_warp_sync((uint32_t)Lanes);
+#else
+  (void)Lanes;
+#endif
+}
+
 static uint32_t laneId(void) {
 #if defined(INPUTGEN_GPU_TEST_LANES)
   return inputgen_test_lane_id();
@@ -125,12 +141,73 @@ void inputgen_test_hook(int Point);
 #define INPUTGEN_TEST_HOOK(Point) ((void)0)
 #endif
 
-static unsigned char loadMask(const unsigned char *Mask) {
-  return __scoped_atomic_load_n(Mask, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+// Marks are read and written a whole aligned 64-bit word at a time, with
+// device-scope atomics on the word's global address, never a byte at a time:
+// the PTX memory model does not order atomics of different sizes on the same
+// bytes. A piece and the mask region start on 16 bytes, so the mark of the
+// byte at Mask is byte Mask % 8 of the word at Mask rounded down to 8, least
+// significant first, on both targets and on the host.
+typedef INPUTGEN_GPU_GLOBAL uint64_t MarkWord;
+
+static MarkWord *markWord(uintptr_t Address) {
+  return (MarkWord *)(unsigned char *)(Address & ~(uintptr_t)7);
 }
 
-static void publishMask(unsigned char *Mask, unsigned char State) {
-  __scoped_atomic_store_n(Mask, State, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+static uint64_t loadMarkWord(uintptr_t Address) {
+  return __scoped_atomic_load_n(markWord(Address), __ATOMIC_ACQUIRE,
+                                __MEMORY_SCOPE_DEVICE);
+}
+
+// The marks of a run of bytes, read in order: each word is loaded once, with
+// acquire, so that the data and saved input of a decided byte are in place.
+typedef struct MarkReader {
+  uintptr_t Word;
+  uint64_t Value;
+} MarkReader;
+
+static MarkReader markReader(void) {
+  MarkReader Reader = {1, 0};
+  return Reader;
+}
+
+static unsigned char readMark(MarkReader *Reader, const unsigned char *Mask) {
+  uintptr_t Address = (uintptr_t)Mask;
+  if ((Address & ~(uintptr_t)7) != Reader->Word) {
+    Reader->Word = Address & ~(uintptr_t)7;
+    Reader->Value = loadMarkWord(Address);
+  }
+  return (unsigned char)(Reader->Value >> (Address % 8 * 8));
+}
+
+// Mark changes gathered word by word and applied with one release xor per
+// word, after the data and saved input they publish: a byte the thread owns
+// changes from its old state to its new one, and no other byte of the word
+// changes, whoever owns it.
+typedef struct MarkWriter {
+  uintptr_t Word;
+  uint64_t Bits;
+} MarkWriter;
+
+static MarkWriter markWriter(void) {
+  MarkWriter Writer = {1, 0};
+  return Writer;
+}
+
+static void flushMarks(MarkWriter *Writer) {
+  if (Writer->Bits)
+    __scoped_atomic_fetch_xor(markWord(Writer->Word), Writer->Bits,
+                              __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  Writer->Bits = 0;
+}
+
+static void changeMark(MarkWriter *Writer, const unsigned char *Mask,
+                       unsigned char From, unsigned char To) {
+  uintptr_t Address = (uintptr_t)Mask;
+  if ((Address & ~(uintptr_t)7) != Writer->Word) {
+    flushMarks(Writer);
+    Writer->Word = Address & ~(uintptr_t)7;
+  }
+  Writer->Bits |= (uint64_t)(unsigned char)(From ^ To) << (Address % 8 * 8);
 }
 
 static void publishLive(InputGenGPUFactoryPointerRelation *Row) {
@@ -791,13 +868,17 @@ static void markWritten(InputGenGPUFactoryHeader *Factory,
       Factory->Mode == INPUTGEN_MODE_GENERATE && !Pointer
           ? INPUTGEN_GPU_BYTE_WRITTEN
           : INPUTGEN_GPU_BYTE_NOT_INPUT;
+  MarkReader Reader = markReader();
   for (uint64_t I = 0; I < Size; ++I)
-    if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
+    if (readMark(&Reader, &Access->Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
       Access->Data[I] = Access->Input[I] = 0;
   INPUTGEN_TEST_HOOK(0);
+  Reader = markReader();
+  MarkWriter Writer = markWriter();
   for (uint64_t I = 0; I < Size; ++I)
-    if (Access->Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN)
-      publishMask(&Access->Mask[I], State);
+    if (readMark(&Reader, &Access->Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
+      changeMark(&Writer, &Access->Mask[I], INPUTGEN_GPU_BYTE_UNSEEN, State);
+  flushMarks(&Writer);
   INPUTGEN_TEST_HOOK(2);
 }
 
@@ -919,10 +1000,12 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     // an unseen field takes its initial value from a relation. Any byte read as
     // a scalar input, or a field only partly written, has no pointer value.
     uint32_t Unseen = 0, Supplied = 0;
+    MarkReader Reader = markReader();
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
-      Unseen += Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN;
-      Supplied += Access.Mask[I] == INPUTGEN_GPU_BYTE_NOT_INPUT ||
-                  Access.Mask[I] == INPUTGEN_GPU_BYTE_WRITTEN;
+      unsigned char Mark = readMark(&Reader, &Access.Mask[I]);
+      Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+      Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
+                  Mark == INPUTGEN_GPU_BYTE_WRITTEN;
     }
     if (Supplied == (uint32_t)ValueSize)
       return Access.Data;
@@ -943,8 +1026,11 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     if (Relation->TargetObject)
       publishLive(&tableOf(Factory)[Relation->TargetObject - 1]);
     INPUTGEN_TEST_HOOK(1);
+    MarkWriter Writer = markWriter();
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
-      publishMask(&Access.Mask[I], INPUTGEN_GPU_BYTE_NOT_INPUT);
+      changeMark(&Writer, &Access.Mask[I], INPUTGEN_GPU_BYTE_UNSEEN,
+                 INPUTGEN_GPU_BYTE_NOT_INPUT);
+    flushMarks(&Writer);
     INPUTGEN_TEST_HOOK(2);
     return Access.Data;
   }
@@ -953,10 +1039,18 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
   // Only unseen bytes take a generated value, so generate only when there is
   // one, and never on replay, whose input is all in the record.
+  // The marks of the access, as one read of each word saw them: under the
+  // lock, no other thread changes an unseen byte's mark. The pass gives no
+  // scalar wider than 16 bytes (i128), as the drawn bits hold.
+  unsigned char Marks[16];
+  if (ValueSize > 16)
+    return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+  MarkReader Reader = markReader();
+  for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
+    Marks[I] = readMark(&Reader, &Access.Mask[I]);
   uint32_t First = 0;
   while (First < (uint32_t)ValueSize &&
-         (Access.Mask[First] != INPUTGEN_GPU_BYTE_UNSEEN ||
-          (Skip && Skip[First])))
+         (Marks[First] != INPUTGEN_GPU_BYTE_UNSEEN || (Skip && Skip[First])))
     ++First;
   if (First == (uint32_t)ValueSize)
     return Skip ? Access.Data
@@ -972,12 +1066,15 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
   // Data and saved input first, then the marks, so that no byte is seen
   // decided before its value is in place.
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
-    if (Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
+    if (Marks[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
       Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
   INPUTGEN_TEST_HOOK(0);
+  MarkWriter Writer = markWriter();
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
-    if (Access.Mask[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
-      publishMask(&Access.Mask[I], INPUTGEN_GPU_BYTE_INPUT);
+    if (Marks[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
+      changeMark(&Writer, &Access.Mask[I], INPUTGEN_GPU_BYTE_UNSEEN,
+                 INPUTGEN_GPU_BYTE_INPUT);
+  flushMarks(&Writer);
   INPUTGEN_TEST_HOOK(2);
   if (Skip)
     return Access.Data;
@@ -1106,8 +1203,9 @@ static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
 enum { FIELD_POINTER, FIELD_UNSEEN, FIELD_NOT_POINTER };
 static int pointerField(const ObjectAccess *Access, uint32_t Size) {
   uint32_t Unseen = 0, Supplied = 0;
+  MarkReader Reader = markReader();
   for (uint32_t I = 0; I < Size; ++I) {
-    unsigned char Mark = loadMask(&Access->Mask[I]);
+    unsigned char Mark = readMark(&Reader, &Access->Mask[I]);
     Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
     Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
                 Mark == INPUTGEN_GPU_BYTE_WRITTEN;
@@ -1163,9 +1261,10 @@ tryDecided(InputGenGPUFactoryHeader *Factory, Request *R) {
     } else {
       if (!isScalarKind(R->ValueKind, (int64_t)R->Size))
         return 0;
+      MarkReader Reader = markReader();
       for (uint32_t I = 0; I < Size; ++I)
         if (!Access.Present[I] &&
-            loadMask(&Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
+            readMark(&Reader, &Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
           return 0;
     }
     copyMissing(&Access, Size);
@@ -1182,8 +1281,9 @@ tryDecided(InputGenGPUFactoryHeader *Factory, Request *R) {
   }
   if (R->Kind == REQUEST_LOAD && !isScalarKind(R->ValueKind, (int64_t)R->Size))
     return 0;
+  MarkReader Reader = markReader();
   for (uint64_t I = 0; I < R->Size; ++I)
-    if (loadMask(&Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
+    if (readMark(&Reader, &Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
       return 0;
   if (R->Kind != REQUEST_LOAD)
     return Access.Data;
@@ -1226,13 +1326,15 @@ static __attribute__((noinline)) void *locked(InputGenGPUFactoryHeader *Factory,
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
   void *Result = R->Pointer;
-  for (uint64_t Left = activeLanes(); Left; Left &= Left - 1)
+  uint64_t Entered = activeLanes();
+  for (uint64_t Left = Entered; Left; Left &= Left - 1)
     if (laneId() == (uint32_t)__builtin_ctzll(Left)) {
       takeLock(Lock);
       Result = serve(Factory, R);
       __scoped_atomic_store_n(Lock, 0u, __ATOMIC_RELEASE,
                               __MEMORY_SCOPE_DEVICE);
     }
+  rejoinLanes(Entered);
   return Result;
 }
 
