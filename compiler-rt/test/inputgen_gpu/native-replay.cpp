@@ -18,6 +18,7 @@
 #include "inputgen_gpu_runtime_internal.h"
 #include <cassert>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -132,7 +133,9 @@ static InputGenGPUResultSlot *slot(uint8_t *Device, unsigned Index) {
 
 static uint32_t launchError(uint8_t *Device) {
   uint64_t Word;
-  std::memcpy(&Word, Device + HeaderBytes + 8, 8);
+  std::memcpy(&Word,
+              Device + HeaderBytes + offsetof(InputGenGPULaunchState, ErrorWord),
+              8);
   return uint32_t(Word);
 }
 
