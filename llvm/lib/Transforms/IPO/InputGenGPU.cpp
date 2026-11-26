@@ -1429,8 +1429,12 @@ public:
     if (!Runtime)
       return error(M, "failed to parse runtime bitcode file '" +
                           InputGenGPURuntimeBitcode + "': " + Err.getMessage());
+    // The triples must be compatible as the IR linker, which builds the
+    // generate image, judges them: an AMDGPU runtime built for no particular
+    // processor serves a program built for one, whose triple then names it
+    // (amdgpu9.0a-amd-amdhsa for gfx90a).
     if ((!Runtime->getTargetTriple().empty() &&
-         Runtime->getTargetTriple() != M.getTargetTriple()) ||
+         !Runtime->getTargetTriple().isCompatibleWith(M.getTargetTriple())) ||
         (!Runtime->getDataLayout().isDefault() &&
          Runtime->getDataLayout() != M.getDataLayout()))
       return error(M, "runtime bitcode file '" + InputGenGPURuntimeBitcode +
