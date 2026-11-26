@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <new>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -22,6 +24,35 @@
 #include <utility>
 
 namespace inputgen_gpu {
+
+FactoryBytes::FactoryBytes(size_t Size)
+    : Data(static_cast<uint8_t *>(std::calloc(Size ? Size : 1, 1))),
+      Size(Size) {
+  if (!Data)
+    throw std::bad_alloc();
+}
+
+FactoryBytes::FactoryBytes(const FactoryBytes &Other) : FactoryBytes(Other.Size) {
+  std::memcpy(Data, Other.Data, Size);
+}
+
+FactoryBytes::FactoryBytes(FactoryBytes &&Other) noexcept
+    : Data(Other.Data), Size(Other.Size) {
+  Other.Data = nullptr;
+  Other.Size = 0;
+}
+
+FactoryBytes &FactoryBytes::operator=(FactoryBytes Other) noexcept {
+  std::swap(Data, Other.Data);
+  std::swap(Size, Other.Size);
+  return *this;
+}
+
+FactoryBytes::~FactoryBytes() { std::free(Data); }
+
+bool FactoryBytes::operator==(const FactoryBytes &Other) const {
+  return Size == Other.Size && !std::memcmp(Data, Other.Data, Size);
+}
 
 static_assert(uint32_t(ResultKind::Integer) == INPUTGEN_GPU_VALUE_INTEGER &&
                   uint32_t(ResultKind::Float) == INPUTGEN_GPU_VALUE_FLOAT &&
@@ -189,7 +220,7 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
   Value.Mode = Mode;
   Value.ArgumentReservation = Header.ArgumentReservation;
   Value.Globals = std::move(Globals);
-  Value.Bytes.resize(Section + SectionBytes);
+  Value.Bytes = FactoryBytes(Section + SectionBytes);
   std::memcpy(Value.data(), &Header, sizeof(Header));
   std::memcpy(Value.data() + inputgenGPULaunchStateOffset(), &Launch,
               sizeof(Launch));
@@ -493,6 +524,72 @@ Result<uint64_t> byValSlotBytes(const std::vector<uint8_t> &Table) {
   return Bytes;
 }
 
+namespace {
+
+// The parts of a factory the host may have written before a launch: the
+// header through the tables, each region of the pool up to PoolTop (object
+// zero's reservation in a generation, the recorded objects in a replay), and
+// the input globals. The launch state's PoolTop is the host's own before a
+// launch; after one, the caller checks it.
+std::vector<FactoryRange> writtenRanges(const Factory &Value) {
+  const FactoryConfig &Config = Value.Config;
+  uint64_t Pool = poolOffset(Config);
+  std::vector<FactoryRange> Ranges = {{0, Pool}};
+  uint64_t Top = std::min(launchStateOf(Value).PoolTop, Config.PoolBytes);
+  for (unsigned Region = 0; Region < 3; ++Region)
+    Ranges.push_back({Pool + Region * Config.PoolBytes, Top});
+  uint64_t Section = globalSectionOffset(Config);
+  Ranges.push_back({Section, globalSectionBytes(Value.Globals)});
+  return Ranges;
+}
+
+} // namespace
+
+std::vector<FactoryRange> uploadRanges(const Factory &Value) {
+  return writtenRanges(Value);
+}
+
+std::vector<FactoryRange> globalSetupRanges(const Factory &Value) {
+  return {{0, sizeof(InputGenGPUFactoryHeader)},
+          {globalSectionOffset(Value.Config), globalTableBytes(Value.Globals)}};
+}
+
+FactoryRange fixedRange(const Factory &Value) {
+  return {0, poolOffset(Value.Config)};
+}
+
+std::vector<FactoryRange> usedPoolRanges(const Factory &Value) {
+  const FactoryConfig &Config = Value.Config;
+  uint64_t Top = Value.Mode == INPUTGEN_MODE_REPLAY
+                     ? Config.PoolBytes
+                     : launchStateOf(Value).PoolTop;
+  if (Top % 16 || Top > Config.PoolBytes)
+    return {};
+  uint64_t Pool = poolOffset(Config);
+  std::vector<FactoryRange> Ranges;
+  for (unsigned Region = 0; Region < 3; ++Region)
+    Ranges.push_back({Pool + Region * Config.PoolBytes, Top});
+  return Ranges;
+}
+
+uint64_t defaultPoolBytes(const FactoryConfig &Config,
+                          const std::vector<InputGlobal> &Globals,
+                          uint64_t SlotBytes, uint64_t DeviceBytes) {
+  uint64_t Budget = std::min(MaxDefaultFactoryBytes, DeviceBytes / 2);
+  uint32_t Threads = numGPUThreads(Config);
+  if (!Threads || !Config.MaxObjects ||
+      Config.MaxObjects > INPUTGEN_GPU_MAX_OBJECTS || SlotBytes % 16 ||
+      SlotBytes > INPUTGEN_GPU_MAX_POOL_BYTES / 2 / Threads)
+    return 0;
+  uint64_t Fixed = inputgenGPUPoolOffset(Threads, Config.MaxObjects);
+  uint64_t Others = Fixed + globalSectionBytes(Globals) + 16 +
+                    2 * uint64_t(Threads) * SlotBytes;
+  if (Others >= Budget)
+    return 0;
+  uint64_t Pool = (Budget - Others) / 3 & ~uint64_t(15);
+  return std::min(Pool, INPUTGEN_GPU_MAX_POOL_BYTES);
+}
+
 Error addByValSlots(Factory &Value, uint64_t SlotBytes) {
   if (!SlotBytes)
     return Error();
@@ -506,7 +603,13 @@ Error addByValSlots(Factory &Value, uint64_t SlotBytes) {
     return Error("the factory already has by-value slots");
   Launch.ByValSlotOffset = align16(Value.size());
   Launch.ByValSlotBytes = SlotBytes;
-  Value.Bytes.resize(Launch.ByValSlotOffset + 2 * Threads * SlotBytes);
+  // Only the parts written so far are copied, so that the pool's untouched
+  // bytes stay untouched.
+  FactoryBytes Grown(Launch.ByValSlotOffset + 2 * Threads * SlotBytes);
+  for (const FactoryRange &Range : writtenRanges(Value))
+    std::memcpy(Grown.data() + Range.Offset, Value.data() + Range.Offset,
+                Range.Bytes);
+  Value.Bytes = std::move(Grown);
   std::memcpy(Value.data() + inputgenGPULaunchStateOffset(), &Launch,
               sizeof(Launch));
   return Error();

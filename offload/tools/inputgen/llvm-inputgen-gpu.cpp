@@ -93,7 +93,10 @@ cl::opt<uint64_t> PoolBytesOpt(
     "pool-bytes",
     cl::desc("Bytes of the pool that holds every object of the launch, a "
              "multiple of 16; a pool smaller than --max-pool-bytes that runs "
-             "out is an error (default: the largest pool)"),
+             "out is an error (default: the largest pool, or with neither "
+             "option the most the factory may take: half the device's memory, "
+             "at most 6 GiB, less the factory's other parts, shared among the "
+             "pool's three regions)"),
     cl::init(0));
 cl::opt<uint64_t> MaxPoolBytesOpt(
     "max-pool-bytes",
@@ -101,7 +104,8 @@ cl::opt<uint64_t> MaxPoolBytesOpt(
              "when it runs out (a smaller pool that runs out is an error), an "
              "access past this many bytes of an object is an error, and a "
              "replay rejects a record whose objects need more, a multiple of "
-             "16 (default: the larger of 500 MiB and the first pool)"),
+             "16 (default: the default first pool, at least the first pool; "
+             "for a replay, 2 GiB)"),
     cl::init(0));
 cl::opt<uint32_t> MaxObjectsOpt(
     "max-objects",
@@ -126,6 +130,11 @@ cl::opt<double>
     FloatMaxOpt("float-max",
                 cl::desc("Largest generated float or double, inclusive"),
                 cl::init(inputgen_gpu::FactoryConfig().FloatMax));
+cl::opt<bool> ReportMemoryOpt(
+    "report-memory",
+    cl::desc("Print, for each run, the factory's size on the device, its pool, "
+             "and the bytes copied to and from the device, to standard "
+             "error"));
 cl::opt<bool> TimeKernelsOpt(
     "time-kernels",
     cl::desc("Print each kernel launch's GPU time, from liboffload's profiling "
@@ -273,10 +282,11 @@ readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
     return "--max-pool-bytes must be a nonzero multiple of 16";
   Config.MaxPoolBytes = MaxPoolBytesOpt;
   // Objects grow in the launch, and a pool smaller than the largest that runs
-  // out does not run again, so the first pool is by default the largest.
+  // out does not run again, so the first pool is by default the largest. With
+  // neither option, both come from the device's memory, once the image is
+  // loaded.
   if (!Config.PoolBytes)
-    Config.PoolBytes = Config.MaxPoolBytes ? Config.MaxPoolBytes
-                                           : inputgen_gpu::DefaultMaxPoolBytes;
+    Config.PoolBytes = Config.MaxPoolBytes;
   Config.Seed = SeedOpt;
   Config.IntMin = IntMinOpt;
   Config.IntMax = IntMaxOpt;
@@ -370,10 +380,17 @@ int runInputGenGPU() {
   // To time the kernels, each launch goes on this queue between two profiling
   // events. Without it, a launch with no queue returns when the kernel has
   // finished.
+  // The factory is zeroed on the device through it too, before anything else
+  // touches the allocation.
   ol_queue_handle_t Queue = nullptr;
-  if (TimeKernelsOpt)
-    if (ol_result_t Result = olCreateQueue(Context, Device, &Queue))
-      return fail("failed to create a queue on the device", Result);
+  if (ol_result_t Result = olCreateQueue(Context, Device, &Queue))
+    return fail("failed to create a queue on the device", Result);
+  // The device's memory, which bounds the default pool.
+  uint64_t DeviceBytes = 0;
+  if (ol_result_t Result =
+          olGetDeviceInfo(Device, OL_DEVICE_INFO_GLOBAL_MEM_SIZE,
+                          sizeof(DeviceBytes), &DeviceBytes))
+    return fail("failed to read the device's memory size", Result);
   // The entry function's name, demangled, which the timing lines give, and
   // how many times generation ran again for memory, and why, last.
   std::string EntryName;
@@ -477,16 +494,6 @@ int runInputGenGPU() {
           return fail(GlobalsOrErr.error().message());
         Globals = std::move(GlobalsOrErr.value());
       }
-      if (IsGenerate) {
-        auto FactoryOrErr =
-            inputgen_gpu::createGenerationFactory(Config, std::move(Globals));
-        if (!FactoryOrErr)
-          return fail(FactoryOrErr.error().message());
-        HostFactory = std::move(FactoryOrErr).value();
-      } else if (std::optional<std::string> Difference =
-                     compareInputGlobals(HostFactory.Globals, Globals)) {
-        return fail(*Difference);
-      }
       // A slot per thread for each by-value argument, which takes its writes.
       // An image whose entry function takes nothing by value has no table.
       uint64_t SlotBytes = 0;
@@ -496,20 +503,75 @@ int runInputGenGPU() {
           return fail(BytesOrErr.error().message());
         SlotBytes = BytesOrErr.value();
       }
+      if (IsGenerate) {
+        // The first run's pool, when no option sets one: the most the factory
+        // may take, its other parts counted; the largest pool is the same, or
+        // at least the pool an option set.
+        if (!Config.PoolBytes || !Config.MaxPoolBytes) {
+          uint64_t Default = inputgen_gpu::defaultPoolBytes(
+              Config, Globals, SlotBytes, DeviceBytes);
+          if (!Default)
+            return fail("the factory's parts other than its pool take more "
+                        "than the default allocation; set --pool-bytes");
+          if (!Config.PoolBytes)
+            Config.PoolBytes = Default;
+          if (!Config.MaxPoolBytes)
+            Config.MaxPoolBytes = std::max(Default, Config.PoolBytes);
+        }
+        auto FactoryOrErr =
+            inputgen_gpu::createGenerationFactory(Config, std::move(Globals));
+        if (!FactoryOrErr)
+          return fail(FactoryOrErr.error().message());
+        HostFactory = std::move(FactoryOrErr).value();
+      } else if (std::optional<std::string> Difference =
+                     compareInputGlobals(HostFactory.Globals, Globals)) {
+        return fail(*Difference);
+      }
       if (inputgen_gpu::Error Failure =
               inputgen_gpu::addByValSlots(HostFactory, SlotBytes))
         return fail(Failure.message());
     }
 
-    // Copy the factory to the device.
+    // Zero the factory on the device, then copy what the host wrote of it: the
+    // pool's untouched bytes and the by-value slots never cross the bus.
     void *DeviceFactory;
     if (ol_result_t Result = olMemAlloc(Context, Device, OL_ALLOC_TYPE_DEVICE,
                                         HostFactory.size(), &DeviceFactory))
       return fail("failed to allocate the factory on the device", Result);
-    if (ol_result_t Result =
-            olMemcpy(/*Queue=*/nullptr, DeviceFactory, Device, HostFactory.data(),
-                     /*SrcDevice=*/nullptr, HostFactory.size()))
-      return fail("failed to copy factory to device", Result);
+    const uint32_t Zero = 0;
+    if (ol_result_t Result = olMemFill(Queue, DeviceFactory, sizeof(Zero),
+                                       &Zero, HostFactory.size()))
+      return fail("failed to zero the factory on the device", Result);
+    if (ol_result_t Result = olSyncQueue(Queue))
+      return fail("failed to zero the factory on the device", Result);
+    uint64_t CopiedTo = 0, CopiedFrom = 0;
+    for (const inputgen_gpu::FactoryRange &Range :
+         inputgen_gpu::uploadRanges(HostFactory)) {
+      if (!Range.Bytes)
+        continue;
+      if (ol_result_t Result = olMemcpy(
+              /*Queue=*/nullptr, static_cast<char *>(DeviceFactory) + Range.Offset,
+              Device, HostFactory.data() + Range.Offset,
+              /*SrcDevice=*/nullptr, Range.Bytes))
+        return fail("failed to copy factory to device", Result);
+      CopiedTo += Range.Bytes;
+    }
+    // Read these parts of the device's factory into the host's.
+    auto CopyBack = [&](ArrayRef<inputgen_gpu::FactoryRange> Ranges)
+        -> ol_result_t {
+      for (const inputgen_gpu::FactoryRange &Range : Ranges) {
+        if (!Range.Bytes)
+          continue;
+        if (ol_result_t Result = olMemcpy(
+                /*Queue=*/nullptr, HostFactory.data() + Range.Offset,
+                /*DstDevice=*/nullptr,
+                static_cast<char *>(DeviceFactory) + Range.Offset, Device,
+                Range.Bytes))
+          return Result;
+        CopiedFrom += Range.Bytes;
+      }
+      return nullptr;
+    };
 
     // Launch the kernels in order. Each launch returns when the kernel has
     // finished, so the replay image's program starts after every write of its
@@ -532,15 +594,15 @@ int runInputGenGPU() {
       // To time it, the launch goes on the queue between two profiling events;
       // without the queue, the call returns when the kernel has finished.
       ol_event_handle_t Start, End;
-      if (Queue)
+      if (TimeKernelsOpt)
         if (ol_result_t Result =
                 olCreateEvent(Queue, OL_EVENT_FLAGS_ENABLE_PROFILING, &Start))
           return fail("failed to record an event", Result);
-      if (ol_result_t Result =
-              olLaunchKernel(Queue, Device, Kernels[Index], &LaunchSize,
-                             /*Properties=*/nullptr, 1, Args, ArgSizes))
+      if (ol_result_t Result = olLaunchKernel(
+              TimeKernelsOpt ? Queue : nullptr, Device, Kernels[Index],
+              &LaunchSize, /*Properties=*/nullptr, 1, Args, ArgSizes))
         return LaunchFailed(Result);
-      if (!Queue)
+      if (!TimeKernelsOpt)
         return 0;
       // A fault in the kernel shows when the queue is waited for, or already
       // when the end event is recorded: then the wait for the queue tells a
@@ -563,7 +625,7 @@ int runInputGenGPU() {
     // relaunch, and whether it ran out of memory and generation runs again.
     auto PrintTime = [&](size_t Index, float Milliseconds,
                          StringRef OutOfMemory, bool Relaunching) {
-      if (!Queue)
+      if (!TimeKernelsOpt)
         return;
       // Escaped, so that the name cannot break the line.
       errs() << "llvm-inputgen-gpu: kernel '" << KernelNames[Index] << "' of '";
@@ -589,9 +651,8 @@ int runInputGenGPU() {
       if (int Status = LaunchKernel(0, Milliseconds))
         return Status;
       PrintTime(0, Milliseconds, /*OutOfMemory=*/"", /*Relaunching=*/false);
-      if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
-                                        /*DstDevice=*/nullptr, DeviceFactory,
-                                        Device, HostFactory.size()))
+      if (ol_result_t Result =
+              CopyBack(inputgen_gpu::globalSetupRanges(HostFactory)))
         return fail("failed to copy factory from device", Result);
       auto AddressesOrErr = inputgen_gpu::inspectGlobalSetup(HostFactory);
       if (!AddressesOrErr)
@@ -607,12 +668,20 @@ int runInputGenGPU() {
     float Milliseconds = 0;
     if (int Status = LaunchKernel(1, Milliseconds))
       return Status;
-    if (ol_result_t Result = olMemcpy(/*Queue=*/nullptr, HostFactory.data(),
-                                      /*DstDevice=*/nullptr, DeviceFactory,
-                                      Device, HostFactory.size())) {
+    // The fixed part first, which says how much of the pool is used; then
+    // only that.
+    ol_result_t Copied = CopyBack(inputgen_gpu::fixedRange(HostFactory));
+    if (!Copied)
+      Copied = CopyBack(inputgen_gpu::usedPoolRanges(HostFactory));
+    if (Copied) {
       PrintTime(1, Milliseconds, /*OutOfMemory=*/"", /*Relaunching=*/false);
-      return fail("failed to copy factory from device", Result);
+      return fail("failed to copy factory from device", Copied);
     }
+    if (ReportMemoryOpt)
+      errs() << "llvm-inputgen-gpu: factory of " << HostFactory.size()
+             << " bytes, pool of " << HostFactory.Config.PoolBytes
+             << " bytes; copied " << CopiedTo << " bytes to the device and "
+             << CopiedFrom << " bytes from it\n";
 
     // Objects grow in the launch, so generation runs again only when the
     // largest pool ran out, or an access across two pieces apart in the pool

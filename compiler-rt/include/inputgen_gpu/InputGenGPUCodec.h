@@ -48,7 +48,8 @@ struct FactoryConfig {
   // Bytes of the pool, which holds every object of the launch; 0 means 16
   // times ObjectBytes. MaxPoolBytes bounds the pool a generation runs again
   // with when objects or the pool turn out too small, and the largest object;
-  // 0 means the larger of 500 MiB and PoolBytes. A factory's Config holds the
+  // 0 means the larger of DefaultMaxPoolBytes and PoolBytes. A factory's Config
+  // holds the
   // values used.
   uint64_t PoolBytes = 0;
   uint64_t MaxPoolBytes = 0;
@@ -89,6 +90,29 @@ struct InputGlobal {
   std::vector<uint8_t> Bytes;
 };
 
+// A factory's bytes, zero when made. Most of a large pool is never touched, so
+// they come from calloc, whose zero pages take no memory until written: the
+// host's memory follows the bytes a launch uses, not the pool's size.
+class FactoryBytes {
+public:
+  FactoryBytes() = default;
+  explicit FactoryBytes(size_t Size);
+  FactoryBytes(const FactoryBytes &Other);
+  FactoryBytes(FactoryBytes &&Other) noexcept;
+  FactoryBytes &operator=(FactoryBytes Other) noexcept;
+  ~FactoryBytes();
+
+  uint8_t *data() { return Data; }
+  const uint8_t *data() const { return Data; }
+  size_t size() const { return Size; }
+  bool operator==(const FactoryBytes &Other) const;
+  bool operator!=(const FactoryBytes &Other) const { return !(*this == Other); }
+
+private:
+  uint8_t *Data = nullptr;
+  size_t Size = 0;
+};
+
 struct Factory {
   FactoryConfig Config;
   // What the host made the factory for: INPUTGEN_MODE_GENERATE or
@@ -105,12 +129,45 @@ struct Factory {
   std::vector<uint64_t> Capacities;
   // The input globals, in the order of the factory's global section.
   std::vector<InputGlobal> Globals;
-  std::vector<uint8_t> Bytes;
+  FactoryBytes Bytes;
 
   const uint8_t *data() const { return Bytes.data(); }
   uint8_t *data() { return Bytes.data(); }
   size_t size() const { return Bytes.size(); }
 };
+
+// A part of a factory's bytes, [Offset, Offset + Bytes).
+struct FactoryRange {
+  uint64_t Offset = 0;
+  uint64_t Bytes = 0;
+};
+// What the host copies of Value to a device factory it first zeroed: the
+// header through the tables, a replay's recorded objects in each region of
+// the pool, and the input globals. A generation's pool starts zero.
+std::vector<FactoryRange> uploadRanges(const Factory &Value);
+// What the host reads back after the setup kernel: the header, where it says
+// whether the globals match, and the global table, where it puts addresses.
+std::vector<FactoryRange> globalSetupRanges(const Factory &Value);
+// What the host reads back first after the program's launch: the header
+// through the tables, which hold the launch state, the results and where each
+// object is.
+FactoryRange fixedRange(const Factory &Value);
+// Then, with that part read: the used part of each region of the pool, from 0
+// to the launch's PoolTop in a generation, when it is a multiple of 16 inside
+// the pool (none otherwise, and the host then rejects the launch), and the
+// whole pool of a replay, whose objects the host placed. The rest of the pool,
+// the by-value slots and the globals are never read back.
+std::vector<FactoryRange> usedPoolRanges(const Factory &Value);
+
+// The default pool of a generation on a device of DeviceBytes of memory: the
+// factory takes at most half of it, and at most 6 GiB, so the pool's three
+// regions share what the header, the tables, the result slots, the globals and
+// SlotBytes of by-value slots per thread leave; a multiple of 16, and 0 when
+// they leave nothing.
+constexpr uint64_t MaxDefaultFactoryBytes = uint64_t(6) << 30;
+uint64_t defaultPoolBytes(const FactoryConfig &Config,
+                          const std::vector<InputGlobal> &Globals,
+                          uint64_t SlotBytes, uint64_t DeviceBytes);
 
 // Whether a generation configuration is valid, as createGenerationFactory
 // checks it, without allocating a factory.
@@ -125,9 +182,11 @@ Result<uint64_t> byValSlotBytes(const std::vector<uint8_t> &Table);
 // all marked absent, so that a by-value argument's writes stay each thread's.
 // Before the factory goes to the device; at most once.
 Error addByValSlots(Factory &Value, uint64_t SlotBytes);
-// The largest pool a replay allocates by default: a record claiming more is
-// rejected, so that a corrupt one cannot exhaust host memory.
-constexpr uint64_t DefaultMaxPoolBytes = uint64_t(500) << 20;
+// The largest pool a replay allocates by default, that of the largest default
+// factory: a record claiming more is rejected, so that a corrupt one cannot
+// exhaust host memory. Also the largest pool a configuration that names none
+// gets.
+constexpr uint64_t DefaultMaxPoolBytes = uint64_t(2) << 30;
 // A replay factory for the record in Filename, whose pool may take at most
 // MaxPoolBytes, or DefaultMaxPoolBytes for 0.
 Result<Factory> createReplayFactory(const std::string &Filename,
