@@ -1,7 +1,7 @@
 // The program reaches the factory only through tokens. A token must name live
 // data of an object of the launch: misaligned, before an object, or past
-// object 0's arguments is error 3; past another object's capacity is error 9,
-// asking for larger objects; an object not reached yet is error 6. An untagged
+// object 0's arguments is error 3; past another object's capacity grows it;
+// an object not reached yet is error 6. An untagged
 // address inside the factory (the header, the launch state, a result slot, the
 // object table, a mask or input region) is error 6. Addresses outside the
 // factory pass through untouched. A successful callback gives the real
@@ -95,16 +95,19 @@ static void accepts(Launch &S, At Address, int Size, int Alignment,
   }
 }
 
-// Both callbacks must report an access of object 1 past its capacity as error
-// 9, recording the end it needs, without moving the object.
-static void asksForLarger(Launch &S, int64_t Offset, int Size, int Alignment) {
+// Both callbacks must grow object 1 for an access past its capacity, giving
+// the address of its bytes in the new pieces, recording the end it needed,
+// rounded up to 16, without moving the object's first piece.
+static void grows(Launch &S, int64_t Offset, int Size, int Alignment) {
   for (Callback Fn : {preLoad, __ig_pre_store}) {
     prepare(S);
     char *Before = objectData(S.F.data(), 0, 1);
-    Fn(S.Object1 + Offset, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
-    assert(launchError(S.F) == INPUTGEN_GPU_FACTORY_ERROR_OBJECT);
-    assert(neededObjectBytes(S.F) == uint64_t(Offset + Size));
+    void *Result =
+        Fn(S.Object1 + Offset, 0, Size, Alignment, INPUTGEN_GPU_VALUE_INTEGER);
+    assert(launchError(S.F) == 0 && !__ig_error_pending());
+    assert(neededObjectBytes(S.F) == ((uint64_t(Offset + Size) + 15) & ~15ull));
     assert(objectData(S.F.data(), 0, 1) == Before);
+    assert(Result == objectData(S.F.data(), 0, 1, Offset));
   }
 }
 
@@ -189,10 +192,10 @@ int main() {
   faults(S, Arguments(ArgumentBytes - 4), 8, 4);
   faults(S, Arguments(ObjectBytes - 8), 8, 8);
 
-  // Object 1 straddling its capacity, and past it, asks for larger objects.
-  asksForLarger(S, ObjectBytes - 4, 8, 4);
-  asksForLarger(S, ObjectBytes, 4, 4);
-  asksForLarger(S, 2 * ObjectBytes, 4, 4);
+  // Object 1 straddling its capacity, and past it, grows it.
+  grows(S, ObjectBytes - 4, 8, 4);
+  grows(S, ObjectBytes, 4, 4);
+  grows(S, 2 * ObjectBytes, 4, 4);
   // Before its start is error 3, and so is an access ending past the largest
   // pool, which no object could hold.
   faults(S, Object1(-4), 4, 4);

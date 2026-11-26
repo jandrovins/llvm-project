@@ -1,7 +1,10 @@
 ; A failed typed copy must not write a partial destination. A failed memset
-; must not write anything. In either case the caller must stop before its next
-; external side effect. Successful operations must still run that side effect.
-; Observers and callbacks are linked after instrumentation.
+; must not write anything: the generate image's memset is __ig_memset, which
+; writes the range itself, and the mock here writes it only when it does not
+; fail, after recording the byte and the length it was given. In either case
+; the caller must stop before its next external side effect. Successful
+; operations must still run that side effect. Observers and callbacks are
+; linked after instrumentation.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry %t/program.ll -o %t/instrumented.bc
 ; RUN: llvm-extract --delete --func=__ig_entry --func=observe %t/instrumented.bc -o %t/functions.bc
@@ -66,12 +69,29 @@ define ptr @__ig_pre_load(ptr %p, i32 %as, i64 %size, i64 %align,
 define ptr @__ig_pre_store(ptr %p, i32 %as, i64 %size, i64 %align, i32 %kind) {
   ret ptr %p
 }
-define ptr @__ig_pre_memset(ptr %p, i32 %as, i64 %size, i64 %alignment) {
+@filled = internal global i64 0
+define void @__ig_memset(ptr %p, i32 %as, i32 %value, i64 %size,
+                         i64 %alignment, i32 %volatile) {
   %fail = load i1, ptr @fail
   %error = zext i1 %fail to i32
   store i32 %error, ptr @pending
-  ret ptr %p
+  ; The byte and the length as the program's memset had them, not volatile.
+  %value64 = zext i32 %value to i64
+  %flags = shl i64 %value64, 40
+  %withVolatile = zext i32 %volatile to i64
+  %v = shl i64 %withVolatile, 32
+  %a = or i64 %flags, %v
+  %all = or i64 %a, %size
+  store i64 %all, ptr @filled
+  br i1 %fail, label %done, label %write
+write:
+  %byte = trunc i32 %value to i8
+  call void @llvm.memset.p0.i64(ptr %p, i8 %byte, i64 %size, i1 false)
+  br label %done
+done:
+  ret void
 }
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
 define i32 @__ig_error_pending() {
   %error = load i32, ptr @pending
   ret i32 %error
@@ -109,8 +129,11 @@ define i32 @main() {
   %b = call i1 @check(i1 true, i1 true, i32 77, i32 88)
   %c = call i1 @check(i1 false, i1 false, i32 11, i32 22)
   %d = call i1 @check(i1 true, i1 false, i32 0, i32 0)
+  %filled = load i64, ptr @filled
+  %forwarded = icmp eq i64 %filled, 8
+  %dd = and i1 %d, %forwarded
   %ab = and i1 %a, %b
-  %cd = and i1 %c, %d
+  %cd = and i1 %c, %dd
   %ok = and i1 %ab, %cd
   %bad = xor i1 %ok, true
   %status = zext i1 %bad to i32

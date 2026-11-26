@@ -111,8 +111,10 @@ typedef struct InputGenGPULaunchState {
   // UINT64_MAX and the first thread to start sets it; a replay starts it at
   // the recorded value. Every thread checks it is its own.
   uint64_t ArgumentBytes;
-  // The largest end of an access past an object's capacity, for the host to
-  // generate again with larger objects (error 9).
+  // The largest end, rounded up to 16, that an object of the launch had to
+  // hold past its pieces: every growth raises it, successful or not, and so
+  // does an access across two pieces apart in the pool (error 9). The host
+  // sizes a run again from it. 0 when nothing grew.
   uint64_t NeededObjectBytes;
   // Where the by-value slots start, from the factory, and the bytes of one
   // thread's slots, which the host sets from the image's
@@ -128,8 +130,17 @@ typedef struct InputGenGPULaunchState {
   // zero's reservation in a generation, and after the recorded objects in a
   // replay.
   uint64_t PoolTop;
-  uint64_t Reserved;
+  // Why the pool ran out, when error 8 is the launch's first error: a new
+  // object did not fit (INPUTGEN_GPU_POOL_CREATION) or an object could not
+  // grow (INPUTGEN_GPU_POOL_GROWTH). Written by the thread whose error won.
+  uint32_t PoolFailure;
+  uint32_t Reserved;
 } InputGenGPULaunchState;
+
+enum {
+  INPUTGEN_GPU_POOL_CREATION = 1u,
+  INPUTGEN_GPU_POOL_GROWTH = 2u,
+};
 
 // One GPU thread's result, indexed by its thread index.
 typedef struct InputGenGPUResultSlot {
@@ -209,16 +220,20 @@ typedef struct InputGenGPUObjectPieces {
   uint32_t Bases[INPUTGEN_GPU_MAX_PIECES];
 } InputGenGPUObjectPieces;
 
-// The piece of an object of first capacity First that holds Offset, and the
-// offset that piece starts at.
+// The piece of an object of first capacity First that holds Offset, below
+// 2^32, and the offset that piece starts at. By doubling rather than dividing,
+// which a GPU does in many instructions and registers: at most 29 steps, and
+// none for the first piece.
 static inline uint32_t inputgenGPUPieceOf(uint64_t First, uint64_t Offset,
                                           uint64_t *Start) {
-  if (Offset < First) {
-    *Start = 0;
-    return 0;
+  uint32_t Piece = 0;
+  uint64_t Begin = 0, Bytes = First;
+  while (Offset - Begin >= Bytes) {
+    Begin += Bytes;
+    Bytes = Begin;
+    ++Piece;
   }
-  uint32_t Piece = 64u - (uint32_t)__builtin_clzll(Offset / First);
-  *Start = First << (Piece - 1);
+  *Start = Begin;
   return Piece;
 }
 
@@ -236,11 +251,13 @@ enum {
   INPUTGEN_GPU_FACTORY_ERROR_POINTER = 6u,
   // A token converted into a shared, private or constant pointer.
   INPUTGEN_GPU_FACTORY_ERROR_SEGMENT_CAST = 7u,
-  // The pool has no room for a new object. A larger pool fixes it, so the
-  // host may run again with one.
+  // The pool has no room for a new object, or for an object to grow
+  // (PoolFailure says which). The host may run again (retryConfig).
   INPUTGEN_GPU_FACTORY_ERROR_POOL = 8u,
-  // An access past an object's capacity, which larger objects would hold, so
-  // the host may run again with them (NeededObjectBytes).
+  // An access across two pieces of an object that lie apart in the pool,
+  // which no one address reaches: an underaligned access at a piece boundary.
+  // Objects whose first piece holds it would, so the host may run again with
+  // them (NeededObjectBytes).
   INPUTGEN_GPU_FACTORY_ERROR_OBJECT = 9u,
 };
 
@@ -690,6 +707,10 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 #else
 #define INPUTGEN_GPU_NO_ALIGNMENT
 #endif
+// The generate image's memset, which the runtime writes itself (an object's
+// range may lie in pieces apart in the pool).
+void __ig_memset(void *Pointer, int32_t PointerAS, int32_t Value, uint64_t Size,
+                 uint64_t Alignment, int32_t Volatile);
 void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
                       uint64_t Alignment INPUTGEN_GPU_NO_ALIGNMENT);
 // Error 7 when a pointer the program converts into a shared, private or

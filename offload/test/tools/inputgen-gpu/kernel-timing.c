@@ -33,14 +33,17 @@
 // A run that runs out of memory says so on its line, and whether generation
 // runs again; every launch of every run has a line, and a relaunched run's
 // line says which relaunch it is and why, and no other line is printed.
-// read's object does not fit a pool of one object (error 8); grow reads past
-// the first objects (error 9).
-// RUN: %inputgen-gpu generate %t.generate --pool-bytes=1024 --inputgen-data=%t.pool --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=POOL --match-full-lines --implicit-check-not=llvm-inputgen-gpu
+// read's object does not fit a pool of one object that is also the largest
+// (error 8), so the objects shrink; grow reads past its object's first piece,
+// which grows in the launch, with no relaunch; straddle reads a packed field
+// across two pieces of an object apart in the pool (error 9).
+// RUN: %inputgen-gpu-build straddle -O2 %s %t.straddle
+// RUN: %inputgen-gpu generate %t.generate --pool-bytes=1024 --max-pool-bytes=1024 --inputgen-data=%t.pool --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=POOL --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // RUN: %inputgen-gpu generate %t.grow.generate --inputgen-data=%t.grow.record > %t.grow.plain 2> %t.grow.plain.err
 // RUN: %inputgen-gpu generate %t.grow.generate --inputgen-data=%t.grow.record --time-kernels > %t.grow.timed 2> %t.grow.timed.err
 // RUN: cmp %t.grow.plain %t.grow.timed
-// RUN: FileCheck %s --check-prefix=OBJECTS --match-full-lines --implicit-check-not=llvm-inputgen-gpu < %t.grow.timed.err
-// RUN: %inputgen-gpu generate %t.grow.generate --pool-bytes=1024 --inputgen-data=%t.both --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=BOTH --match-full-lines --implicit-check-not=llvm-inputgen-gpu
+// RUN: FileCheck %s --check-prefix=GROWN --match-full-lines --implicit-check-not=llvm-inputgen-gpu < %t.grow.timed.err
+// RUN: %inputgen-gpu generate %t.straddle.generate --inputgen-data=%t.straddle.record --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=OBJECTS --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // A replay runs once, whatever the generation that made its record did.
 // RUN: %inputgen-gpu replay %t.grow.replay --inputgen-data=%t.grow.record --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=REPLAY-GROW --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // When nothing within the largest pool gets further, here a pool of 16 bytes
@@ -58,18 +61,14 @@
 // REPLAY-NEXT: llvm-inputgen-gpu: kernel '__ig_replay_entry' of 'read' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 //
 // POOL:      llvm-inputgen-gpu: kernel '__ig_entry' of 'read' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out; relaunching)
-// POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 1024 bytes in a pool of 524288000 bytes
+// POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 64 bytes in a pool of 1024 bytes
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'read' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out)
 //
-// OBJECTS:      llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: objects too small; relaunching)
-// OBJECTS-NEXT: llvm-inputgen-gpu: an access needs objects of 1204 bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
-// OBJECTS-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: objects too small)
+// GROWN: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 //
-// BOTH:      llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out; relaunching)
-// BOTH-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 1024 bytes in a pool of 524288000 bytes
-// BOTH-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out; out of memory: objects too small; relaunching)
-// BOTH-NEXT: llvm-inputgen-gpu: an access needs objects of 1204 bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
-// BOTH-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 2: objects too small)
+// OBJECTS:      llvm-inputgen-gpu: kernel '__ig_entry' of 'straddle' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: an access across pieces; relaunching)
+// OBJECTS-NEXT: llvm-inputgen-gpu: an access across two pieces needs objects of 1104 bytes; generating again with objects of 1048576 bytes in a pool of 16777216 bytes
+// OBJECTS-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'straddle' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: an access across pieces)
 //
 // REPLAY-GROW:      llvm-inputgen-gpu: kernel '__ig_replay_setup' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 // REPLAY-GROW-NEXT: llvm-inputgen-gpu: kernel '__ig_replay_entry' of 'grow' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
@@ -80,3 +79,17 @@
 int read(int *P) { return *P; }
 
 int grow(int *P) { return P[300]; }
+
+// A's field at 1023 is a packed short. B takes the pool after A's first piece,
+// so the piece A grows by when it reads its byte at 1100 lies apart from it.
+struct __attribute__((packed)) Packed {
+  char Pad[1023];
+  short Field;
+  char Far[100];
+};
+int straddle(volatile struct Packed *A, volatile int *B) {
+  int Value = B[0];
+  Value += A->Far[77];
+  return Value + A->Field;
+}
+

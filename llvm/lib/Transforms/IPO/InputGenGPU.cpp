@@ -543,7 +543,8 @@ bool isInstrumentedAccess(Instruction &I, const FunctionSet &Instrumented) {
          Instrumented.contains(I.getFunction());
 }
 
-// Whether a memset gets the __ig_pre_memset callback, like loads and stores.
+// Whether a memset becomes the runtime's __ig_memset, like loads and stores get
+// callbacks.
 bool isInstrumentedMemset(Instruction &I, const FunctionSet &Instrumented) {
   auto *Memset = dyn_cast<MemSetInst>(&I);
   return Memset && isCheckedPointer(Memset->getRawDest()) &&
@@ -1822,32 +1823,46 @@ void lowerTypedCopies(FunctionSet &Instrumented) {
   }
 }
 
-// Check the range of each memset of memory that may be input before it runs,
-// with __ig_pre_memset, which takes the generic address and the real address
-// space; error propagation then stops it on an error.
+constexpr StringLiteral MemsetName = "__ig_memset";
+
+// Each memset of memory that may be input becomes __ig_memset, which takes
+// the generic address, the real address space, the byte, the length, the
+// alignment and whether it is volatile, and writes the range itself: an
+// object's range may lie in pieces apart in the pool, which no one address of
+// the program's own memset reaches. It writes nothing on an error, and error
+// propagation stops the caller after it.
 void addMemsetCallbacks(Module &M, FunctionSet &Instrumented) {
   LLVMContext &Ctx = M.getContext();
   Type *PtrTy = PointerType::get(Ctx, 0);
-  FunctionCallee PreMemset = M.getOrInsertFunction(
-      "__ig_pre_memset", PtrTy, PtrTy, Type::getInt32Ty(Ctx),
-      Type::getInt64Ty(Ctx), Type::getInt64Ty(Ctx));
-  for (Function *Fn : Instrumented)
+  Type *Int32Ty = Type::getInt32Ty(Ctx), *Int64Ty = Type::getInt64Ty(Ctx);
+  FunctionCallee Fill =
+      M.getOrInsertFunction(MemsetName, Type::getVoidTy(Ctx), PtrTy, Int32Ty,
+                            Int32Ty, Int64Ty, Int64Ty, Int32Ty);
+  for (Function *Fn : Instrumented) {
+    SmallVector<MemSetInst *> Memsets;
     for (Instruction &I : instructions(Fn))
-      if (isInstrumentedMemset(I, Instrumented)) {
-        auto &Memset = cast<MemSetInst>(I);
-        IRBuilder<> Builder(&Memset);
-        Value *Dest = Memset.getRawDest();
-        Value *Real = Builder.CreateCall(
-            PreMemset,
-            {castKeepingTokens(Builder, Dest, PtrTy),
-             Builder.getInt32(Dest->getType()->getPointerAddressSpace()),
-             Builder.CreateZExt(Memset.getLength(), Builder.getInt64Ty()),
-             Builder.getInt64(Memset.getDestAlign().valueOrOne().value())});
-        // The callback gives the real generic address, which the target's
-        // cast converts back.
-        Memset.setDest(
-            Builder.CreatePointerBitCastOrAddrSpaceCast(Real, Dest->getType()));
-      }
+      if (isInstrumentedMemset(I, Instrumented))
+        Memsets.push_back(cast<MemSetInst>(&I));
+    for (MemSetInst *Memset : Memsets) {
+      IRBuilder<> Builder(Memset);
+      Value *Dest = Memset->getRawDest();
+      Builder.CreateCall(
+          Fill, {castKeepingTokens(Builder, Dest, PtrTy),
+                 Builder.getInt32(Dest->getType()->getPointerAddressSpace()),
+                 Builder.CreateZExt(Memset->getValue(), Int32Ty),
+                 Builder.CreateZExt(Memset->getLength(), Int64Ty),
+                 Builder.getInt64(Memset->getDestAlign().valueOrOne().value()),
+                 Builder.getInt32(Memset->isVolatile())});
+      Memset->eraseFromParent();
+    }
+  }
+}
+
+// Whether I is a call of __ig_memset, which may report an error.
+bool isMemsetCall(const Instruction &I) {
+  auto *Call = dyn_cast<CallInst>(&I);
+  return Call && Call->getCalledFunction() &&
+         Call->getCalledFunction()->getName() == MemsetName;
 }
 
 // The program's own casts between the generic and global address spaces of a
@@ -2129,7 +2144,8 @@ void addInputGenGPUErrorPropagation(Module &M, FunctionSet &Instrumented) {
       if (isa<LoadInst, StoreInst>(I)) {
         if (isInstrumentedAccess(I, Instrumented))
           Guarded.push_back(&I);
-      } else if (isGlobalPointerCheck(I) || isSegmentCastCheck(I)) {
+      } else if (isGlobalPointerCheck(I) || isSegmentCastCheck(I) ||
+                 isMemsetCall(I)) {
         Guarded.push_back(I.getNextNode());
       } else if (isInstrumentedMemset(I, Instrumented) ||
                  isInstrumentedAtomic(I, Instrumented)) {

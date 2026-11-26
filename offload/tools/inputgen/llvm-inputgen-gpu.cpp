@@ -81,25 +81,27 @@ cl::opt<std::string>
                   cl::desc("Threads per team when generating, as X[,Y[,Z]]"));
 cl::opt<uint64_t> ObjectBytesOpt(
     "object-bytes",
-    cl::desc("Capacity of each object of the first generation, and the most "
-             "argument bytes, a multiple of 16; when an access needs larger "
-             "objects, generation runs again with the largest pool shared "
-             "out among twice the most objects a run needed, at least 16, "
-             "but with objects no smaller than any access needed"),
+    cl::desc("First capacity of each object, and the most argument bytes, a "
+             "multiple of 16: an object grows in the launch, each new piece "
+             "doubling what it holds; when the largest pool runs out, or an "
+             "access across two pieces apart in the pool needs a larger first "
+             "piece, generation runs again with the largest pool shared out "
+             "among twice the most objects a run needed, at least 16, but "
+             "with first pieces no smaller than any object needed"),
     cl::init(1024));
 cl::opt<uint64_t> PoolBytesOpt(
     "pool-bytes",
     cl::desc("Bytes of the pool that holds every object of the launch, a "
-             "multiple of 16 (default: 16 times --object-bytes)"),
+             "multiple of 16; a pool smaller than --max-pool-bytes that runs "
+             "out is an error (default: the largest pool)"),
     cl::init(0));
 cl::opt<uint64_t> MaxPoolBytesOpt(
     "max-pool-bytes",
     cl::desc("The largest pool: generation runs again with a pool this large "
-             "when the pool or the objects are too small, an access past this "
-             "many bytes of an "
-             "object is an error, and a replay rejects a record whose objects "
-             "need more, a multiple of 16 (default: the larger of 500 MiB and "
-             "the first pool)"),
+             "when it runs out (a smaller pool that runs out is an error), an "
+             "access past this many bytes of an object is an error, and a "
+             "replay rejects a record whose objects need more, a multiple of "
+             "16 (default: the larger of 500 MiB and the first pool)"),
     cl::init(0));
 cl::opt<uint32_t> MaxObjectsOpt(
     "max-objects",
@@ -270,6 +272,11 @@ readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
   if (MaxPoolBytesOpt.getNumOccurrences() && !MaxPoolBytesOpt)
     return "--max-pool-bytes must be a nonzero multiple of 16";
   Config.MaxPoolBytes = MaxPoolBytesOpt;
+  // Objects grow in the launch, and a pool smaller than the largest that runs
+  // out does not run again, so the first pool is by default the largest.
+  if (!Config.PoolBytes)
+    Config.PoolBytes = Config.MaxPoolBytes ? Config.MaxPoolBytes
+                                           : inputgen_gpu::DefaultMaxPoolBytes;
   Config.Seed = SeedOpt;
   Config.IntMin = IntMinOpt;
   Config.IntMax = IntMaxOpt;
@@ -607,15 +614,18 @@ int runInputGenGPU() {
       return fail("failed to copy factory from device", Result);
     }
 
-    // Generation runs again, with the largest pool and objects sized for the
-    // objects needed so far, while that gets further.
+    // Objects grow in the launch, so generation runs again only when the
+    // largest pool ran out, or an access across two pieces apart in the pool
+    // needs objects whose first piece holds it (inputgen_gpu::retryConfig):
+    // with the largest pool and first pieces sized for the objects needed so
+    // far, while that gets further.
     const inputgen_gpu::FactoryConfig &Ran = HostFactory.Config;
     uint32_t Code = inputgen_gpu::inspectLaunchError(HostFactory).Code;
     StringRef OutOfMemory;
     if (Code == inputgen_gpu::PoolErrorCode)
       OutOfMemory = "the pool ran out";
     else if (Code == inputgen_gpu::ObjectErrorCode)
-      OutOfMemory = "objects too small";
+      OutOfMemory = "an access across pieces";
     std::optional<inputgen_gpu::FactoryConfig> Next;
     if (IsGenerate && !OutOfMemory.empty())
       Next = inputgen_gpu::retryConfig(HostFactory, Needs);
@@ -626,7 +636,8 @@ int runInputGenGPU() {
       errs() << "llvm-inputgen-gpu: the pool of " << Ran.PoolBytes
              << " bytes ran out";
     else
-      errs() << "llvm-inputgen-gpu: an access needs objects of "
+      errs() << "llvm-inputgen-gpu: an access across two pieces needs objects "
+                "of "
              << inputgen_gpu::neededObjectBytes(HostFactory) << " bytes";
     errs() << "; generating again with objects of " << Next->ObjectBytes
            << " bytes in a pool of " << Next->PoolBytes << " bytes\n";
@@ -642,6 +653,15 @@ int runInputGenGPU() {
   // stopped at its next check after it, so none of their results count.
   inputgen_gpu::LaunchError Failure =
       inputgen_gpu::inspectLaunchError(HostFactory);
+  // A pool smaller than the largest is the one asked for, and does not run
+  // again.
+  if (IsGenerate && Failure.Code == inputgen_gpu::PoolErrorCode &&
+      HostFactory.Config.PoolBytes < HostFactory.Config.MaxPoolBytes)
+    return fail("device GPU thread " + Twine(Failure.Thread) +
+                " reported InputGen factory error " + Twine(Failure.Code) +
+                ": the objects need more than the pool, " +
+                Twine(HostFactory.Config.PoolBytes) +
+                " bytes; raise --pool-bytes");
   if (IsGenerate && (Failure.Code == inputgen_gpu::PoolErrorCode ||
                      Failure.Code == inputgen_gpu::ObjectErrorCode))
     return fail("device GPU thread " + Twine(Failure.Thread) +

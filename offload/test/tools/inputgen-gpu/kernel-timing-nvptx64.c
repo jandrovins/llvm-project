@@ -11,7 +11,7 @@
 // RUN: %inputgen-gpu-build fault '-O0 -x cuda --cuda-device-only --cuda-gpu-arch=%inputgen-gpu-nvptx-arch -nocudainc -nocudalib -Wno-unknown-cuda-version -include %S/Inputs/cuda-globals.h' %s %t.fault
 //
 // RUN: %inputgen-gpu generate %t.generate --num-teams=2 --num-threads=3 --inputgen-data=%t.record --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=SETUP --match-full-lines --implicit-check-not=llvm-inputgen-gpu
-// RUN: %inputgen-gpu generate %t.generate --pool-bytes=1024 --inputgen-data=%t.pool --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=POOL --match-full-lines --implicit-check-not=llvm-inputgen-gpu
+// RUN: %inputgen-gpu generate %t.generate --pool-bytes=1024 --max-pool-bytes=1024 --inputgen-data=%t.pool --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=POOL --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // RUN: %inputgen-gpu replay %t.replay --inputgen-data=%t.record --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=REPLAY --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 // RUN: %inputgen-gpu replay-checked %t.generate --inputgen-data=%t.record --time-kernels 2>&1 > /dev/null | FileCheck %s --check-prefix=SETUP --match-full-lines --implicit-check-not=llvm-inputgen-gpu
 //
@@ -25,7 +25,7 @@
 //
 // POOL:      llvm-inputgen-gpu: kernel '__ig_setup' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (out of memory: the pool ran out; relaunching)
-// POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 1024 bytes in a pool of 524288000 bytes
+// POOL-NEXT: llvm-inputgen-gpu: the pool of 1024 bytes ran out; generating again with objects of 64 bytes in a pool of 1024 bytes
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_setup' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out)
 // POOL-NEXT: llvm-inputgen-gpu: kernel '__ig_entry' of 'scaled(int*)' took {{[0-9]+[.][0-9][0-9][0-9]}} ms (relaunch 1: the pool ran out)
 //

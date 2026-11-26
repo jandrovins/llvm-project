@@ -115,8 +115,9 @@ static InputGenGPULaunchState *launchState(InputGenGPUFactoryHeader *Factory) {
 // release too, so a reader that sees a row's Live set sees the row.
 // A host test may stop a thread at the points where a first touch publishes its
 // bytes, to make the interleaving it wants: after the data and saved input are
-// written (0), after the target's Live is set (1), after the marks (2); and see
-// a thread fail to take the lock (3).
+// written (0), after the target's Live is set (1), after the marks (2); see a
+// thread fail to take the lock (3); and stop a fill between checking its range
+// and writing it, outside the lock (4).
 #if defined(INPUTGEN_GPU_TEST_HOOKS)
 void inputgen_test_hook(int Point);
 #define INPUTGEN_TEST_HOOK(Point) inputgen_test_hook(Point)
@@ -164,14 +165,25 @@ static InputGenGPUFactoryHeader *currentFactory(void) {
 // check the pass puts before the access stops the function first, so the
 // access never runs. Once the word is set, every thread stops at its next
 // check.
-static void *fail(InputGenGPUFactoryHeader *Factory, uint32_t Error,
-                  void *Result) {
+static int report(InputGenGPUFactoryHeader *Factory, uint32_t Error) {
   uint64_t Expected = 0;
   uint64_t Word = threadIndex(Factory) << 32 | Error;
-  __scoped_atomic_compare_exchange_n(&launchState(Factory)->ErrorWord,
-                                     &Expected, Word, 0, __ATOMIC_RELAXED,
-                                     __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  return __scoped_atomic_compare_exchange_n(
+      &launchState(Factory)->ErrorWord, &Expected, Word, 0, __ATOMIC_RELAXED,
+      __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+}
+
+static void *fail(InputGenGPUFactoryHeader *Factory, uint32_t Error,
+                  void *Result) {
+  report(Factory, Error);
   return Result;
+}
+
+// Error 8, and why, which only the thread whose error is the launch's first
+// writes, so that the host reads the reason of the error it reports.
+static void failPool(InputGenGPUFactoryHeader *Factory, uint32_t Why) {
+  if (report(Factory, INPUTGEN_GPU_FACTORY_ERROR_POOL))
+    launchState(Factory)->PoolFailure = Why;
 }
 
 // The pool's data region.
@@ -212,6 +224,47 @@ static char *objectAddress(InputGenGPUFactoryHeader *Factory,
   uint64_t Base = __scoped_atomic_load_n(&Row->Bases[Piece], __ATOMIC_RELAXED,
                                          __MEMORY_SCOPE_DEVICE);
   return poolOf(Factory) + Base * 16 + (Offset - Start);
+}
+
+// The bytes piece Piece of an object of first capacity First holds when whole.
+static uint64_t pieceBytes(uint64_t First, uint32_t Piece) {
+  return Piece ? First << (Piece - 1) : First;
+}
+
+// Whether the pieces from the one holding Offset to the one holding Last, of
+// object Index > 0, lie next to each other in the pool, as an object's pieces
+// usually do when nothing else took the pool between them. Every piece but the
+// object's last is whole. Out of line: only an access across a piece boundary
+// asks.
+static __attribute__((noinline)) int
+piecesAdjacent(InputGenGPUFactoryHeader *Factory, uint32_t Index,
+               uint64_t Offset, uint64_t Last) {
+  const InputGenGPUObjectPieces *Row = piecesOf(Factory, Index);
+  uint64_t First = (uint64_t)Row->First * 16, Start;
+  uint32_t Piece = inputgenGPUPieceOf(First, Offset, &Start);
+  uint32_t Final = inputgenGPUPieceOf(First, Last, &Start);
+  for (; Piece < Final; ++Piece)
+    if ((uint64_t)__scoped_atomic_load_n(&Row->Bases[Piece], __ATOMIC_RELAXED,
+                                         __MEMORY_SCOPE_DEVICE) *
+                16 +
+            pieceBytes(First, Piece) !=
+        (uint64_t)__scoped_atomic_load_n(&Row->Bases[Piece + 1],
+                                         __ATOMIC_RELAXED,
+                                         __MEMORY_SCOPE_DEVICE) *
+            16)
+      return 0;
+  return 1;
+}
+
+// Whether the Size > 0 bytes at Offset of object Index > 0, which holds them,
+// are one run of the pool: in one piece, or in pieces next to each other there.
+static int isContiguous(InputGenGPUFactoryHeader *Factory, uint32_t Index,
+                        uint64_t Offset, uint64_t Size) {
+  uint64_t First = (uint64_t)piecesOf(Factory, Index)->First * 16, Start;
+  uint32_t Piece = inputgenGPUPieceOf(First, Offset, &Start);
+  if (Offset - Start + Size <= pieceBytes(First, Piece))
+    return 1;
+  return piecesAdjacent(Factory, Index, Offset, Offset + Size - 1);
 }
 
 // This GPU thread's result slot, or null when the factory is of another
@@ -433,28 +486,96 @@ byValSlotAccess(InputGenGPUFactoryHeader *Factory,
   Access->Present = (unsigned char *)Access->Slot + Launch->ByValSlotBytes;
 }
 
-// Objects of End bytes are needed; under the lock. In a generation, when an
-// object of up to MaxPoolBytes would do, error 9, recording End so that the
-// host can generate again with larger objects; error 3 otherwise. Out of
-// line: inlined into every callback, it added about 30 KB to each image.
-static __attribute__((noinline)) void
-needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
+// The largest object of the launch: a token's offset reaches it, and the
+// largest pool holds it, a multiple of 16.
+static uint64_t largestObject(const InputGenGPUFactoryHeader *Factory) {
   uint64_t Largest = Factory->MaxPoolBytes < INPUTGEN_GPU_MAX_OBJECT_BYTES
                          ? Factory->MaxPoolBytes
                          : INPUTGEN_GPU_MAX_OBJECT_BYTES;
-  if (Factory->Mode != INPUTGEN_MODE_GENERATE || End > Largest) {
+  return Largest & ~(uint64_t)15;
+}
+
+// Record that an object had to hold End bytes past its pieces; under the lock.
+static void needBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
+  InputGenGPULaunchState *Launch = launchState(Factory);
+  uint64_t Need = inputgenGPUAlign16(End);
+  if (Need > Launch->NeededObjectBytes)
+    Launch->NeededObjectBytes = Need;
+}
+
+// An access across pieces apart in the pool, ending at End; under the lock.
+// In a generation, when an object of up to the largest size would hold it,
+// error 9, recording End so that the host can run again with objects whose
+// first piece holds it; error 3 otherwise. Out of line: inlined into every
+// callback, it added about 30 KB to each image.
+static __attribute__((noinline)) void
+needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
+  if (Factory->Mode != INPUTGEN_MODE_GENERATE || End > largestObject(Factory)) {
     fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
     return;
   }
-  InputGenGPULaunchState *Launch = launchState(Factory);
-  if (End > Launch->NeededObjectBytes)
-    Launch->NeededObjectBytes = End;
+  needBytes(Factory, End);
   fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_OBJECT, 0);
 }
 
-// What `locate` returns when the access is past the object's capacity and a
-// larger object would hold it: the end it needs is in *End.
+// Make object Index > 0 of a generation hold End bytes; under the lock. Each
+// new piece doubles what the object holds and comes from PoolTop, so it never
+// moves, and lies right after the last piece when nothing took the pool since.
+// A piece the pool or the largest object cannot hold whole is clipped to the
+// most it can, when that holds End, and is the object's last: growth past it is
+// error 8. Every request raises NeededObjectBytes, successful or not. Each
+// base is stored, then the object's End with release, so that a reader that
+// loads End with acquire finds every piece below it. Returns whether the object
+// holds End, after reporting error 3 (past the largest object, or a replay,
+// whose objects have the capacity the recording gave them) or error 8. Out of
+// line, as it runs only when an object grows.
+static __attribute__((noinline)) int grow(InputGenGPUFactoryHeader *Factory,
+                                          uint32_t Index, uint64_t End) {
+  uint64_t Largest = largestObject(Factory);
+  if (Factory->Mode != INPUTGEN_MODE_GENERATE || End > Largest) {
+    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    return 0;
+  }
+  needBytes(Factory, End);
+  InputGenGPULaunchState *Launch = launchState(Factory);
+  InputGenGPUObjectPieces *Row = piecesOf(Factory, Index);
+  uint64_t First = (uint64_t)Row->First * 16, Have = (uint64_t)Row->End * 16;
+  uint64_t Need = inputgenGPUAlign16(End);
+  while (Have < Need) {
+    // A whole object holds First times a power of two; any other end is a
+    // clipped last piece.
+    uint64_t Doublings = Have / First;
+    if (Have % First || (Doublings & (Doublings - 1))) {
+      failPool(Factory, INPUTGEN_GPU_POOL_GROWTH);
+      return 0;
+    }
+    uint32_t Piece = 64u - (uint32_t)__builtin_clzll(Doublings);
+    uint64_t Top = Launch->PoolTop, Bytes = Have;
+    if (Bytes > Largest - Have)
+      Bytes = Largest - Have;
+    if (Bytes > Factory->PoolBytes - Top)
+      Bytes = Factory->PoolBytes - Top;
+    // A clipped piece is the last, so it must hold the end.
+    if (Bytes < Have && Have + Bytes < Need) {
+      failPool(Factory, INPUTGEN_GPU_POOL_GROWTH);
+      return 0;
+    }
+    __scoped_atomic_store_n(&Row->Bases[Piece], (uint32_t)(Top / 16),
+                            __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    Launch->PoolTop = Top + Bytes;
+    Have += Bytes;
+    __scoped_atomic_store_n(&Row->End, (uint32_t)(Have / 16), __ATOMIC_RELEASE,
+                            __MEMORY_SCOPE_DEVICE);
+  }
+  return 1;
+}
+
+// What `locate` returns when the access is past the object's capacity, in
+// which case the object to grow and the end it needs are in Access->Object and
+// *End; and when its bytes lie in pieces apart in the pool, which no one
+// address reaches.
 #define INPUTGEN_GPU_LOCATE_GROW 0xffffffffu
+#define INPUTGEN_GPU_LOCATE_SPLIT 0xfffffffeu
 
 // Locate the bytes an access of Size bytes uses: the token must name a live
 // object (error 6 otherwise), at an offset that is not negative and is a
@@ -463,10 +584,10 @@ needObjectBytes(InputGenGPUFactoryHeader *Factory, uint64_t End) {
 // struct is error 3; its object must hold the whole struct, which the program's
 // own copy reads in native replay, so an object smaller than the struct is
 // treated as an access up to the struct's end. An access past the object's
-// capacity is INPUTGEN_GPU_LOCATE_GROW in a generation, when an object of up to
-// MaxPoolBytes would hold it, with the end it needs in *End; it is error 3
-// otherwise, for object 0, the arguments, and in a replay, where every object
-// has the capacity the recording gave it. Reports nothing and writes nothing
+// capacity is INPUTGEN_GPU_LOCATE_GROW, with the end it needs in *End, which
+// growing the object decides (grow); it is error 3 for object 0, the
+// arguments. One whose bytes are in pieces apart in the pool is
+// INPUTGEN_GPU_LOCATE_SPLIT, with its end in *End. Reports nothing and writes nothing
 // shared, so it can run with or without the lock. An object's pieces never
 // move: the address Access gives stays valid for the access that uses it. Returns 0, or
 // the error or INPUTGEN_GPU_LOCATE_GROW.
@@ -501,11 +622,14 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
   *End = (uint64_t)Offset + Size;
   if (ByVal && ByVal->Size > Capacity)
     *End = ByVal->Size;
+  Access->Object = Index;
   if (*End > Capacity || *End < Size) {
     if (!Index || !Size || *End < Size)
       return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
     return INPUTGEN_GPU_LOCATE_GROW;
   }
+  if (Index && Size && !isContiguous(Factory, Index, (uint64_t)Offset, Size))
+    return INPUTGEN_GPU_LOCATE_SPLIT;
   char *Data = objectAddress(Factory, Index, (uint64_t)Offset);
   Access->Object = Index;
   Access->Key = Index ? tableOf(Factory)[Index - 1].Key : 0;
@@ -520,15 +644,35 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
   return 0;
 }
 
-// Locate an access under the lock, and record the error it has, or the larger
-// objects it needs (error 9 in a generation, recording the end so that the
-// host can generate again with larger objects). Returns whether Access
-// describes bytes.
+// Locate an access under the lock, growing its object first when the access
+// is past it, and record the error it has: one whose bytes are in pieces apart
+// in the pool is error 9, unless Spans, a fill, which writes each piece's
+// bytes itself. Returns whether Access describes bytes; with Spans, they may be
+// the first piece's only.
 static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
-                   uint64_t Size, uint64_t Alignment, ObjectAccess *Access) {
+                   uint64_t Size, uint64_t Alignment, ObjectAccess *Access,
+                   int Spans) {
   uint64_t End;
-  uint32_t Status = locate(Factory, Pointer, Size, Alignment, Access, &End);
-  if (Status == INPUTGEN_GPU_LOCATE_GROW)
+  uint32_t Status;
+  // Once grown, the object holds the access: one more pass locates it.
+  while ((Status = locate(Factory, Pointer, Size, Alignment, Access, &End)) ==
+         INPUTGEN_GPU_LOCATE_GROW)
+    if (!grow(Factory, Access->Object, End))
+      return 0;
+  if (Status == INPUTGEN_GPU_LOCATE_SPLIT && Spans) {
+    uint64_t Id;
+    int64_t Offset;
+    inputgenGPUDecodePointer((uint64_t)(uintptr_t)Pointer, &Id, &Offset);
+    Access->Data = objectAddress(Factory, Access->Object, (uint64_t)Offset);
+    Access->Mask = (unsigned char *)Access->Data + Factory->PoolBytes;
+    Access->Input = Access->Data + 2 * Factory->PoolBytes;
+    Access->Offset = (uint32_t)Offset;
+    Access->Key = tableOf(Factory)[Access->Object - 1].Key;
+    Access->Slot = 0;
+    Access->Present = 0;
+    return 1;
+  }
+  if (Status == INPUTGEN_GPU_LOCATE_SPLIT)
     needObjectBytes(Factory, End);
   else if (Status)
     fail(Factory, Status, 0);
@@ -555,21 +699,25 @@ relationFor(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
   if (Count >= Factory->MaxObjects)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_CAPACITY, 0);
   uint64_t First = Factory->ObjectBytes, Top = Launch->PoolTop;
-  if (Top > Factory->PoolBytes || First > Factory->PoolBytes - Top)
-    return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POOL, 0);
   if (ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER) {
     // Its object holds the whole struct, even when the program reads none of
-    // it, as the program's own copy reads all of it in native replay.
+    // it, as the program's own copy reads all of it in native replay: its
+    // first piece is the struct, when that is larger than a first piece, and
+    // it never grows, as an access past the struct is error 3.
     InputGenGPUFactoryPointerRelation Wanted = {0};
     Wanted.OwnerObject = Access->Object;
     Wanted.FieldOffset = Access->Offset;
     const InputGenGPUByValSlot *ByVal = byValSlotFor(Factory, &Wanted);
     if (!ByVal)
       return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_LAYOUT, 0);
-    if (ByVal->Size > Factory->ObjectBytes) {
-      needObjectBytes(Factory, ByVal->Size);
-      return 0;
-    }
+    if (ByVal->Size > largestObject(Factory))
+      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+    if (inputgenGPUAlign16(ByVal->Size) > First)
+      First = inputgenGPUAlign16(ByVal->Size);
+  }
+  if (Top > Factory->PoolBytes || First > Factory->PoolBytes - Top) {
+    failPool(Factory, INPUTGEN_GPU_POOL_CREATION);
+    return 0;
   }
   // Its first piece, published with the row by ObjectCount's release below,
   // and by the Live that the field's load sets after it.
@@ -663,7 +811,10 @@ static void *legalRead(InputGenGPUFactoryHeader *Factory,
 }
 
 // What a memory callback asks for, so that one locked section serves all three.
-enum { REQUEST_LOAD, REQUEST_STORE, REQUEST_MEMSET };
+// A memset's range checked for the program's own memset (REQUEST_MEMSET), or
+// one the runtime fills itself (REQUEST_FILL, __ig_memset), which may lie in
+// pieces apart in the pool.
+enum { REQUEST_LOAD, REQUEST_STORE, REQUEST_MEMSET, REQUEST_FILL };
 typedef struct Request {
   int Kind;
   void *Pointer;
@@ -839,23 +990,62 @@ static void *loadByVal(InputGenGPUFactoryHeader *Factory, const Request *R,
 
 static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
   ObjectAccess Access;
-  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access))
+  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access, 0))
     return R->Pointer;
   return Access.Slot ? loadByVal(Factory, R, &Access)
                      : loadObject(Factory, R, &Access, 0);
 }
 
+// The bytes of the piece of object Index > 0 that holds Offset, from Offset
+// on, at most Size of them.
+static uint64_t pieceLeft(InputGenGPUFactoryHeader *Factory, uint32_t Index,
+                          uint64_t Offset, uint64_t Size) {
+  uint64_t First = (uint64_t)piecesOf(Factory, Index)->First * 16, Start;
+  uint32_t Piece = inputgenGPUPieceOf(First, Offset, &Start);
+  uint64_t Left = pieceBytes(First, Piece) - (Offset - Start);
+  return Size < Left ? Size : Left;
+}
+
+// A fill's Size bytes from Access's offset, which may lie in pieces apart in
+// the pool: each piece's part written first, as markWritten marks one run. Out
+// of line, as only a fill's first touch comes here.
+static __attribute__((noinline)) void
+markWrittenSpans(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
+                 uint64_t Size) {
+  if (!Access->Object ||
+      isContiguous(Factory, Access->Object, Access->Offset, Size)) {
+    markWritten(Factory, Access, Size, 0);
+    return;
+  }
+  for (uint64_t Offset = Access->Offset; Size;) {
+    uint64_t Bytes = pieceLeft(Factory, Access->Object, Offset, Size);
+    ObjectAccess Span = *Access;
+    Span.Data = objectAddress(Factory, Access->Object, Offset);
+    Span.Mask = (unsigned char *)Span.Data + Factory->PoolBytes;
+    Span.Input = Span.Data + 2 * Factory->PoolBytes;
+    markWritten(Factory, &Span, Bytes, 0);
+    Offset += Bytes;
+    Size -= Bytes;
+  }
+}
+
 static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
   if (R->Kind == REQUEST_LOAD)
     return serveLoad(Factory, R);
+  int Range = R->Kind == REQUEST_MEMSET || R->Kind == REQUEST_FILL;
   ObjectAccess Access;
-  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access))
-    return R->Kind == REQUEST_MEMSET ? 0 : R->Pointer;
+  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access,
+               R->Kind == REQUEST_FILL))
+    return Range ? 0 : R->Pointer;
   // A thread's write to a by-value object is its own.
   if (Access.Slot) {
     for (uint64_t I = 0; I < R->Size; ++I)
       Access.Present[I] = 1;
     return Access.Slot;
+  }
+  if (R->Kind == REQUEST_FILL) {
+    markWrittenSpans(Factory, &Access, R->Size);
+    return Access.Data;
   }
   markWritten(Factory, &Access, R->Size,
               R->Kind == REQUEST_STORE &&
@@ -1043,6 +1233,68 @@ void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
     return Fast;
   void *Result = locked(Factory, &R);
   return Result ? Result : Pointer;
+}
+
+// Size bytes of Value at To, one by one when the program's memset was
+// volatile.
+static void fill(char *To, int32_t Value, uint64_t Size, int32_t Volatile) {
+  if (Volatile) {
+    volatile char *Bytes = To;
+    for (uint64_t I = 0; I < Size; ++I)
+      Bytes[I] = (char)Value;
+    return;
+  }
+  __builtin_memset(To, Value, Size);
+}
+
+// The generate image's memset: the runtime writes the range, which may lie in
+// pieces apart in the pool, after checking and marking all of it as
+// __ig_pre_memset does, growing its object first, so that a range that fails
+// anywhere writes nothing. A by-value object's range is the thread's own slot.
+// A real address outside the factory is written whole, after the same range
+// checks. Nothing is written when an error is pending, which the check the
+// pass puts after the call then stops at.
+void __ig_memset(void *Pointer, int32_t PointerAS, int32_t Value, uint64_t Size,
+                 uint64_t Alignment, int32_t Volatile) {
+  InputGenGPUFactoryHeader *Factory = currentFactory();
+  (void)PointerAS;
+  if (Size == 0)
+    return;
+  if (!inputgenGPUHasPointerTag((uint64_t)(uintptr_t)Pointer)) {
+    if (inFactory(Factory, Pointer)) {
+      fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POINTER, 0);
+      return;
+    }
+    if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
+        Size > (uintptr_t)Factory - (uintptr_t)Pointer) {
+      fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
+      return;
+    }
+    if (!__ig_error_pending())
+      fill((char *)Pointer, Value, Size, Volatile);
+    return;
+  }
+  Request R = {REQUEST_FILL, Pointer, Size, Alignment, 0, 0, 0, 0, 0};
+  char *To = (char *)tryDecided(Factory, &R);
+  if (!To)
+    To = (char *)locked(Factory, &R);
+  INPUTGEN_TEST_HOOK(4);
+  if (!To || __ig_error_pending())
+    return;
+  uint64_t Id;
+  int64_t Offset;
+  inputgenGPUDecodePointer((uint64_t)(uintptr_t)Pointer, &Id, &Offset);
+  // In one run, or the slot of a by-value object, which has one piece.
+  if (!Id || isContiguous(Factory, (uint32_t)Id, (uint64_t)Offset, Size)) {
+    fill(To, Value, Size, Volatile);
+    return;
+  }
+  for (uint64_t At = (uint64_t)Offset; Size;) {
+    uint64_t Bytes = pieceLeft(Factory, (uint32_t)Id, At, Size);
+    fill(objectAddress(Factory, (uint32_t)Id, At), Value, Bytes, Volatile);
+    At += Bytes;
+    Size -= Bytes;
+  }
 }
 
 void __ig_check_segment_cast(void *Pointer) {

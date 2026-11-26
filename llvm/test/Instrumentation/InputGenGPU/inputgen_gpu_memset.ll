@@ -1,8 +1,9 @@
-; A memset of generic memory gets __ig_pre_memset with its length as i64 and
-; its alignment, then the error check, then the memset through the address the
-; callback returns, claiming at most 16 bytes of alignment; a memset of another
-; address space is used directly. A length wider than 64 bits, memset.pattern and element-wise atomic
-; copies are rejected.
+; A memset of generic memory becomes __ig_memset, which writes the range
+; itself, taking the byte as i32, the length as i64, the alignment and whether
+; it is volatile, and is followed by the error check; an object's range may lie
+; in pieces apart in the pool, which no one address reaches. A memset of
+; another address space is used directly. A length wider than 64 bits,
+; memset.pattern and element-wise atomic copies are rejected.
 ; RUN: split-file %s %t
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/accepted.ll 2>&1 | FileCheck %s
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/wide.ll 2>&1 | FileCheck %s --check-prefix=WIDE
@@ -10,19 +11,17 @@
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/atomic.ll 2>&1 | FileCheck %s --check-prefix=CALL
 ; CHECK-NOT: warning:
 ; CHECK-LABEL: define void @entry(
-; CHECK: [[P:%.*]] = call ptr @__ig_pre_memset(ptr %p, i32 0, i64 %n, i64 1)
+; CHECK-NOT: @llvm.memset.p0
+; CHECK: call void @__ig_memset(ptr %p, i32 0, i32 1, i64 %n, i64 1, i32 0)
 ; CHECK-NEXT: call i32 @__ig_error_pending()
-; CHECK: call void @llvm.memset.p0.i64(ptr [[P]], i8 1, i64 %n, i1 false)
 ; CHECK: [[N32:%.*]] = zext i32 %m to i64
-; CHECK-NEXT: [[Q:%.*]] = call ptr @__ig_pre_memset(ptr %q, i32 0, i64 [[N32]], i64 1)
-; CHECK: call void @llvm.memset.p0.i32(ptr [[Q]], i8 0, i32 %m, i1 true)
-; CHECK: [[P4:%.*]] = call ptr @__ig_pre_memset(ptr %p, i32 0, i64 4, i64 1)
-; CHECK: call void @llvm.memset.inline.p0.i64(ptr [[P4]], i8 0, i64 4, i1 false)
-; CHECK: [[L:%.*]] = call ptr @__ig_pre_memset(ptr %local, i32 0, i64 8, i64 1)
-; CHECK: call void @llvm.memset.p0.i64(ptr [[L]], i8 0, i64 8, i1 false)
-; CHECK: [[A:%.*]] = call ptr @__ig_pre_memset(ptr %p, i32 0, i64 64, i64 32)
-; CHECK: call void @llvm.memset.p0.i64(ptr align 16 [[A]], i8 0, i64 64, i1 false)
-; CHECK-NOT: call ptr @__ig_pre_memset
+; CHECK-NEXT: call void @__ig_memset(ptr %q, i32 0, i32 0, i64 [[N32]], i64 1, i32 1)
+; CHECK-NEXT: call i32 @__ig_error_pending()
+; CHECK: call void @__ig_memset(ptr %p, i32 0, i32 0, i64 4, i64 1, i32 0)
+; CHECK: call void @__ig_memset(ptr %local, i32 0, i32 0, i64 8, i64 1, i32 0)
+; CHECK: call void @__ig_memset(ptr %p, i32 0, i32 0, i64 64, i64 32, i32 0)
+; CHECK-NOT: @__ig_memset(
+; CHECK-NOT: @llvm.memset.p0
 ; CHECK: call void @llvm.memset.p3.i64(ptr addrspace(3) @shared, i8 0, i64 8, i1 false)
 ; CHECK: define {{.*}} @__ig_entry
 ; WIDE: warning: InputGen GPU does not support a memset length wider than 64 bits in 'entry'

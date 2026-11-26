@@ -743,38 +743,43 @@ uint64_t neededObjectBytes(const Factory &Value) {
 
 std::optional<FactoryConfig>
 retryConfig(const FactoryConfig &Ran, uint32_t Code, uint32_t ObjectCount,
-            uint64_t ArgumentBytes, uint64_t NeededBytes, MemoryNeeds &Needs) {
+            uint64_t ArgumentBytes, uint64_t NeededBytes, uint32_t PoolFailure,
+            MemoryNeeds &Needs) {
   if (Code != PoolErrorCode && Code != ObjectErrorCode)
     return std::nullopt;
   uint64_t Max = Ran.MaxPoolBytes;
+  // A pool smaller than the largest is the one the user asked for, and a pool
+  // that ran out for no known reason was not one the runtime reported.
+  if (Code == PoolErrorCode &&
+      (Ran.PoolBytes < Max ||
+       (PoolFailure != PoolCreation && PoolFailure != PoolGrowth)))
+    return std::nullopt;
+  // Objects shrink only when a new one did not fit and none grew; any other
+  // rerun gives every object a first piece that holds what any needed.
+  bool Shrink =
+      Code == PoolErrorCode && PoolFailure == PoolCreation && !NeededBytes;
   uint64_t Limit =
       std::min<uint64_t>(Max, INPUTGEN_GPU_MAX_OBJECT_BYTES) & ~uint64_t(15);
   // The device makes error 3 of an access no object up to Limit holds, and a
   // generation starts ArgumentBytes at UINT64_MAX until a thread sets it.
   if (ArgumentBytes == UINT64_MAX)
     ArgumentBytes = 0;
-  if (ArgumentBytes > Limit || (Code == ObjectErrorCode && NeededBytes > Limit))
+  if (ArgumentBytes > Limit || NeededBytes > Limit)
     return std::nullopt;
-  uint64_t Least =
-      std::max(ArgumentBytes, Code == ObjectErrorCode ? NeededBytes : 0);
+  uint64_t Least = std::max(ArgumentBytes, NeededBytes);
   Needs.ObjectBytes = std::max(Needs.ObjectBytes, (Least + 15) & ~uint64_t(15));
-  // After error 8 the object that did not fit is one more.
-  uint64_t Count =
-      std::min<uint64_t>(ObjectCount, Ran.MaxObjects) + (Code == PoolErrorCode);
+  // After a new object did not fit, it is one more.
+  uint64_t Count = std::min<uint64_t>(ObjectCount, Ran.MaxObjects) +
+                   (Code == PoolErrorCode && PoolFailure == PoolCreation);
   Needs.Objects = uint32_t(std::max<uint64_t>(Needs.Objects, Count));
 
   FactoryConfig Next = Ran;
   Next.PoolBytes = Max;
-  // A larger pool alone helps when it holds one more object.
-  if (Code == PoolErrorCode && Ran.PoolBytes < Max &&
-      Max / Ran.ObjectBytes >= Needs.Objects)
-    return Next;
   uint64_t Slots = std::max<uint64_t>(16, 2 * uint64_t(Needs.Objects));
   uint64_t Objects =
       std::max(std::min(Limit, Max / Slots) & ~uint64_t(15), Needs.ObjectBytes);
   if (!Objects || Objects > Limit || Max / Objects < Needs.Objects ||
-      (Code == ObjectErrorCode ? Objects <= Ran.ObjectBytes
-                               : Objects >= Ran.ObjectBytes))
+      (Shrink ? Objects >= Ran.ObjectBytes : Objects <= Ran.ObjectBytes))
     return std::nullopt;
   Next.ObjectBytes = Objects;
   return Next;
@@ -784,7 +789,8 @@ std::optional<FactoryConfig> retryConfig(const Factory &Ran,
                                          MemoryNeeds &Needs) {
   InputGenGPULaunchState Launch = launchStateOf(Ran);
   return retryConfig(Ran.Config, uint32_t(Launch.ErrorWord), Launch.ObjectCount,
-                     Launch.ArgumentBytes, Launch.NeededObjectBytes, Needs);
+                     Launch.ArgumentBytes, Launch.NeededObjectBytes,
+                     Launch.PoolFailure, Needs);
 }
 
 Result<ObjectLayout> describeObjects(const Factory &Value) {

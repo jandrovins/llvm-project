@@ -1,7 +1,7 @@
 // Global (AS1) accesses and pointers. The pass gives the callbacks the generic
 // address of a global access, so the address alone decides what is checked: a
-// global access past an object's end is error 9, asking for larger objects,
-// and one before its start is error 3, as a generic access is. A pointer field loaded as a
+// global access past an object's end grows it, and one before its start is
+// error 3, as for a generic access. A pointer field loaded as a
 // global pointer (value kind 5) gets its object on first touch, in both modes,
 // written in the global form, which on the host is the address itself; the
 // field then holds that pointer for any later load.
@@ -60,8 +60,8 @@ int main(int, char **Argv) {
   Factory Replay = std::move(R).value();
   program(Replay);
 
-  // A global access past an object's end is error 9, recording the end it
-  // needs, and one before its start is error 3, as for a generic access.
+  // A global access past an object's end grows it, recording the end it
+  // needed, and one before its start is error 3, as for a generic access.
   for (bool Past : {true, false}) {
     G = createGenerationFactory(Config);
     assert(G);
@@ -72,9 +72,8 @@ int main(int, char **Argv) {
                   INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX);
     auto Results = inspectThreadResults(F);
     assert(Results && Results.value()[0].ErrorCode ==
-                          (Past ? INPUTGEN_GPU_FACTORY_ERROR_OBJECT
-                                : INPUTGEN_GPU_FACTORY_ERROR_ACCESS));
-    assert(!Past || neededObjectBytes(F) == ObjectBytes + 4);
+                          (Past ? 0 : INPUTGEN_GPU_FACTORY_ERROR_ACCESS));
+    assert(!Past || neededObjectBytes(F) == ObjectBytes + 16);
   }
   return 0;
 }

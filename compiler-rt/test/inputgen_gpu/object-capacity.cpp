@@ -1,12 +1,14 @@
-// Objects of a launch never move: object 0 starts the pool and object K > 0
-// starts at the arguments' reservation plus (K - 1) objects of ObjectBytes,
-// in the order relations create them. An access past an object's capacity is
-// error 9, recording the largest end it needed for the host to generate again
-// with larger objects, and leaves the object where it is; one past the largest
-// object a pool of MaxPoolBytes could hold is error 3, as is one past a
-// replay's recorded capacity. A pool with no room for a new object is error 8,
-// a launch with no object id left error 2. Every thread of a launch reaches
-// the same objects, whatever order their accesses come in.
+// Objects of a launch never move: object 0 starts the pool and each object
+// takes its first piece of ObjectBytes from the pool's top, in the order
+// relations create them, so with nothing grown object K > 0 starts at the
+// arguments' reservation plus (K - 1) objects of ObjectBytes. An access past an
+// object's capacity grows it in the launch, by pieces that never move, and
+// records the largest end it needed; one past the largest object a pool of
+// MaxPoolBytes could hold is error 3, as is one past a replay's recorded
+// capacity. An access across two pieces apart in the pool is error 9. A pool
+// with no room for a new object is error 8, a launch with no object id left
+// error 2. Every thread of a launch reaches the same objects, whatever order
+// their accesses come in.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -65,19 +67,24 @@ static void places() {
   assert(!__ig_error_pending() && objectCount(F) == 4);
 }
 
-// Past an object's capacity: error 9 with the largest end needed, the object
-// staying where it is. The largest object a pool may hold bounds it.
-static void tooSmall() {
+// Past an object's capacity: the object grows, its first piece staying where
+// it is, and the launch records the largest end needed, rounded up to 16. An
+// access at a piece boundary is served in place when the pieces lie next to
+// each other in the pool. The largest object a pool may hold bounds it.
+static void grows() {
   for (uint64_t Offset : {ObjectBytes - 4, ObjectBytes, 3 * ObjectBytes}) {
     Factory F = generation();
     char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
     char *O1 = loadPointer(A);
     char *Before = static_cast<char *>(realAddress(O1));
-    __ig_pre_load(O1 + Offset, 0, 8, 4, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN,
-                  INT64_MAX);
-    assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_OBJECT &&
-           neededObjectBytes(F) == Offset + 8);
+    char *Got = static_cast<char *>(__ig_pre_load(
+        O1 + Offset, 0, 8, 4, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN, INT64_MAX));
+    assert(!__ig_error_pending() &&
+           neededObjectBytes(F) == ((Offset + 8 + 15) & ~uint64_t(15)));
     assert(objectData(F, 1) == reinterpret_cast<uint8_t *>(Before));
+    // Nothing else took the pool, so the new pieces follow the first one and
+    // the object is one run of the pool.
+    assert(Got == Before + Offset);
   }
   // The largest end any access needed, as far as the threads got.
   Factory F = generation(2);
@@ -89,8 +96,19 @@ static void tooSmall() {
   load(O1 + 200, 4);
   Thread = 0;
   load(O1 + 100, 4);
+  assert(!__ig_error_pending() && neededObjectBytes(F) == 208);
+  // Across two pieces apart in the pool, which no one address reaches: error
+  // 9, with the end needed. A's second piece comes after B's first.
+  F = generation();
+  A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
+  O1 = loadPointer(A);
+  loadPointer(A + 8);
+  load(O1 + ObjectBytes, 4);
+  assert(!__ig_error_pending());
+  __ig_pre_load(O1 + ObjectBytes - 4, 0, 8, 4, INPUTGEN_GPU_VALUE_INTEGER,
+                INT64_MIN, INT64_MAX);
   assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_OBJECT &&
-         launchErrorThread(F) == 1 && neededObjectBytes(F) == 204);
+         neededObjectBytes(F) == 80);
   // An access no object of the largest pool could hold is error 3.
   F = generation(1, 4, 0, 4096);
   Thread = 0;
@@ -116,7 +134,15 @@ static void limits() {
   assert(!__ig_error_pending());
   load(A + 8, 8, INPUTGEN_GPU_VALUE_POINTER);
   assert(launchError(Room) == INPUTGEN_GPU_FACTORY_ERROR_POOL &&
+         launchState(Room)->PoolFailure == INPUTGEN_GPU_POOL_CREATION &&
          objectCount(Room) == 2);
+  // No room for an object to grow.
+  Factory Full = generation(1, 4, 2 * ObjectBytes);
+  A = static_cast<char *>(__ig_prepare_thread(Full.data(), 16));
+  load(loadPointer(A) + ObjectBytes, 4);
+  assert(launchError(Full) == INPUTGEN_GPU_FACTORY_ERROR_POOL &&
+         launchState(Full)->PoolFailure == INPUTGEN_GPU_POOL_GROWTH &&
+         neededObjectBytes(Full) == ObjectBytes + 16);
 }
 
 // Two threads reach the same objects in either order, and a record replays at
@@ -150,7 +176,7 @@ static void shared(const std::string &Path) {
 
 int main(int, char **Argv) {
   places();
-  tooSmall();
+  grows();
   limits();
   shared(Argv[1]);
 }

@@ -6,11 +6,12 @@
 // elsewhere, the argument's value; a byte one thread writes first is still
 // input for another; a pointer member reaches one shared object; bytes that
 // entered a slot stay there, so an atomic's write through a load's address
-// holds; a bool and then an int read at one offset share its byte; an access
+// holds; a memset fills the thread's own slot; a bool and then an int read at
+// one offset share its byte; an access
 // past the struct is error 3; the record holds only the shared object, and
-// checked replay fills the slots from it. A struct larger than the objects is
-// error 9, so that generation runs again with objects that hold it, and never
-// reaches another object's bytes.
+// checked replay fills the slots from it. A struct larger than the first
+// capacity gets an object of its whole size, in one piece, so it never reaches
+// another object's bytes; one larger than the largest object is error 3.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -129,6 +130,19 @@ int main(int, char **Argv) {
   std::memcpy(&SharedA, Shared, 4);
   assert(SharedA == A && Mask[0] == INPUTGEN_GPU_BYTE_INPUT);
 
+  // A thread's memset of its struct, which the runtime writes (__ig_memset),
+  // fills its own slot; the other thread still reads the argument's value at
+  // C, and the shared object is untouched.
+  Thread = 0;
+  __ig_memset(S0 + 8, 0, 9, 4, 4, 0);
+  assert(!__ig_error_pending() && read(S0 + 8) == 0x09090909);
+  Thread = 1;
+  int32_t InputC = read(S1 + 8);
+  assert(InputC != 0x09090909 && Mask[8] == INPUTGEN_GPU_BYTE_INPUT);
+  int32_t SharedC;
+  std::memcpy(&SharedC, Shared + 8, 4);
+  assert(SharedC == InputC);
+
   // A write through a load's address, as an atomic makes, stays in the slot.
   int32_t *C = static_cast<int32_t *>(load(S0 + 8, 4));
   *C = 5;
@@ -166,16 +180,18 @@ int main(int, char **Argv) {
   load(structOf(Past, 0) + 24, 4);
   assert(launchError(Past) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
 
-  // A struct of 128 bytes in objects of 64: error 9 on the argument's first
-  // touch, asking for objects of 128, even before the program reads the
-  // struct, whose bytes past 64 would be the next object's.
+  // A struct of 128 bytes with a first capacity of 64: on the argument's
+  // first touch its object is the whole struct, one piece of 128, even before
+  // the program reads it; the next object starts after it.
   G = createGenerationFactory({1, 1, 64, 4, /*Seed=*/0});
   assert(G);
   Factory Small = std::move(G).value();
   withLargeSlots(Small, 128);
   touchStruct(Small);
-  assert(launchError(Small) == INPUTGEN_GPU_FACTORY_ERROR_OBJECT &&
-         neededObjectBytes(Small) == 128 && objectCount(Small) == 1);
+  assert(!__ig_error_pending() && objectCount(Small) == 2 &&
+         neededObjectBytes(Small) == 0);
+  assert(objectData(Small, 1, 127) == objectData(Small, 1) + 127 &&
+         launchState(Small)->PoolTop == 64 + 128);
 
   // No larger objects fit the pool's limit: error 3.
   FactoryConfig Limited{1, 1, 64, 4, /*Seed=*/0};

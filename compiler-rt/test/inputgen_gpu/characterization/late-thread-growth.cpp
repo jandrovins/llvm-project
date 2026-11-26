@@ -1,8 +1,8 @@
 // A thread may start after a peer has already used its arguments. Interleave
 // complete accesses. The late start must preserve the first thread's write and
 // the input it read before overwriting it; the threads share the object, so
-// the late thread reads that write. A write past the object's capacity is
-// error 9, asking for larger objects.
+// the late thread reads that write. A write past the object's capacity grows
+// it in the launch, recording the end it needed.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -80,7 +80,6 @@ int main(int, char **Argv) {
   assert(Far);
   char *Late = start(Far.value(), 1);
   __ig_pre_store(Late + 256, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
-  assert(inspectLaunchError(Far.value()).Code ==
-             INPUTGEN_GPU_FACTORY_ERROR_OBJECT &&
-         neededObjectBytes(Far.value()) == 260);
+  assert(inspectLaunchError(Far.value()).Code == 0 &&
+         neededObjectBytes(Far.value()) == 272);
 }

@@ -167,9 +167,13 @@ struct ThreadResult {
 Result<std::vector<ThreadResult>> inspectThreadResults(const Factory &Value);
 
 // The device's error codes a generation can recover from by running again:
-// the pool had no room for an object, or an access needed larger objects.
+// the pool had no room for an object, or an access across two pieces apart in
+// the pool needed objects whose first piece holds it.
 constexpr uint32_t PoolErrorCode = 8;
 constexpr uint32_t ObjectErrorCode = 9;
+// Why the pool ran out: a new object did not fit, or an object could not grow.
+constexpr uint32_t PoolCreation = 1;
+constexpr uint32_t PoolGrowth = 2;
 
 // The launch's first error and the thread that reported it; Code 0 for none.
 struct LaunchError {
@@ -194,20 +198,26 @@ struct MemoryNeeds {
 // The configuration a generation runs again with after a run with
 // configuration Ran stopped with error Code, PoolErrorCode or ObjectErrorCode,
 // having created ObjectCount objects (object zero included), with
-// ArgumentBytes of arguments, and for ObjectErrorCode an access needing
-// objects of NeededBytes; Needs gathers what the runs have shown. The next run
-// takes the largest pool, Ran.MaxPoolBytes, and objects of the largest
-// multiple of 16 that leaves room for twice the most objects any run needed
-// (at least 16 of them), but no smaller than any object needed: after error 9
-// they grow to it, and after error 8 they shrink to it, unless the largest
-// pool with the same objects holds one more object, when only the pool grows.
-// No configuration when no run within Ran.MaxPoolBytes would get further. The
-// next run holds every object needed so far, each as large as needed so far,
-// so if it fails again it raises Needs.ObjectBytes (error 9) or Needs.Objects
-// (error 8), both bounded: a generation ends.
+// ArgumentBytes of arguments; NeededBytes is the largest end an object of the
+// run had to hold past its pieces (0 when nothing grew), and for
+// PoolErrorCode, PoolFailure says why the pool ran out; Needs gathers what the
+// runs have shown. Objects grow in the launch, so only these run again:
+//  - the pool running out when it is the largest, Ran.MaxPoolBytes (a smaller
+//    pool the user asked for is final), for a known reason;
+//  - an access across two pieces apart in the pool (error 9).
+// The next run takes the largest pool, and gives every object a first piece
+// of the largest multiple of 16 that leaves room for twice the most objects
+// any run needed (at least 16 of them), but no smaller than any object needed:
+// smaller than the run's when a new object did not fit and nothing grew; larger
+// otherwise, so that every object needed so far fits its first piece, as large
+// as needed so far. No configuration when that does not get further. The next
+// run holds every object needed so far, each as large as needed so far, so if
+// it fails again it raises Needs.ObjectBytes or Needs.Objects, both bounded: a
+// generation ends.
 std::optional<FactoryConfig>
 retryConfig(const FactoryConfig &Ran, uint32_t Code, uint32_t ObjectCount,
-            uint64_t ArgumentBytes, uint64_t NeededBytes, MemoryNeeds &Needs);
+            uint64_t ArgumentBytes, uint64_t NeededBytes, uint32_t PoolFailure,
+            MemoryNeeds &Needs);
 // The same, from a generation factory's launch state after its run.
 std::optional<FactoryConfig> retryConfig(const Factory &Ran,
                                          MemoryNeeds &Needs);

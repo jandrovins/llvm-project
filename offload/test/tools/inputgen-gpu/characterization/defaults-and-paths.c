@@ -34,14 +34,14 @@
 // RUN: FileCheck %s --check-prefix=WRITE --implicit-check-not='{{.}}' < %t.out
 //
 // One fewer object fails; a fourth target fails with --max-objects=4, and
-// fits with the default. An int beyond 1024 bytes makes generation run again
-// with objects of 2048 bytes.
+// fits with the default. An int beyond 1024 bytes grows its object in the
+// launch, with no second run.
 // RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.generate --max-objects=3 --inputgen-data=%t.no-slots 2>&1 | FileCheck %s --check-prefix=CAPACITY
 // RUN: not test -e %t.no-slots
 // RUN: sh -c '"$@"; test "$?" -eq 1' check-exit %inputgen-gpu generate --seed=0 %t.many.generate --max-objects=4 --inputgen-data=%t.no-many 2>&1 | FileCheck %s --check-prefix=CAPACITY
 // RUN: not test -e %t.no-many
 // RUN: %inputgen-gpu generate --seed=0 %t.many.generate --inputgen-data=%t.many.record | FileCheck %s --check-prefix=FOUR
-// RUN: %inputgen-gpu generate --seed=0 %t.far.generate --inputgen-data=%t.grown-far 2>&1 | FileCheck %s --check-prefixes=RETRY,ONE
+// RUN: %inputgen-gpu generate --seed=0 %t.far.generate --inputgen-data=%t.grown-far 2>&1 | FileCheck %s --check-prefixes=ONE --implicit-check-not='generating again'
 // RUN: test -e %t.grown-far
 // RUN: %inputgen-gpu generate --seed=0 %t.far.generate --object-bytes=1040 --inputgen-data=%t.far.record | FileCheck %s --check-prefix=ONE
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
@@ -63,7 +63,6 @@
 // WRITE: {{^}}llvm-inputgen-gpu: error: failed to open generated data file '{{.*}}/missing-dir/record'{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 // FOUR: result[0] = 33{{$}}
-// RETRY: llvm-inputgen-gpu: an access needs objects of 1028 bytes; generating again with objects of 32768000 bytes in a pool of 524288000 bytes
 // ONE: result[0] = 12{{$}}
 
 int fits(int *A, int *B, int *C) { return A[255] + B[0] + C[0]; }

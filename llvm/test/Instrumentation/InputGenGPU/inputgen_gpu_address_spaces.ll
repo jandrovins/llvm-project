@@ -49,15 +49,14 @@
 ; CHECK-NEXT: [[C:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[C_REAL]]
 ; CHECK-NEXT: [[CR:%.*]] = call ptr @__ig_pre_load(ptr [[C]], i32 1, i64 4, i64 4, i32 1,
 ; CHECK: %y = load i32, ptr [[CR]], align 4{{$}}
-; A memset of global memory: the callback gets the generic address and AS 1,
-; and the memset stays global, through the returned address.
+; A memset of global memory: __ig_memset gets the generic address and AS 1,
+; and writes the range itself.
 ; CHECK: [[M_REAL:%.*]] = addrspacecast ptr addrspace(1) %a to ptr
 ; CHECK-NEXT: [[M:%.*]] = select i1 {{%.*}}, ptr {{%.*}}, ptr [[M_REAL]]
-; CHECK-NEXT: [[MR:%.*]] = call ptr @__ig_pre_memset(ptr [[M]], i32 1, i64 %n, i64 {{[0-9]+}})
-; CHECK-NEXT: [[MG:%.*]] = addrspacecast ptr [[MR]] to ptr addrspace(1)
-; CHECK: call void @llvm.memset.p1.i64(ptr addrspace(1) [[MG]], i8 0, i64 %n, i1 false)
+; CHECK-NEXT: call void @__ig_memset(ptr [[M]], i32 1, i32 0, i64 %n, i64 {{[0-9]+}}, i32 0)
+; CHECK-NOT: call void @llvm.memset.p1.i64
 ; Global variables and shared memory are used directly.
-; CHECK-NEXT: %d = load i32, ptr addrspace(1) @dev, align 4
+; CHECK: %d = load i32, ptr addrspace(1) @dev, align 4
 ; CHECK-NEXT: %s = load i32, ptr addrspace(3) @shared, align 4
 ; An index into global memory that may be input gets the index hint.
 ; CHECK: [[Q_REAL:%.*]] = addrspacecast ptr addrspace(1) %q to ptr
