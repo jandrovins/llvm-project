@@ -384,6 +384,17 @@ static void writePointer(void *Field, void *Target, int32_t ValueKind) {
 // first value, in the form the field was first read in. The program may read
 // such a field through a load it marked invariant, which may miss a write made
 // earlier in the same launch. The host checked the relations.
+// A replay places each object whole, in its first piece, so an offset's
+// address is that piece's base plus the offset, up to and including the
+// object's end, which a pointer one past it names.
+static char *replayAddress(InputGenGPUFactoryHeader *Factory, uint32_t Index,
+                           uint64_t Offset) {
+  if (!Index)
+    return poolOf(Factory) + Offset;
+  return poolOf(Factory) + (uint64_t)piecesOf(Factory, Index)->Bases[0] * 16 +
+         Offset;
+}
+
 void __ig_write_pointer_fields(void *Context) {
   InputGenGPUFactoryHeader *Factory = (InputGenGPUFactoryHeader *)Context;
   if (!findSlot(Factory) || Factory->Mode != INPUTGEN_MODE_REPLAY ||
@@ -392,9 +403,9 @@ void __ig_write_pointer_fields(void *Context) {
   InputGenGPUFactoryPointerRelation *Relations = tableOf(Factory);
   uint32_t ObjectCount = launchState(Factory)->ObjectCount;
   for (uint32_t I = 0; I + 1 < ObjectCount; ++I)
-    writePointer(objectAddress(Factory, Relations[I].OwnerObject,
+    writePointer(replayAddress(Factory, Relations[I].OwnerObject,
                                Relations[I].FieldOffset),
-                 objectAddress(Factory, Relations[I].TargetObject,
+                 replayAddress(Factory, Relations[I].TargetObject,
                                Relations[I].TargetOffset),
                  (int32_t)Relations[I].ValueKind);
 }

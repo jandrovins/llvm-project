@@ -235,6 +235,12 @@ int main(int, char **Argv) {
   uint8_t *Written;
   std::memcpy(&Written, Device + objectAt(1), 8);
   assert(Written == Device + objectAt(2) + 12);
+  // One past the target's end, its recorded capacity, is in the same run.
+  Fresh();
+  relations(Device)[1].TargetOffset = Capacities[2];
+  __ig_write_pointer_fields(Device);
+  std::memcpy(&Written, Device + objectAt(1), 8);
+  assert(Written == Device + objectAt(2) + Capacities[2]);
 
   // What stops the entry kernel before the program runs. Another argument size
   // is error 1, as in checked replay.
