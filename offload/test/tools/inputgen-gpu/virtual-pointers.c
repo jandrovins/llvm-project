@@ -36,8 +36,13 @@ long virtual_pointers(int *P, GlobalInt *G, int **Field) {
   int *Q = *Field;
   int Tokens = token((unsigned long)P, &IdP) & token((unsigned long)G, &IdG) &
                token((unsigned long)Q, &IdQ);
-  int Real = (unsigned long)&Local >> 62 == 0 &&
-             (unsigned long)&Global >> 62 == 0;
+  // The addresses go through volatile integers: at -O2 AMDGPU's InstCombine
+  // otherwise turns the test of the local's generic address into a compare in
+  // private memory against 2^62 cast there, whose low 32 bits are 0, so it is
+  // always false, in a program built without InputGen too.
+  volatile unsigned long LocalBits = (unsigned long)&Local;
+  volatile unsigned long GlobalBits = (unsigned long)&Global;
+  int Real = LocalBits >> 62 == 0 && GlobalBits >> 62 == 0;
   return (long)IdP * 1000000 + (long)IdG * 10000 + (long)IdQ * 100 +
          Tokens * 10 + Real;
 }
