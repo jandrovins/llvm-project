@@ -667,26 +667,19 @@ int runInputGenGPU() {
     float Milliseconds = 0;
     if (int Status = LaunchKernel(1, Milliseconds))
       return Status;
-    // The fixed part first, which says how much of the pool is used; then
-    // only that.
+    // The fixed part first: it holds the launch's error, which decides
+    // whether generation runs again, and how much of the pool is used.
     ol_result_t Copied = CopyBack(inputgen_gpu::fixedRange(HostFactory));
-    if (!Copied)
-      Copied = CopyBack(inputgen_gpu::usedPoolRanges(HostFactory));
     if (Copied) {
       PrintTime(1, Milliseconds, /*OutOfMemory=*/"", /*Relaunching=*/false);
       return fail("failed to copy factory from device", Copied);
     }
-    if (ReportMemoryOpt)
-      errs() << "llvm-inputgen-gpu: factory of " << HostFactory.size()
-             << " bytes, pool of " << HostFactory.Config.PoolBytes
-             << " bytes; copied " << CopiedTo << " bytes to the device and "
-             << CopiedFrom << " bytes from it\n";
 
     // Objects grow in the launch, so generation runs again only when the
     // largest pool ran out, or an access across two pieces apart in the pool
     // needs objects whose first piece holds it (inputgen_gpu::retryConfig):
     // with the largest pool and first pieces sized for the objects needed so
-    // far, while that gets further.
+    // far, while that gets further. Its sizing reads only the fixed part.
     const inputgen_gpu::FactoryConfig &Ran = HostFactory.Config;
     uint32_t Code = inputgen_gpu::inspectLaunchError(HostFactory).Code;
     StringRef OutOfMemory;
@@ -697,6 +690,19 @@ int runInputGenGPU() {
     std::optional<inputgen_gpu::FactoryConfig> Next;
     if (IsGenerate && !OutOfMemory.empty())
       Next = inputgen_gpu::retryConfig(HostFactory, Needs);
+    // The pool's used part only for a run that does not run again.
+    if (!Next) {
+      Copied = CopyBack(inputgen_gpu::usedPoolRanges(HostFactory));
+      if (Copied) {
+        PrintTime(1, Milliseconds, OutOfMemory, /*Relaunching=*/false);
+        return fail("failed to copy factory from device", Copied);
+      }
+    }
+    if (ReportMemoryOpt)
+      errs() << "llvm-inputgen-gpu: factory of " << HostFactory.size()
+             << " bytes, pool of " << HostFactory.Config.PoolBytes
+             << " bytes; copied " << CopiedTo << " bytes to the device and "
+             << CopiedFrom << " bytes from it\n";
     PrintTime(1, Milliseconds, OutOfMemory, /*Relaunching=*/Next.has_value());
     if (!Next)
       break;
