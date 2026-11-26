@@ -669,11 +669,16 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
 // Locate an access under the lock, growing its object first when the access
 // is past it, and record the error it has: one whose bytes are in pieces apart
 // in the pool is error 9, unless Spans, a fill, which writes each piece's
-// bytes itself. Returns whether Access describes bytes; with Spans, they may be
+// bytes itself. Known, when not null, is what tryDecided located for it, which
+// stays valid. Returns whether Access describes bytes; with Spans, they may be
 // the first piece's only.
 static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
                    uint64_t Size, uint64_t Alignment, ObjectAccess *Access,
-                   int Spans) {
+                   int Spans, const ObjectAccess *Known) {
+  if (Known) {
+    *Access = *Known;
+    return 1;
+  }
   uint64_t End;
   uint32_t Status;
   // Once grown, the object holds the access: one more pass locates it.
@@ -847,6 +852,11 @@ typedef struct Request {
   int64_t HintMax;
   const int64_t *Candidates;
   int32_t CandidateCount;
+  // What tryDecided located, when it located the access: an object's pieces
+  // never move and its bytes stay where they are, so the locked path uses it
+  // rather than locating the access again under the lock.
+  int Located;
+  ObjectAccess Access;
 } Request;
 
 static int isPointerKind(int32_t ValueKind) {
@@ -1012,7 +1022,8 @@ static void *loadByVal(InputGenGPUFactoryHeader *Factory, const Request *R,
 
 static void *serveLoad(InputGenGPUFactoryHeader *Factory, const Request *R) {
   ObjectAccess Access;
-  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access, 0))
+  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access, 0,
+               R->Located ? &R->Access : 0))
     return R->Pointer;
   return Access.Slot ? loadByVal(Factory, R, &Access)
                      : loadObject(Factory, R, &Access, 0);
@@ -1057,7 +1068,7 @@ static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
   int Range = R->Kind == REQUEST_MEMSET || R->Kind == REQUEST_FILL;
   ObjectAccess Access;
   if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access,
-               R->Kind == REQUEST_FILL))
+               R->Kind == REQUEST_FILL, R->Located ? &R->Access : 0))
     return Range ? 0 : R->Pointer;
   // A thread's write to a by-value object is its own.
   if (Access.Slot) {
@@ -1097,7 +1108,8 @@ static int pointerField(const ObjectAccess *Access, uint32_t Size) {
 // Serve a request without the lock when everything it needs is already decided,
 // which never changes: the address, after the checks the locked path makes for a
 // decided access, or null when the lock is needed (an unseen byte, an error to
-// report other than the ones below, or a larger object to ask for). Writes
+// report other than the ones below, or a larger object to ask for), with
+// what it located in R for the locked path. Writes
 // nothing of the factory's shared objects; it writes a thread's own by-value
 // slot, and reports, lock-free, a decided scalar read as a pointer and a partly
 // held pointer member. A byte is read through its mark, loaded with acquire, so
@@ -1106,11 +1118,12 @@ static int pointerField(const ObjectAccess *Access, uint32_t Size) {
 // would raise the generate kernel's registers, and so lower the largest team
 // that launches.
 static __attribute__((noinline)) void *
-tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
-  ObjectAccess Access;
+tryDecided(InputGenGPUFactoryHeader *Factory, Request *R) {
   uint64_t End;
-  if (locate(Factory, R->Pointer, R->Size, R->Alignment, &Access, &End))
+  if (locate(Factory, R->Pointer, R->Size, R->Alignment, &R->Access, &End))
     return 0;
+  R->Located = 1;
+  ObjectAccess Access = R->Access;
   uint32_t Size = (uint32_t)R->Size;
   if (Access.Slot) {
     // A thread's write to a by-value object is its own: no lock, no mark.
@@ -1180,15 +1193,26 @@ tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
 // where lanes run independently a lane may wait for one of its own warp, which
 // can run. The holder waits for nothing while it holds the lock: serve never
 // takes it again, and fail is one compare-and-swap.
+// Take the launch-wide lock. A thread that finds it held reads it until it is
+// free before trying again, rather than exchanging it each time: the
+// exchanges of many waiting threads would queue the holder's own accesses
+// behind them.
+static void takeLock(INPUTGEN_GPU_GLOBAL uint32_t *Lock) {
+  while (__scoped_atomic_exchange_n(Lock, 1u, __ATOMIC_ACQUIRE,
+                                    __MEMORY_SCOPE_DEVICE))
+    do
+      INPUTGEN_TEST_HOOK(3);
+    while (__scoped_atomic_load_n(Lock, __ATOMIC_RELAXED,
+                                  __MEMORY_SCOPE_DEVICE));
+}
+
 static void *locked(InputGenGPUFactoryHeader *Factory, const Request *R) {
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
   void *Result = R->Pointer;
   for (uint64_t Left = activeLanes(); Left; Left &= Left - 1)
     if (laneId() == (uint32_t)__builtin_ctzll(Left)) {
-      while (__scoped_atomic_exchange_n(Lock, 1u, __ATOMIC_ACQUIRE,
-                                        __MEMORY_SCOPE_DEVICE))
-        INPUTGEN_TEST_HOOK(3);
+      takeLock(Lock);
       Result = serve(Factory, R);
       __scoped_atomic_store_n(Lock, 0u, __ATOMIC_RELEASE,
                               __MEMORY_SCOPE_DEVICE);

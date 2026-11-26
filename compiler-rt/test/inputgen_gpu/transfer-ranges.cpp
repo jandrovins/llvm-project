@@ -43,11 +43,11 @@ static bool same(FactoryRange R, uint64_t Offset, uint64_t Bytes) {
 
 int main() {
   // One thread, four object ids, objects of 64, a pool of 2048, one global of
-  // 20 bytes: the header (120 bytes, padded to 128), the 64-byte launch
-  // state, one 32-byte result slot, three 32-byte table rows, three 128-byte
+  // 20 bytes: the header (120 bytes, padded to 128), the 192-byte launch
+  // state (its lock alone in the first 128), one 32-byte result slot, three 32-byte table rows, three 128-byte
   // piece rows; then the pool's regions; then the global table (one 40-byte
   // entry, padded to 48) and the global's bytes, padded to 32.
-  const uint64_t PoolAt = 128 + 64 + 32 + 3 * 32 + 3 * 128;
+  const uint64_t PoolAt = 128 + 192 + 32 + 3 * 32 + 3 * 128;
   const uint64_t Pool = 2048, Section = PoolAt + 3 * Pool;
   FactoryConfig Config{1, 1, 64, 4, /*Seed=*/0};
   Config.PoolBytes = Pool;

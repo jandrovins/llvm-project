@@ -101,7 +101,12 @@ typedef struct InputGenGPUFactoryHeader {
 // byte's mask never changes once it is decided. ErrorWord and ArgumentBytes
 // are accessed only by atomics.
 typedef struct InputGenGPULaunchState {
+  // The launch-wide lock, alone in its 128-byte line, as the state starts on
+  // one: the threads waiting for it read it over and over, and the holder's
+  // own reads of the state and the tables would wait behind them on a line
+  // they shared.
   uint32_t Lock;
+  uint32_t LockLine[31];
   // Objects of the launch, including object zero.
   uint32_t ObjectCount;
   // The first error of the launch, with the thread that reported it:

@@ -29,10 +29,11 @@ extern "C" unsigned inputgen_test_thread() { return Thread; }
 
 // One team of two threads sharing seven 64-byte objects.
 static constexpr uint64_t ObjectBytes = 64, Slots = 7, Threads = 2;
-// The factory header (120 bytes, padded to 128), the 64-byte launch state, a
-// 32-byte result slot per thread, a 32-byte table row per object after the
-// first, padded to 16, then a 128-byte piece row per object after the first.
-static constexpr uint64_t HeaderBytes = 128, LaunchBytes = 64, SlotBytes = 32,
+// The factory header (120 bytes, padded to 128), the 192-byte launch state
+// (its lock alone in the first 128), a 32-byte result slot per thread, a
+// 32-byte table row per object after the first, padded to 16, then a 128-byte
+// piece row per object after the first.
+static constexpr uint64_t HeaderBytes = 128, LaunchBytes = 192, SlotBytes = 32,
                           RowBytes = 32, PieceRowBytes = 128;
 static constexpr uint64_t SlotsAt = HeaderBytes + LaunchBytes;
 static constexpr uint64_t PoolAt =
