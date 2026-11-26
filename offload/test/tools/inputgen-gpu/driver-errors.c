@@ -70,7 +70,7 @@
 // Every thread shares the one argument object, so four threads fit a pool of two
 // objects.
 // FOUR-THREADS: serialized input
-// REPLAY-POOL: its objects need a pool of 1040 bytes, more than the largest pool, 16 bytes; raise --max-pool-bytes
+// REPLAY-POOL: its objects need a pool of 32 bytes, more than the largest pool, 16 bytes; raise --max-pool-bytes
 // REPLAY-THOUSAND: replay result[0] = 1000
 // HELP: --object-bytes=<ulong> {{.*}}largest pool shared out among twice the most objects a run needed, at least 16, but with objects no smaller than any access needed
 // The largest pool holds the arguments' object of 1024 bytes and nothing

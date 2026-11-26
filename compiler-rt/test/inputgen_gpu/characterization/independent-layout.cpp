@@ -28,7 +28,7 @@ int main(int, char **Argv) {
   // object 0, which every thread shares, then each object takes ObjectBytes,
   // in the order its pointer is first loaded. A replay's pool holds the
   // recorded objects only: object 0 in 16 bytes for its 8 bytes of arguments,
-  // then each object at ObjectBytes.
+  // then each object at its recorded capacity.
   for (uint64_t ObjectBytes : {16, 48, 128}) {
     for (uint32_t Slots : {1, 2, 5, 7}) {
       auto Multi =
@@ -64,8 +64,11 @@ int main(int, char **Argv) {
       assert(Results.value()[0].Kind == ResultKind::Integer);
       assert(Results.value()[0].ResultBits[0] == 0xfedcba9876543210ULL);
       assert(!writeGenerationRecord(Argv[1], F));
+      // A replay packs each object at its recorded capacity (version 19): 16
+      // for an object the run touched only at its 8-byte pointer field, all
+      // ObjectBytes for the last, whose last byte it read.
       auto R = createReplayFactory(Argv[1]);
-      uint64_t Recorded = 16 + (Slots - 1) * ObjectBytes;
+      uint64_t Recorded = Slots == 1 ? 16 : 16 + 16 * (Slots - 2) + ObjectBytes;
       assert(R && R.value().size() == poolAt(1, Slots) + 3 * Recorded);
       Factory Replay = std::move(R).value();
       Object = static_cast<char *>(__ig_prepare_thread(Replay.data(), 8));
@@ -75,8 +78,7 @@ int main(int, char **Argv) {
         Object = *static_cast<char **>(
             __ig_pre_load(Object, 0, 8, 8, 4, INT64_MIN, INT64_MAX));
         assert(realAddress(Object) == reinterpret_cast<char *>(Replay.data()) +
-                                          poolAt(1, Slots) + 16 +
-                                          (I - 1) * ObjectBytes);
+                                          poolAt(1, Slots) + 16 + (I - 1) * 16);
       }
       Last = Object + (Slots == 1 ? 8 : ObjectBytes) - 1;
       assert(*static_cast<unsigned char *>(__ig_pre_load(

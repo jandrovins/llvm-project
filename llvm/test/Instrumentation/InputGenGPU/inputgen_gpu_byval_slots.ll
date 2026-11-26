@@ -7,7 +7,9 @@
 ; its slot's offset (a multiple of 16) and its size; __ig_entry hands it to
 ; the runtime first, and the host reads it to reserve the slots. The entry
 ; function loses byval and gets the token. The replay image keeps byval, so
-; the call itself copies, and has no table.
+; the call itself copies; it carries the same table as data, with the count
+; @__ig_byval_count, for the host to check a record against before a native
+; replay, and hands the runtime nothing.
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --implicit-check-not=warning:
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %s 2>&1 | FileCheck %s --check-prefix=REPLAY --implicit-check-not=warning:
 
@@ -22,9 +24,11 @@
 ; CHECK-NOT: alloca
 ; CHECK: call i32 @entry(ptr %a, i32 %n, ptr %b)
 
-; REPLAY-NOT: __ig_byval_slots
+; REPLAY: @__ig_byval_slots = protected constant [2 x { i64, i64, i64 }] [{ i64, i64, i64 } { i64 0, i64 0, i64 16 }, { i64, i64, i64 } { i64 16, i64 16, i64 3 }], align 8
+; REPLAY: @__ig_byval_count = protected constant i32 2, align 8
+; REPLAY-NOT: __ig_set_byval_slots
 ; REPLAY: define i32 @entry(ptr byval(%pair) align 8 %a, i32 %n, ptr byval([3 x i8]) align 1 %b)
-; REPLAY-NOT: __ig_byval_slots
+; REPLAY-NOT: __ig_set_byval_slots
 
 %pair = type { i32, ptr }
 

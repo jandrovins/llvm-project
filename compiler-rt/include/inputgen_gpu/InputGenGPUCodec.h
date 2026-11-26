@@ -220,6 +220,8 @@ struct ObjectRelation {
   uint32_t FieldOffset = 0;
   uint32_t Target = 0;
   uint32_t TargetOffset = 0;
+  // The INPUTGEN_GPU_VALUE_* pointer kind the field was first read as.
+  uint32_t Kind = 0;
 };
 // One piece of an object: the object's offsets [Start, Start + Bytes), at
 // PoolAt in each of the pool's regions.
@@ -235,14 +237,30 @@ struct ObjectLayout {
   // Each object's pieces, in offset order, as checked when the layout was
   // read: what the digests read, whatever the factory's bytes say since.
   std::vector<std::vector<ObjectPiece>> Pieces;
+  // The bytes of each object a digest covers, the same in every mode: object
+  // zero's argument bytes, and every other object's recorded capacity (see
+  // InputGenGPUInputFileHeader).
+  std::vector<uint64_t> Spans;
 };
 // Read before a replay's launch, whose program may overwrite the table, or
 // after a generation, from the table the runtime filled.
 Result<ObjectLayout> describeObjects(const Factory &Value);
 
+// Whether a native replay of a record with the objects of Layout can run on a
+// replay image whose by-value arguments are the Count entries of Table, the
+// bytes of its "__ig_byval_slots" (empty for none): the image copies each
+// struct whole from the object its argument's pointer field names, with no
+// callback to check it, so each argument needs a by-value relation of the
+// record at its offset in the arguments, to offset 0 of an object that holds
+// the whole struct; and the record may have no by-value relation the image
+// does not take.
+Error checkNativeByValues(const ObjectLayout &Layout,
+                          const std::vector<uint8_t> &Table, uint32_t Count);
+
 // One object's final bytes: its path from the arguments ("args", then
 // "+<field offset>" for each relation from them, "#<id>" for an object no
-// path reaches) and an FNV-1a digest of its data, leaving out the 8 bytes of
+// path reaches) and an FNV-1a digest of its data up to its span, leaving out
+// the 8 bytes of
 // each recorded pointer field it owns, which hold a token in the generate
 // image and an address in native replay. In breadth-first order from the
 // arguments, fields by offset, so the order follows the paths, not the ids.

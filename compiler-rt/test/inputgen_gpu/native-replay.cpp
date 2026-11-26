@@ -40,13 +40,19 @@ static constexpr uint64_t PoolAt =
      ~uint64_t(15)) +
     PieceRowBytes * (Slots - 1);
 // A generation's pool is by default 16 objects; a replay's holds exactly the
-// recorded objects: object 0 in 16 bytes for its 8 bytes of arguments, then
-// every other object at its 64 bytes.
+// recorded objects, packed: object 0 in 16 bytes for its 8 bytes of
+// arguments, then every other object at its recorded capacity, the end of its
+// last byte the run decided, rounded up to 16: the root's fields reach 48,
+// every other object's bytes 16 (version 19).
 static constexpr uint64_t GeneratedPoolBytes = 16 * ObjectBytes;
-static constexpr uint64_t ReplayPoolBytes = 16 + (Slots - 1) * ObjectBytes;
+static constexpr uint64_t Capacities[Slots] = {16, 48, 16, 16, 16, 16, 16};
+static constexpr uint64_t ReplayPoolBytes = 16 + 48 + 5 * 16;
 
 static uint64_t objectAt(unsigned Object) {
-  return PoolAt + (Object ? 16 + (Object - 1) * ObjectBytes : 0);
+  uint64_t At = PoolAt;
+  for (unsigned I = 0; I < Object; ++I)
+    At += Capacities[I];
+  return At;
 }
 
 // How the program reaches memory: through the callbacks, as the generate image

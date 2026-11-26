@@ -11,7 +11,8 @@
 //   05  and leaves 5.
 // Replay repeats it, at -O0 and -O2. Another seed and the default range give
 // values replay must repeat exactly. A companion entry doing one more atomic on
-// a field the recording never read is error 4 when replaying that record.
+// a field past every byte the recording decided is error 3 when replaying that
+// record, whose object holds only the 16 bytes it decided.
 //
 // RUN: %inputgen-gpu-build atomics -O2 %s %t
 // RUN: %inputgen-gpu generate %t.generate --int-min=7 --int-max=7 --inputgen-data=%t.record | FileCheck %s --check-prefix=GEN
@@ -33,7 +34,7 @@
 //
 // GEN: {{^}}result[0] = 71001200007070405{{$}}
 // REP: {{^}}replay result[0] = 71001200007070405{{$}}
-// UNRECORDED: device GPU thread 0 reported InputGen factory error 4
+// UNRECORDED: device GPU thread 0 reported InputGen factory error 3
 
 long atomics(int *P) {
   int Old = __atomic_fetch_add(&P[0], 3, __ATOMIC_RELAXED);

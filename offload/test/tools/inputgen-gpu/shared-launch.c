@@ -26,7 +26,7 @@
 // CHECK-NEXT: {{^}}object args = 0x{{[0-9a-f]+}}{{$}}
 // CHECK-NEXT: {{^}}object args+0 = 0x{{[0-9a-f]+}}{{$}}
 // CHECK-NEXT: {{^}}object args+8 = 0x9b9912bdad0fb257{{$}}
-// CHECK-NEXT: {{^}}object args+16 = 0xa9e956ef6ed0af5a{{$}}
+// CHECK-NEXT: {{^}}object args+16 = 0xc20fc99aaa8955da{{$}}
 
 #include "apps/gpu-thread-id.h"
 

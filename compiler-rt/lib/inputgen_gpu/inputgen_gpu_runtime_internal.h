@@ -430,14 +430,18 @@ static inline int inputgenGPUDecodePointer(uint64_t Value, uint64_t *Id,
 
 // Begins the on-disk input record and fixes replay-compatible geometry. The
 // first ObjectCount - 1 rows of the object table follow, with Live, Key and
-// Reserved zero. Then, for each object in id order, its recorded extent (a
-// uint64_t, a multiple of 16: the end of its last INPUT or WRITTEN byte,
-// rounded up, or 0), and that many bytes of data and then of mask, each input
-// or written-first byte with its mask and saved value, every other byte zero.
-// A record never holds an address or a place.
+// Reserved zero. Then, for each object in id order, two uint64_t, multiples of
+// 16: its capacity, the bytes a replay gives it, and its recorded extent, the
+// end of its last INPUT or WRITTEN byte, rounded up, or 0; then that many bytes
+// of data and then of mask, each input or written-first byte with its mask and
+// saved value, every other byte zero. Object zero's capacity is its argument
+// reservation (inputgenGPUArgumentReservation); a by-value object's is the
+// whole object the generation made for its struct; any other object's is the
+// end of its last byte the run decided, of any state (a pointer field too),
+// rounded up, and at least 16. A record never holds an address or a place.
 typedef struct InputGenGPUInputFileHeader {
   uint64_t Magic;
-  uint64_t ObjectBytes;
+  uint64_t Unused;
   uint32_t Version;
   uint32_t NumTeams[3];
   uint32_t NumThreads[3];

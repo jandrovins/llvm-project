@@ -22,19 +22,19 @@
 ; RUN: FileCheck %s --check-prefixes=REPLAY,REPLAY-AMDGPU < %t.amdgpu.ll
 ; RUN: llvm-extract --delete --rfunc='^(__ig_(replay_setup|replay_entry|write_pointer_fields|prepare_replay|store_replay_result)|find_slice[.]?1)$' -S %t.amdgpu.ll | opt -passes=strip-dead-prototypes -S -o %t.amdgpu.stripped.ll
 ; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' %t.amdgpu.original.ll > %t.amdgpu.expected
-; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' %t.amdgpu.stripped.ll | diff %t.amdgpu.expected -
+; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' -e '/^@__ig_byval_count = /d' -e '/^@__ig_byval_slots = /d' %t.amdgpu.stripped.ll | diff %t.amdgpu.expected -
 ;
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%S/runtimes/inputgen_gpu_replay_rt.ll -inputgen-gpu-entry-function=vvv_foo -S %s -o %t.nvptx.ll 2>&1 | FileCheck %s --allow-empty --check-prefix=QUIET
 ; RUN: FileCheck %s --check-prefixes=REPLAY,REPLAY-NVPTX < %t.nvptx.ll
 ; RUN: llvm-extract --delete --rfunc='^(__ig_(replay_setup|replay_entry|write_pointer_fields|prepare_replay|store_replay_result)|find_slice[.]?1)$' -S %t.nvptx.ll | opt -passes=strip-dead-prototypes -S -o %t.nvptx.stripped.ll
 ; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' %t.nvptx.original.ll > %t.nvptx.expected
-; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' %t.nvptx.stripped.ll | diff %t.nvptx.expected -
+; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' -e '/^@__ig_byval_count = /d' -e '/^@__ig_byval_slots = /d' %t.nvptx.stripped.ll | diff %t.nvptx.expected -
 ;
 ; Without a runtime the kernels' functions stay declared, and the rest holds.
-; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=vvv_foo -S %s | llvm-extract --delete --rfunc='^(__ig_(replay_setup|replay_entry|write_pointer_fields|prepare_replay|store_replay_result)|find_slice[.]?1)$' -S | opt -passes=strip-dead-prototypes -S | sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' | diff %t.nvptx.expected -
+; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-entry-function=vvv_foo -S %s | llvm-extract --delete --rfunc='^(__ig_(replay_setup|replay_entry|write_pointer_fields|prepare_replay|store_replay_result)|find_slice[.]?1)$' -S | opt -passes=strip-dead-prototypes -S | sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' -e '/^@__ig_byval_count = /d' -e '/^@__ig_byval_slots = /d' | diff %t.nvptx.expected -
 ;
 ; The comparison would notice a change: one dropped parameter attribute.
-; RUN: sed -e 's/ptr noalias readonly captures(none) %in/ptr readonly captures(none) %in/' %t.nvptx.stripped.ll | sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' | not diff %t.nvptx.expected -
+; RUN: sed -e 's/ptr noalias readonly captures(none) %in/ptr readonly captures(none) %in/' %t.nvptx.stripped.ll | sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' -e '/^@__ig_byval_count = /d' -e '/^@__ig_byval_slots = /d' | not diff %t.nvptx.expected -
 ;
 ; The generate kind changes each of these constructs.
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -data-layout=e-p:64:64-p5:32:32-i64:64-n32:64-A5 -passes=inputgen-gpu -inputgen-gpu-entry-function=vvv_foo -S %s 2>&1 | FileCheck %s --check-prefix=GENERATE

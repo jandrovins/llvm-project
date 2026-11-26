@@ -34,21 +34,23 @@ static void put(Bytes &B, uint64_t Value, unsigned Size) {
     B.push_back(char(Value >> (8 * I)));
 }
 
-// One recorded object: its extent, then that many bytes of data and of mask,
-// where Runs gives each stretch of recorded bytes as {offset, bytes, mask}.
-// Bytes that are not recorded are zero in both.
+// One recorded object: its capacity and its extent, then that many bytes of
+// data and of mask, where Runs gives each stretch of recorded bytes as
+// {offset, bytes, mask}. Bytes that are not recorded are zero in both.
 struct Run {
   unsigned Offset;
   Bytes Data;
   char Mask;
 };
-static Bytes object(size_t Extent, std::initializer_list<Run> Runs) {
+static Bytes object(size_t Capacity, size_t Extent,
+                    std::initializer_list<Run> Runs) {
   Bytes Data(Extent, '\0'), Mask(Extent, '\0');
   for (const Run &R : Runs) {
     Data.replace(R.Offset, R.Data.size(), R.Data);
     Mask.replace(R.Offset, R.Data.size(), R.Data.size(), R.Mask);
   }
   Bytes B;
+  put(B, Capacity, 8);
   put(B, Extent, 8);
   return B + Data + Mask;
 }
@@ -62,7 +64,7 @@ static constexpr uint64_t Object1Double = 0x4002000000000000; // 2.25
 static Bytes expectedRecord() {
   Bytes B;
   put(B, 0x494750554F424A31ULL, 8); // Magic.
-  put(B, 64, 8);                    // ObjectBytes.
+  put(B, 0, 8);                     // Unused.
   // Version, teams in X, Y and Z, threads in X, Y and Z, objects.
   for (uint32_t V : {19, 1, 1, 1, 2, 1, 1, 2})
     put(B, V, 4);
@@ -79,15 +81,16 @@ static Bytes expectedRecord() {
   for (uint32_t V : {0, 0, 1, 0, 4, 0, 0, 0})
     put(B, V, 4);
   // Object 0: seed 5 and integers -3 to 20 give 0 and 14 at 8..13, read as
-  // input; its extent is 16.
-  B += object(16, {{8, Bytes("\0\0\0\0\x0e\0", 6), 1}});
+  // input; its capacity is the reservation of its 16 argument bytes, and its
+  // extent 16.
+  B += object(16, 16, {{8, Bytes("\0\0\0\0\x0e\0", 6), 1}});
   // Object 1: the input at 0 (later overwritten keeps its first value), the
   // bytes at 8..11 written first (initial value 0, mask 3), and a double at
-  // 16; its extent is 32.
+  // 16; its last decided byte is 23, so its capacity and extent are 32.
   Bytes Value(4, '\0'), Double(8, '\0');
   std::memcpy(&Value[0], &Object1Value, 4);
   std::memcpy(&Double[0], &Object1Double, 8);
-  B += object(32, {{0, Value, 1},
+  B += object(32, 32, {{0, Value, 1},
                    {8, Bytes("\0\0\0\0", 4), 3},
                    {16, Double, 1}});
   return B;
@@ -95,7 +98,7 @@ static Bytes expectedRecord() {
 
 // Offsets of fields in expectedRecord().
 enum : size_t {
-  ObjectBytesAt = 8,
+  UnusedAt = 8,
   VersionAt = 16,
   NumTeamsAt = 20,
   NumThreadsAt = 32,
@@ -115,13 +118,15 @@ enum : size_t {
   LiveAt = OwnerAt + 20,
   KeyAt = OwnerAt + 24,
   RowReservedAt = OwnerAt + 28,
-  Object0ExtentAt = 136,
-  Object0At = 144,
-  Object0MaskAt = 160,
-  Object1ExtentAt = 176,
-  Object1At = 184,
-  Object1MaskAt = 216,
-  RecordSize = 248,
+  Object0CapacityAt = 136,
+  Object0ExtentAt = 144,
+  Object0At = 152,
+  Object0MaskAt = 168,
+  Object1CapacityAt = 184,
+  Object1ExtentAt = 192,
+  Object1At = 200,
+  Object1MaskAt = 232,
+  RecordSize = 264,
 };
 
 static std::string Path;
@@ -181,14 +186,16 @@ static void checkReplayFactory() {
   auto R = createReplayFactory(Path);
   assert(R);
   Factory F = std::move(R).value();
+  // A replay adds no object; its first capacity is the arguments'
+  // reservation.
   assert(F.Config.NumTeamsX == 1 && F.Config.NumThreadsX == 2 &&
-         F.Config.ObjectBytes == 64 && F.Config.MaxObjects == 2 &&
+         F.Config.ObjectBytes == 16 && F.Config.MaxObjects == 2 &&
          F.Config.Seed == 5 && F.Config.IntMin == -3 && F.Config.IntMax == 20);
   const InputGenGPUFactoryHeader *Header = header(F);
   assert(Header->Mode == INPUTGEN_MODE_REPLAY && Header->NumGPUThreads == 2);
   // The replay's pool holds the recorded objects and nothing more: object 0
-  // in 16 bytes for its 16 bytes of arguments, object 1 in 64.
-  assert(Header->PoolBytes == 80 && Header->ArgumentReservation == 16);
+  // in 16 bytes for its 16 bytes of arguments, object 1 in its capacity, 32.
+  assert(Header->PoolBytes == 48 && Header->ArgumentReservation == 16);
   assert(objectCount(F) == 2 && launchState(F)->ArgumentBytes == 16 &&
          launchError(F) == 0);
   const InputGenGPUFactoryPointerRelation *Row = relations(F);
@@ -197,15 +204,15 @@ static void checkReplayFactory() {
          Row->ValueKind == INPUTGEN_GPU_VALUE_POINTER && !Row->Live);
   const uint8_t *Object0 = objectData(F, 0);
   for (int I = 0; I < 16; ++I)
-    assert(Object0[80 + I] == (I >= 8 && I < 14 ? INPUTGEN_GPU_BYTE_INPUT : 0));
+    assert(Object0[48 + I] == (I >= 8 && I < 14 ? INPUTGEN_GPU_BYTE_INPUT : 0));
   assert(Object0[8] == 0 && Object0[12] == 14);
   const uint8_t *Object1 = objectData(F, 1);
   assert(Object1 == Object0 + 16);
   uint32_t Value;
   std::memcpy(&Value, Object1, 4);
-  assert(Value == Object1Value && Object1[80] == INPUTGEN_GPU_BYTE_INPUT);
-  assert(Object1[8] == 0 && Object1[80 + 8] == INPUTGEN_GPU_BYTE_WRITTEN);
-  assert(Object1[80 + 32] == 0);
+  assert(Value == Object1Value && Object1[48] == INPUTGEN_GPU_BYTE_INPUT);
+  assert(Object1[8] == 0 && Object1[48 + 8] == INPUTGEN_GPU_BYTE_WRITTEN);
+  assert(Object1[48 + 24] == 0);
 }
 
 // Replay fails when a thread could not prepare its slot, whatever the reason,
@@ -362,9 +369,9 @@ static void checkMalformed(const Bytes &Good) {
   // 2^30 threads fit 32 bits, but their result slots would take 32 GiB: the
   // larger of the largest pool and its default, 500 MiB, bounds them too.
   rejects(with32(with32(Good, NumTeamsAt, 0x4000), NumThreadsAt, 0x10000),
-          "bytes of result slots and object table, more than 524288000 bytes");
-  rejects(with32(Good, ObjectBytesAt, 7), Invalid);
-  rejects(with32(Good, ObjectBytesAt, 24), Invalid);
+          "bytes of result slots and object tables, more than 524288000 bytes");
+  // The header's old object size is unused and must be zero.
+  rejects(with32(Good, UnusedAt, 64), Invalid);
   rejects(with32(Good, ArgumentBytesAt, 72), Invalid);
   rejects(with32(Good, ObjectCountAt, 0), Invalid);
   rejects(with32(Good, ObjectCountAt, 3), Invalid);
@@ -375,9 +382,9 @@ static void checkMalformed(const Bytes &Good) {
   rejects(with32(Good, FieldAt, 9), Invalid);
   rejects(with32(Good, FieldAt, 17), Invalid);
   rejects(with32(Good, TargetAt, 2), Invalid);
-  rejects(with32(Good, TargetOffsetAt, 65), Invalid);
+  rejects(with32(Good, TargetOffsetAt, 33), Invalid);
   assert(accepted(with32(Good, FieldAt, 8)));
-  assert(accepted(with32(Good, TargetOffsetAt, 64)));
+  assert(accepted(with32(Good, TargetOffsetAt, 32)));
   for (uint32_t Kind : {0, 1, 3, 6, 0x104})
     rejects(with32(Good, KindAt, Kind), Invalid);
   assert(accepted(with32(Good, KindAt, 5)));
@@ -391,12 +398,29 @@ static void checkMalformed(const Bytes &Good) {
   // A relation back to object 0 is accepted, leaving object 1 no relation.
   assert(accepted(with32(Good, TargetAt, 0)));
 
+  // Capacities: object 0's must be its arguments' reservation; another
+  // object's a nonzero multiple of 16, no smaller than its extent, and no
+  // larger than a token reaches, whatever the largest pool.
+  rejects(with32(Good, Object0CapacityAt, 32), Invalid);
+  rejects(with32(Good, Object1CapacityAt, 0), Invalid);
+  rejects(with32(Good, Object1CapacityAt, 17), Invalid);
+  rejects(with32(Good, Object1CapacityAt, 40), Invalid);
+  rejects(with32(Good, Object1CapacityAt, 16), Invalid);
+  assert(accepted(with32(Good, Object1CapacityAt, 48)));
+  {
+    std::string Sparse = Path + ".sparse";
+    writeFile(Sparse, with64(Good, Object1CapacityAt, int64_t(1) << 32));
+    auto R = createReplayFactory(Sparse, (uint64_t(1) << 32) + 16);
+    assert(!R && R.error().message().find(Invalid) != std::string::npos);
+  }
+
   // Objects: extents that are not multiples of 16, past object 0's
   // reservation or an object's capacity; input past the argument bytes; mask
   // states a record never holds; data where nothing is recorded.
   rejects(with32(Good, Object0ExtentAt, 8), Invalid);
   rejects(with32(Good, Object0ExtentAt, 32), Invalid);
   rejects(with32(Good, Object1ExtentAt, 80), Invalid);
+  rejects(with32(Good, Object1ExtentAt, 48), Invalid);
   rejects(with32(Good, ArgumentBytesAt, 12), Invalid);
   for (char Mask : {char(INPUTGEN_GPU_BYTE_NOT_INPUT), char(4)}) {
     Bytes Bad = Good;
@@ -416,7 +440,8 @@ static void checkMalformed(const Bytes &Good) {
   // An extent ending on a block with nothing recorded is not one the writer
   // writes.
   {
-    Bytes Padded = with32(Good, Object1ExtentAt, 48);
+    Bytes Padded =
+        with32(with32(Good, Object1CapacityAt, 48), Object1ExtentAt, 48);
     Padded.insert(Object1MaskAt + 32, Bytes(16, '\0'));
     Padded.insert(Object1At + 32, Bytes(16, '\0'));
     rejects(Padded, Invalid);
@@ -433,16 +458,18 @@ static void checkMalformed(const Bytes &Good) {
          Directory.error().message() == "failed to read InputGen data");
 
   // What a record may make a replay allocate: the recorded objects' pool, at
-  // most the replay's largest pool, whatever the file's size. A record of
-  // many threads is no larger than one of a few.
+  // most the replay's largest pool, whatever the file's size, even when each
+  // object's capacity fits it alone. A record of many threads is no larger
+  // than one of a few.
   writeFile(Name, Good);
-  auto Small = createReplayFactory(Name, 64);
+  auto Small = createReplayFactory(Name, 32);
   assert(!Small && Small.error().message().find(
-                       "its objects need a pool of 80 bytes, more than the "
-                       "largest pool, 64 bytes; raise --max-pool-bytes") !=
+                       "its objects need a pool of 48 bytes, more than the "
+                       "largest pool, 32 bytes; raise --max-pool-bytes") !=
                        std::string::npos);
-  assert(createReplayFactory(Name, 80));
-  rejects(with64(Good, ObjectBytesAt, 0xfffffff0), "raise --max-pool-bytes");
+  assert(createReplayFactory(Name, 48));
+  rejects(with64(Good, Object1CapacityAt, 0xfffffff0),
+          "raise --max-pool-bytes");
   assert(accepted(
       with32(with32(Good, NumTeamsAt, 256), NumThreadsAt, 1024)));
 }
@@ -458,10 +485,10 @@ static void checkShortArguments() {
   std::string Name = Path + ".short";
   assert(!writeGenerationRecord(Name, F));
   Bytes B = readFile(Name);
-  // No row: object 0's extent follows the 104-byte header.
-  uint64_t Extent;
-  std::memcpy(&Extent, &B[104], 8);
-  assert(Extent == 16 && createReplayFactory(Name));
+  // No row: object 0's capacity and extent follow the 104-byte header.
+  uint64_t Sizes[2];
+  std::memcpy(Sizes, &B[104], 16);
+  assert(Sizes[0] == 16 && Sizes[1] == 16 && createReplayFactory(Name));
 }
 
 // What the program's own code can start from, with no callbacks to check it:
@@ -483,14 +510,18 @@ static void checkNativeRecords(const Bytes &Good) {
   assert(!Native(with32(Good, FieldAt, 8)));
   assert(!Native(with32(Good, FieldAt, 1)));
   // A record of three objects with a second row {Owner, Field} -> object 2,
-  // first read as a global pointer; object 2 has nothing recorded.
+  // first read as a global pointer; object 1 has a capacity of 48, and
+  // object 2 one of 16 with nothing recorded.
   auto Pair = [&](uint32_t Owner, uint32_t Field) {
-    Bytes B = with32(Good, ObjectCountAt, 3);
+    Bytes B = with32(with32(Good, Object1CapacityAt, 48), ObjectCountAt, 3);
     Bytes Row;
     for (uint32_t V : {Owner, Field, 2u, 0u, 5u, 0u, 0u, 0u})
       put(Row, V, 4);
-    B.insert(Object0ExtentAt, Row);
-    return B + Bytes(8, '\0');
+    B.insert(Object0CapacityAt, Row);
+    Bytes Object2;
+    put(Object2, 16, 8);
+    put(Object2, 0, 8);
+    return B + Object2;
   };
   assert(Native(Pair(1, 24)));
   assert(Native(Pair(1, 32)));
@@ -582,7 +613,7 @@ static void checkGlobals() {
   put(Tail, 3, 4);
   put(Tail, 4, 4);
   Tail += Bytes("Bee\0\0\0\0\0", 8) + Bytes("abcdefghi\0\0\0\0\0\0\0", 16);
-  assert(B.size() == 104 + 32 + 2 * 8 + Tail.size() &&
+  assert(B.size() == 104 + 32 + 2 * 16 + Tail.size() &&
          B.substr(B.size() - Tail.size()) == Tail);
   auto R = createReplayFactory(Name);
   assert(R && R.value().Globals.size() == 2 &&

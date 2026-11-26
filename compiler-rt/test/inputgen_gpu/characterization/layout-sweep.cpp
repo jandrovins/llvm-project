@@ -23,7 +23,8 @@ static unsigned Team, Thread;
 extern "C" unsigned inputgen_test_team() { return Team; }
 extern "C" unsigned inputgen_test_thread() { return Thread; }
 
-static void checkLaunch(Factory &F) {
+// ObjectBytes is the generation's, which a replay of its record does not keep.
+static void checkLaunch(Factory &F, uint64_t ObjectBytes) {
   const auto &C = F.Config;
   // The launch state and the pool start 16-byte aligned (version 17): the
   // header, the launch state, a result slot per thread and a table row per
@@ -32,7 +33,9 @@ static void checkLaunch(Factory &F) {
   // ObjectBytes for object 0, which every thread shares; the other objects
   // follow in the order their pointers are first loaded. A replay's pool holds
   // exactly the recorded objects: object 0 in 16 bytes for its 8 bytes of
-  // arguments, then each other object at ObjectBytes.
+  // arguments, then each other object at its recorded capacity (version 19):
+  // 16 for one the run touched only at its pointer field, ObjectBytes for the
+  // last when each thread wrote a byte of it, 16 when none did.
   const unsigned Count = C.NumTeamsX * C.NumThreadsX;
   const uint32_t N = C.MaxObjects;
   const uint64_t SlotsAt = ((sizeof(InputGenGPUFactoryHeader) + 15) & ~15ull) +
@@ -45,21 +48,24 @@ static void checkLaunch(Factory &F) {
       (N - 1) * sizeof(InputGenGPUObjectPieces);
   const bool Replay = reinterpret_cast<InputGenGPUFactoryHeader *>(F.data())
                           ->Mode == INPUTGEN_MODE_REPLAY;
+  // Each thread writes its own byte of the last object, counted from its end,
+  // when the object has room for one per thread.
+  const bool Own = Count <= (N == 1 ? 8 : ObjectBytes);
+  const uint64_t LastCapacity = Own ? ObjectBytes : 16;
   const uint64_t PoolBytes =
-      Replay ? 16 + (N - 1) * C.ObjectBytes : 16 * C.ObjectBytes;
+      Replay ? (N == 1 ? 16 : 16 + (N - 2) * 16 + LastCapacity)
+             : 16 * ObjectBytes;
   assert(C.PoolBytes == PoolBytes);
   // Where object J starts in the pool.
   auto Place = [&](uint64_t J) -> uint64_t {
     if (Replay)
-      return J ? 16 + (J - 1) * C.ObjectBytes : 0;
-    return J * C.ObjectBytes;
+      return J ? 16 + (J - 1) * 16 : 0;
+    return J * ObjectBytes;
   };
   uint8_t *const Pool = F.data() + PoolAt;
   assert(F.size() == PoolAt + 3 * PoolBytes);
-  // Each thread writes its own byte of the last object, counted from its end,
-  // when the object has room for one per thread.
-  const uint64_t LastBytes = N == 1 ? 8 : C.ObjectBytes;
-  const bool Own = Count <= LastBytes;
+  const uint64_t LastBytes =
+      N == 1 ? 8 : (Replay ? LastCapacity : ObjectBytes);
   std::vector<uint8_t *> Mine;
   for (unsigned I = 0; I < Count; ++I) {
     Team = I / C.NumThreadsX;
@@ -125,12 +131,12 @@ int main(int, char **Argv) {
               {Teams, Threads, ObjectBytes, Slots, /*Seed=*/0});
           assert(G);
           Factory F = std::move(G).value();
-          checkLaunch(F);
+          checkLaunch(F, ObjectBytes);
           assert(!writeGenerationRecord(Argv[1], F));
           auto R = createReplayFactory(Argv[1]);
           assert(R);
           Factory Replay = std::move(R).value();
-          checkLaunch(Replay);
+          checkLaunch(Replay, ObjectBytes);
         }
 
   // Invalid geometry must be rejected before attempting a large allocation.

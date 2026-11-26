@@ -56,6 +56,8 @@ constexpr StringLiteral GlobalLayoutName = "__ig_global_layout";
 // The generate image's by-value slot table, INPUTGEN_GPU_BYVAL_SLOTS_NAME in
 // the runtime.
 constexpr StringLiteral ByValSlotsName = "__ig_byval_slots";
+// How many by-value arguments the replay image takes, which it always holds.
+constexpr StringLiteral ByValCountName = "__ig_byval_count";
 // Both images' copy of the entry function's name, NUL-terminated.
 constexpr StringLiteral EntryNameGlobalName = "__ig_entry_name";
 
@@ -421,6 +423,29 @@ int runInputGenGPU() {
       return fail("failed to find kernel '" + Name + "' in image '" +
                       ImageFilename + "'",
                   Result);
+    }
+    // The program's own code copies each by-value struct from the object the
+    // record gives it, so the record must give it one large enough.
+    if (IsNativeReplay) {
+      auto CountOrErr = readSymbol(Program, Device, ByValCountName);
+      if (!CountOrErr || CountOrErr.value().size() != sizeof(uint32_t))
+        return fail("failed to read the by-value argument count '" +
+                    ByValCountName + "' of image '" + ImageFilename + "'" +
+                    (CountOrErr ? "" : ": " + CountOrErr.error().message()));
+      uint32_t Count;
+      std::memcpy(&Count, CountOrErr.value().data(), sizeof(Count));
+      std::vector<uint8_t> Table;
+      if (Count) {
+        auto TableOrErr = readSymbol(Program, Device, ByValSlotsName);
+        if (!TableOrErr)
+          return fail("failed to read the by-value table '" + ByValSlotsName +
+                      "' of image '" + ImageFilename +
+                      "': " + TableOrErr.error().message());
+        Table = std::move(TableOrErr).value();
+      }
+      if (inputgen_gpu::Error Failure =
+              inputgen_gpu::checkNativeByValues(*Objects, Table, Count))
+        return fail(Failure.message());
     }
     if (TimeKernelsOpt && EntryName.empty()) {
       auto NameOrErr = readSymbol(Program, Device, EntryNameGlobalName);

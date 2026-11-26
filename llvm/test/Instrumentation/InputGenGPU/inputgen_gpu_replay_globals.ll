@@ -13,7 +13,7 @@
 ; RUN: FileCheck %s --check-prefix=REPLAY < %t.replay.ll
 ; RUN: llvm-extract --delete --rfunc='^(__ig_.*|find_slice.*)$' -S %t.replay.ll | opt -passes=strip-dead-prototypes -S -o %t.stripped.ll
 ; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' %t.original.ll > %t.expected
-; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' %t.stripped.ll | diff %t.expected -
+; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' -e '/^@__ig_byval_count = /d' -e '/^@__ig_byval_slots = /d' %t.stripped.ll | diff %t.expected -
 ; RUN: opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %s | FileCheck %s --check-prefix=GENERATE
 ; RUN: opt -mtriple=amdgcn-amd-amdhsa -passes=inputgen-gpu,verify -inputgen-gpu-entry-function=entry -S %s | FileCheck %s --check-prefix=GENERATE-AMDGPU
 ;

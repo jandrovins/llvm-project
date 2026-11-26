@@ -389,6 +389,40 @@ bool hasValidRelations(const InputGenGPUFactoryPointerRelation *Relations,
   return true;
 }
 
+// The capacity a record gives each object of a launch (see
+// InputGenGPUInputFileHeader): object zero the reservation of its arguments; a replay's other
+// objects what their record gave them; a generation's by-value object the
+// whole object made for its struct, and any other object the end of its last
+// decided byte, of any state, rounded up to 16 and at least 16.
+std::vector<uint64_t>
+recordedCapacities(const Factory &Value, const std::vector<Pieces> &Objects) {
+  if (Value.Mode == INPUTGEN_MODE_REPLAY)
+    return Value.Capacities;
+  std::vector<uint64_t> Capacities(Objects.size());
+  Capacities[0] =
+      inputgenGPUArgumentReservation(launchStateOf(Value).ArgumentBytes);
+  std::vector<bool> ByValue(Objects.size());
+  const InputGenGPUFactoryPointerRelation *Relations = tableOf(Value);
+  for (size_t I = 0; I + 1 < Objects.size(); ++I)
+    if (Relations[I].ValueKind == INPUTGEN_GPU_VALUE_BYVAL_POINTER)
+      ByValue[Relations[I].TargetObject] = true;
+  const uint8_t *Masks =
+      Value.data() + poolOffset(Value.Config) + Value.Config.PoolBytes;
+  for (size_t K = 1; K < Objects.size(); ++K) {
+    if (ByValue[K]) {
+      Capacities[K] = capacityOf(Objects[K]);
+      continue;
+    }
+    uint64_t End = 0;
+    for (const Piece &P : Objects[K])
+      for (uint64_t I = 0; I < P.Bytes; ++I)
+        if (Masks[P.PoolAt + I] != INPUTGEN_GPU_BYTE_UNSEEN)
+          End = std::max(End, P.Start + I + 1);
+    Capacities[K] = std::max<uint64_t>(16, align16(End));
+  }
+  return Capacities;
+}
+
 // The objects of Value's launch, as the host may trust them: its piece table
 // and relations checked against its configuration.
 Result<std::vector<Pieces>> trustedObjects(const Factory &Value) {
@@ -500,9 +534,9 @@ Result<Factory> createReplayFactory(const std::string &Filename,
   std::memcpy(&Header, Buffer.data(), sizeof(Header));
   if (Header.Magic != INPUTGEN_GPU_INPUT_MAGIC ||
       Header.Version != INPUTGEN_GPU_FACTORY_VERSION || Header.Reserved ||
-      Header.GlobalCount > MaxGlobals || !Header.ObjectCount ||
+      Header.Unused || Header.GlobalCount > MaxGlobals || !Header.ObjectCount ||
       Header.ObjectCount > INPUTGEN_GPU_MAX_OBJECTS ||
-      Header.ArgumentBytes > Header.ObjectBytes)
+      Header.ArgumentBytes > INPUTGEN_GPU_MAX_OBJECT_BYTES)
     return Invalid;
   FactoryConfig Config;
   Config.NumTeamsX = Header.NumTeams[0];
@@ -511,45 +545,19 @@ Result<Factory> createReplayFactory(const std::string &Filename,
   Config.NumThreadsX = Header.NumThreads[0];
   Config.NumThreadsY = Header.NumThreads[1];
   Config.NumThreadsZ = Header.NumThreads[2];
-  Config.ObjectBytes = Header.ObjectBytes;
+  // A replay adds no object, so it has no first capacity to give one; the
+  // arguments' reservation stands in for it, as the most argument bytes.
+  uint64_t Reservation = inputgenGPUArgumentReservation(Header.ArgumentBytes);
+  Config.ObjectBytes = Reservation;
   Config.MaxObjects = Header.ObjectCount;
   Config.Seed = Header.Seed;
   Config.IntMin = Header.IntMin;
   Config.IntMax = Header.IntMax;
   Config.FloatMin = Header.FloatMin;
   Config.FloatMax = Header.FloatMax;
-  // Replay never adds an object, so the pool is what the recorded ones take,
-  // which must not pass the replay's bound: a few bytes of a corrupt record
-  // must not make the host allocate more than it was allowed to.
-  uint64_t Reservation = inputgenGPUArgumentReservation(Header.ArgumentBytes);
-  if (!Config.ObjectBytes || Config.ObjectBytes % 16 ||
-      Config.ObjectBytes > INPUTGEN_GPU_MAX_OBJECT_BYTES)
-    return Invalid;
-  uint64_t Pool = Reservation + uint64_t(Header.ObjectCount - 1) *
-                                    Config.ObjectBytes;
-  if (Pool > MaxPoolBytes)
-    return Error("invalid InputGen data file '" + Filename +
-                 "': its objects need a pool of " + std::to_string(Pool) +
-                 " bytes, more than the largest pool, " +
-                 std::to_string(MaxPoolBytes) + " bytes; raise --max-pool-bytes");
-  Config.PoolBytes = Config.MaxPoolBytes = Pool;
-  if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
-      !isValidFloatRange(Config))
-    return Invalid;
-  // The result slots and the table grow with the recorded geometry, for which
-  // the record holds no bytes, so a few bytes of it could ask for gigabytes:
-  // they may take no more than the larger of the largest pool and its default.
-  uint64_t Slots =
-      inputgenGPUPoolOffset(numGPUThreads(Config), Config.MaxObjects);
-  uint64_t SlotLimit = std::max(MaxPoolBytes, DefaultMaxPoolBytes);
-  if (Slots > SlotLimit)
-    return Error("invalid InputGen data file '" + Filename +
-                 "': its launch needs " + std::to_string(Slots) +
-                 " bytes of result slots and object table, more than " +
-                 std::to_string(SlotLimit) + " bytes; raise --max-pool-bytes");
 
-  // The table's rows, then each object's recorded bytes: check every count
-  // against the file before anything is allocated.
+  // The table's rows, then each object's capacity, extent and recorded bytes:
+  // check every count against the file before anything is allocated.
   size_t At = sizeof(Header);
   uint64_t RowBytes = uint64_t(Header.ObjectCount - 1) *
                       sizeof(InputGenGPUFactoryPointerRelation);
@@ -561,27 +569,39 @@ Result<Factory> createReplayFactory(const std::string &Filename,
   for (const InputGenGPUFactoryPointerRelation &Row : Rows)
     if (Row.Live || Row.Key || Row.Reserved)
       return Invalid;
-  std::vector<uint64_t> Capacities(Header.ObjectCount, Config.ObjectBytes);
-  Capacities[0] = 0;
-  std::vector<Pieces> Placed =
-      packedObjects(Reservation, Header.ArgumentBytes, Capacities);
-  if (!hasValidRelations(Rows.data(), Header.ObjectCount, Placed))
-    return Invalid;
   struct Recorded {
     size_t At;
     uint64_t Bytes;
   };
   std::vector<Recorded> Objects;
+  std::vector<uint64_t> Capacities;
+  // Replay never adds an object, so the pool is what the recorded ones take,
+  // object zero's reservation and every other capacity, which must not pass
+  // the replay's bound: a few bytes of a corrupt record must not make the host
+  // allocate more than it was allowed to.
+  uint64_t Pool = Reservation;
   for (uint32_t I = 0; I < Header.ObjectCount; ++I) {
-    uint64_t Extent;
-    if (Buffer.size() - At < sizeof(Extent))
+    uint64_t Sizes[2];
+    if ((Buffer.size() - At) / sizeof(uint64_t) < 2)
       return Invalid;
-    std::memcpy(&Extent, Buffer.data() + At, sizeof(Extent));
-    At += sizeof(Extent);
-    uint64_t Capacity = I ? Config.ObjectBytes : Header.ArgumentBytes;
-    if (Extent % 16 || Extent > (I ? Capacity : Reservation) ||
-        (Buffer.size() - At) / 2 < Extent)
+    std::memcpy(Sizes, Buffer.data() + At, sizeof(Sizes));
+    At += sizeof(Sizes);
+    uint64_t Capacity = Sizes[0], Extent = Sizes[1];
+    // Object zero holds the arguments in its reservation; any other object
+    // has a capacity a token's offset reaches, whatever the pool may hold.
+    if (I ? !Capacity || Capacity % 16 ||
+                Capacity > INPUTGEN_GPU_MAX_OBJECT_BYTES
+          : Capacity != Reservation)
       return Invalid;
+    if (Extent % 16 || Extent > Capacity || (Buffer.size() - At) / 2 < Extent)
+      return Invalid;
+    if (I) {
+      if (Capacity > INPUTGEN_GPU_MAX_POOL_BYTES - Pool)
+        return Invalid;
+      Pool += Capacity;
+    }
+    // Only argument bytes can be input in object zero.
+    uint64_t Limit = I ? Capacity : Header.ArgumentBytes;
     const uint8_t *Data = Bytes + At;
     const uint8_t *Mask = Data + Extent;
     bool LastBlockUsed = !Extent;
@@ -591,7 +611,7 @@ Result<Factory> createReplayFactory(const std::string &Filename,
       bool Input = Mask[Offset] != INPUTGEN_GPU_BYTE_UNSEEN;
       bool Zero = !Input || Mask[Offset] == INPUTGEN_GPU_BYTE_WRITTEN;
       if (!isRecordedMask(Mask[Offset]) || (Zero && Data[Offset]) ||
-          (Input && Offset >= Capacity))
+          (Input && Offset >= Limit))
         return Invalid;
       LastBlockUsed |= Input && Offset >= Extent - 16;
     }
@@ -600,8 +620,33 @@ Result<Factory> createReplayFactory(const std::string &Filename,
     if (!LastBlockUsed)
       return Invalid;
     Objects.push_back({At, Extent});
+    Capacities.push_back(Capacity);
     At += 2 * Extent;
   }
+  if (Pool > MaxPoolBytes)
+    return Error("invalid InputGen data file '" + Filename +
+                 "': its objects need a pool of " + std::to_string(Pool) +
+                 " bytes, more than the largest pool, " +
+                 std::to_string(MaxPoolBytes) + " bytes; raise --max-pool-bytes");
+  Config.PoolBytes = Config.MaxPoolBytes = Pool;
+  if (!isValidGeometry(Config) || Config.IntMin > Config.IntMax ||
+      !isValidFloatRange(Config))
+    return Invalid;
+  // The result slots and the tables grow with the recorded geometry, for which
+  // the record holds no bytes, so a few bytes of it could ask for gigabytes:
+  // they may take no more than the larger of the largest pool and its default.
+  uint64_t Slots =
+      inputgenGPUPoolOffset(numGPUThreads(Config), Config.MaxObjects);
+  uint64_t SlotLimit = std::max(MaxPoolBytes, DefaultMaxPoolBytes);
+  if (Slots > SlotLimit)
+    return Error("invalid InputGen data file '" + Filename +
+                 "': its launch needs " + std::to_string(Slots) +
+                 " bytes of result slots and object tables, more than " +
+                 std::to_string(SlotLimit) + " bytes; raise --max-pool-bytes");
+  std::vector<Pieces> Placed =
+      packedObjects(Reservation, Header.ArgumentBytes, Capacities);
+  if (!hasValidRelations(Rows.data(), Header.ObjectCount, Placed))
+    return Invalid;
   std::vector<InputGlobal> Globals;
   auto Padded = [](uint64_t Bytes) { return (Bytes + 7) & ~uint64_t(7); };
   auto IsZero = [&](size_t From, size_t To) {
@@ -752,12 +797,51 @@ Result<ObjectLayout> describeObjects(const Factory &Value) {
   Layout.ObjectCount = Launch.ObjectCount;
   Layout.ArgumentBytes = Launch.ArgumentBytes;
   for (uint32_t I = 0; I + 1 < Launch.ObjectCount; ++I)
-    Layout.Relations.push_back({Relations[I].OwnerObject,
-                                Relations[I].FieldOffset,
-                                Relations[I].TargetObject,
-                                Relations[I].TargetOffset});
+    Layout.Relations.push_back(
+        {Relations[I].OwnerObject, Relations[I].FieldOffset,
+         Relations[I].TargetObject, Relations[I].TargetOffset,
+         Relations[I].ValueKind});
+  Layout.Spans = recordedCapacities(Value, Objects.value());
+  Layout.Spans[0] = Launch.ArgumentBytes;
   Layout.Pieces = std::move(Objects.value());
   return Layout;
+}
+
+Error checkNativeByValues(const ObjectLayout &Layout,
+                          const std::vector<uint8_t> &Table, uint32_t Count) {
+  if (Table.size() != uint64_t(Count) * sizeof(InputGenGPUByValSlot))
+    return Error("the replay image's by-value table does not hold its " +
+                 std::to_string(Count) + " entries");
+  std::vector<bool> Taken(Layout.Relations.size());
+  for (uint32_t I = 0; I < Count; ++I) {
+    InputGenGPUByValSlot Slot;
+    std::memcpy(&Slot, Table.data() + I * sizeof(Slot), sizeof(Slot));
+    size_t Found = Layout.Relations.size();
+    for (size_t R = 0; R < Layout.Relations.size(); ++R)
+      if (Layout.Relations[R].Owner == 0 &&
+          Layout.Relations[R].FieldOffset == Slot.ArgumentOffset)
+        Found = R;
+    if (Found == Layout.Relations.size())
+      return Error("the record has no object for the by-value argument at "
+                   "offset " +
+                   std::to_string(Slot.ArgumentOffset) +
+                   " of the replay image's arguments");
+    const ObjectRelation &Relation = Layout.Relations[Found];
+    if (Relation.Kind != INPUTGEN_GPU_VALUE_BYVAL_POINTER ||
+        Relation.TargetOffset || Layout.Spans[Relation.Target] < Slot.Size)
+      return Error("the record's object for the by-value argument at offset " +
+                   std::to_string(Slot.ArgumentOffset) +
+                   " of the arguments is not one of its " +
+                   std::to_string(Slot.Size) + "-byte struct");
+    Taken[Found] = true;
+  }
+  for (size_t R = 0; R < Layout.Relations.size(); ++R)
+    if (Layout.Relations[R].Kind == INPUTGEN_GPU_VALUE_BYVAL_POINTER &&
+        !Taken[R])
+      return Error("the record has a by-value argument at offset " +
+                   std::to_string(Layout.Relations[R].FieldOffset) +
+                   " that the replay image does not take");
+  return Error();
 }
 
 std::vector<ObjectDigest> objectDigests(const Factory &Value,
@@ -796,7 +880,7 @@ std::vector<ObjectDigest> objectDigests(const Factory &Value,
   std::vector<ObjectDigest> Digests;
   for (uint32_t Object : Order) {
     const Pieces &Parts = Layout.Pieces[Object];
-    uint64_t Capacity = capacityOf(Parts);
+    uint64_t Capacity = Layout.Spans[Object];
     std::vector<bool> Skip(Capacity);
     for (const ObjectRelation &R : Layout.Relations)
       if (R.Owner == Object)
@@ -805,7 +889,7 @@ std::vector<ObjectDigest> objectDigests(const Factory &Value,
     uint64_t Hash = 0xcbf29ce484222325ULL;
     for (const Piece &P : Parts) {
       const uint8_t *Data = Value.data() + poolOffset(Value.Config) + P.PoolAt;
-      for (uint64_t I = 0; I < P.Bytes; ++I)
+      for (uint64_t I = 0; I < P.Bytes && P.Start + I < Capacity; ++I)
         if (!Skip[P.Start + I]) {
           Hash ^= Data[I];
           Hash *= 0x100000001b3ULL;
@@ -842,6 +926,8 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   for (InputGenGPUFactoryPointerRelation &Row : Rows)
     Row.Live = Row.Key = Row.Reserved = 0;
   std::vector<uint8_t> Objects;
+  std::vector<uint64_t> Capacities =
+      recordedCapacities(Value, Placed.value());
   const uint8_t *Pool = Value.data() + poolOffset(Config);
   auto Recorded = [](uint8_t Mask) {
     return Mask == INPUTGEN_GPU_BYTE_INPUT || Mask == INPUTGEN_GPU_BYTE_WRITTEN;
@@ -857,11 +943,12 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
         if (Recorded(Mask[I]))
           End = P.Start + I + 1;
     }
-    uint64_t Extent = align16(End);
+    uint64_t Sizes[2] = {Capacities[ObjectIndex], align16(End)};
+    uint64_t Extent = Sizes[1];
     size_t At = Objects.size();
-    Objects.resize(At + sizeof(Extent) + 2 * Extent);
-    std::memcpy(Objects.data() + At, &Extent, sizeof(Extent));
-    uint8_t *RecordedData = Objects.data() + At + sizeof(Extent);
+    Objects.resize(At + sizeof(Sizes) + 2 * Extent);
+    std::memcpy(Objects.data() + At, Sizes, sizeof(Sizes));
+    uint8_t *RecordedData = Objects.data() + At + sizeof(Sizes);
     uint8_t *RecordedMask = RecordedData + Extent;
     for (const Piece &P : Parts) {
       const uint8_t *Mask = Pool + Config.PoolBytes + P.PoolAt;
@@ -880,7 +967,6 @@ Error writeGenerationRecord(const std::string &Filename, const Factory &Value) {
   Extents E = extents(Config);
   InputGenGPUInputFileHeader Header = {};
   Header.Magic = INPUTGEN_GPU_INPUT_MAGIC;
-  Header.ObjectBytes = Config.ObjectBytes;
   Header.Version = INPUTGEN_GPU_FACTORY_VERSION;
   std::memcpy(Header.NumTeams, E.Teams, sizeof(E.Teams));
   std::memcpy(Header.NumThreads, E.Threads, sizeof(E.Threads));

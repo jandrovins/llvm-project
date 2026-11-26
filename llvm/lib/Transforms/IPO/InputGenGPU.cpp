@@ -1215,19 +1215,25 @@ void createInputGenGPUEntryKernel(Module &M, InstrumentorIRBuilderTy &IIRB,
   Instrumented.insert(EntryPoint);
 }
 
+// An exported constant global, which the host finds by name on every target.
+GlobalVariable *exportConstant(Module &M, Constant *Init, StringRef Name) {
+  auto *Global = new GlobalVariable(
+      M, Init->getType(), /*isConstant=*/true, GlobalValue::ExternalLinkage,
+      Init, Name, nullptr, GlobalValue::NotThreadLocal,
+      M.getDataLayout().getDefaultGlobalsAddressSpace());
+  Global->setVisibility(GlobalValue::ProtectedVisibility);
+  Global->setAlignment(Align(8));
+  return Global;
+}
+
 // The by-value arguments' slots, as INPUTGEN_GPU_BYVAL_SLOTS_NAME in
 // inputgen_gpu_runtime_internal.h describes them: for each by-value argument,
-// its offset in object 0, its slot's offset in a thread's slots, and its size.
-// A thread writes a by-value struct in its own slot, so that its writes stay
-// its own, as a by-value parameter's do. The table is exported for the host,
-// which reserves the slots, and __ig_entry hands it to the runtime first. A
-// program that takes nothing by value gets neither.
-void emitByValSlots(Module &M, const EntryCall &Entry, Function &EntryPoint) {
+// its offset in object 0, its slot's offset in a thread's slots, and its size,
+// or null when the entry function takes nothing by value.
+Constant *byValSlotTable(Module &M, const EntryCall &Entry) {
   LLVMContext &Ctx = M.getContext();
   const DataLayout &DL = M.getDataLayout();
   Type *Int64Ty = Type::getInt64Ty(Ctx);
-  Type *Int32Ty = Type::getInt32Ty(Ctx);
-  PointerType *PtrTy = PointerType::get(Ctx, 0);
   auto *EntryTy = StructType::get(Ctx, {Int64Ty, Int64Ty, Int64Ty});
   SmallVector<Constant *> Entries;
   uint64_t SlotOffset = 0;
@@ -1241,23 +1247,45 @@ void emitByValSlots(Module &M, const EntryCall &Entry, Function &EntryPoint) {
                   ConstantInt::get(Int64Ty, Size)}));
     SlotOffset += alignTo(Size, 16);
   }
-  // Without one, the runtime's table stays empty.
   if (Entries.empty())
+    return nullptr;
+  return ConstantArray::get(ArrayType::get(EntryTy, Entries.size()), Entries);
+}
+
+// The replay image copies each by-value argument's struct from the object its
+// recorded relation names, with no callback to check it, so the host checks
+// the record against the image's own by-value arguments first: the image
+// carries their table, and always their count, zero when there are none, so
+// that a missing table is an error rather than none. Data only: the program's
+// functions are not touched.
+void emitReplayByValTable(Module &M, const EntryCall &Entry) {
+  Constant *Init = byValSlotTable(M, Entry);
+  if (Init)
+    exportConstant(M, Init, "__ig_byval_slots");
+  uint64_t Count = Init ? cast<ArrayType>(Init->getType())->getNumElements() : 0;
+  exportConstant(M, ConstantInt::get(Type::getInt32Ty(M.getContext()), Count),
+                 "__ig_byval_count");
+}
+
+// A thread writes a by-value struct in its own slot, so that its writes stay
+// its own, as a by-value parameter's do. The slot table (byValSlotTable) is
+// exported for the host, which reserves the slots, and __ig_entry hands it to
+// the runtime first. A program that takes nothing by value gets neither.
+void emitByValSlots(Module &M, const EntryCall &Entry, Function &EntryPoint) {
+  LLVMContext &Ctx = M.getContext();
+  Type *Int32Ty = Type::getInt32Ty(Ctx);
+  PointerType *PtrTy = PointerType::get(Ctx, 0);
+  Constant *Init = byValSlotTable(M, Entry);
+  // Without one, the runtime's table stays empty.
+  if (!Init)
     return;
-  Constant *Init =
-      ConstantArray::get(ArrayType::get(EntryTy, Entries.size()), Entries);
-  auto *Slots = new GlobalVariable(
-      M, Init->getType(), /*isConstant=*/true, GlobalValue::ExternalLinkage,
-      Init, "__ig_byval_slots", nullptr, GlobalValue::NotThreadLocal,
-      DL.getDefaultGlobalsAddressSpace());
-  // Exported, so that the host finds it by name on every target.
-  Slots->setVisibility(GlobalValue::ProtectedVisibility);
-  Slots->setAlignment(Align(8));
+  GlobalVariable *Slots = exportConstant(M, Init, "__ig_byval_slots");
+  uint64_t Count = cast<ArrayType>(Init->getType())->getNumElements();
   Constant *Table = ConstantExpr::getPointerBitCastOrAddrSpaceCast(Slots, PtrTy);
   FunctionCallee SetSlots = M.getOrInsertFunction(
       "__ig_set_byval_slots", Type::getVoidTy(Ctx), PtrTy, Int32Ty);
   IRBuilder<> IRB(&*EntryPoint.getEntryBlock().getFirstInsertionPt());
-  IRB.CreateCall(SetSlots, {Table, ConstantInt::get(Int32Ty, Entries.size())});
+  IRB.CreateCall(SetSlots, {Table, ConstantInt::get(Int32Ty, Count)});
 }
 
 // Record the entry function's name, NUL-terminated, in the image, so that the
@@ -2174,6 +2202,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
       return PreservedAnalyses::all();
     createReplayKernels(M, IIRB, *Entry, *InputGlobals);
     emitEntryName(M, *Entry->EntryFn);
+    emitReplayByValTable(M, *Entry);
     Runtime.copyInto(M);
     return PreservedAnalyses::none();
   }

@@ -6,7 +6,7 @@
 ; RUN: opt -passes=inputgen-gpu,verify -inputgen-gpu-image=replay -inputgen-gpu-entry-function=entry -S %s -o %t.replay.ll
 ; RUN: llvm-extract --delete --rfunc='^__ig_replay_(setup|entry)$' -S %t.replay.ll | opt -passes=strip-dead-prototypes -S -o %t.stripped.ll
 ; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' %t.original.ll > %t.expected
-; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' %t.stripped.ll | diff %t.expected -
+; RUN: sed -e '/^; ModuleID/d' -e '/^source_filename/d' -e '/^@__ig_entry_name = /d' -e '/^@__ig_byval_count = /d' -e '/^@__ig_byval_slots = /d' %t.stripped.ll | diff %t.expected -
 
 target triple = "nvptx64-nvidia-cuda"
 target datalayout = "e-p:64:64-i64:64-n32:64"
