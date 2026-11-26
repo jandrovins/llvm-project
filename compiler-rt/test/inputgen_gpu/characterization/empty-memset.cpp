@@ -24,7 +24,7 @@ static void run(Factory &F, bool IssueMemset) {
   uintptr_t Pointer;
   std::memcpy(&Pointer, Field, sizeof(Pointer));
   if (IssueMemset)
-    __ig_pre_memset(reinterpret_cast<void *>(Pointer + 4096), 0, 0);
+    __ig_memset(reinterpret_cast<void *>(Pointer + 4096), 0, 0, 0, 1, 0);
   assert(!__ig_error_pending());
 }
 

@@ -848,11 +848,10 @@ static void *legalRead(InputGenGPUFactoryHeader *Factory,
   return Access->Data;
 }
 
-// What a memory callback asks for, so that one locked section serves all three.
-// A memset's range checked for the program's own memset (REQUEST_MEMSET), or
-// one the runtime fills itself (REQUEST_FILL, __ig_memset), which may lie in
-// pieces apart in the pool.
-enum { REQUEST_LOAD, REQUEST_STORE, REQUEST_MEMSET, REQUEST_FILL };
+// What a memory callback asks for, so that one locked section serves all three:
+// a load, a store, or the range of a memset the runtime fills itself
+// (REQUEST_FILL, __ig_memset), which may lie in pieces apart in the pool.
+enum { REQUEST_LOAD, REQUEST_STORE, REQUEST_FILL };
 typedef struct Request {
   int Kind;
   void *Pointer;
@@ -1076,18 +1075,18 @@ markWrittenSpans(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
 static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
   if (R->Kind == REQUEST_LOAD)
     return serveLoad(Factory, R);
-  int Range = R->Kind == REQUEST_MEMSET || R->Kind == REQUEST_FILL;
+  int Fill = R->Kind == REQUEST_FILL;
   ObjectAccess Access;
-  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access,
-               R->Kind == REQUEST_FILL, R->Located ? &R->Access : 0))
-    return Range ? 0 : R->Pointer;
+  if (!resolve(Factory, R->Pointer, R->Size, R->Alignment, &Access, Fill,
+               R->Located ? &R->Access : 0))
+    return Fill ? 0 : R->Pointer;
   // A thread's write to a by-value object is its own.
   if (Access.Slot) {
     for (uint64_t I = 0; I < R->Size; ++I)
       Access.Present[I] = 1;
     return Access.Slot;
   }
-  if (R->Kind == REQUEST_FILL) {
+  if (Fill) {
     markWrittenSpans(Factory, &Access, R->Size);
     return Access.Data;
   }
@@ -1267,31 +1266,6 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   return Fast ? Fast : locked(Factory, &R);
 }
 
-void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
-                      uint64_t Alignment) {
-  InputGenGPUFactoryHeader *Factory = currentFactory();
-  (void)PointerAS;
-  if (Size == 0)
-    return Pointer;
-  if (!inputgenGPUHasPointerTag((uint64_t)(uintptr_t)Pointer)) {
-    if (inFactory(Factory, Pointer))
-      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POINTER, 0);
-    // A range starting outside the factory is left alone unless it wraps
-    // around the address space or reaches the factory: its distance to the
-    // factory is the most it may write.
-    if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
-        Size > (uintptr_t)Factory - (uintptr_t)Pointer)
-      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);
-    return Pointer;
-  }
-  Request R = {REQUEST_MEMSET, Pointer, Size, Alignment, 0, 0, 0, 0, 0};
-  void *Fast = tryDecided(Factory, &R);
-  if (Fast)
-    return Fast;
-  void *Result = locked(Factory, &R);
-  return Result ? Result : Pointer;
-}
-
 // Size bytes of Value at To, one by one when the program's memset was
 // volatile.
 static void fill(char *To, int32_t Value, uint64_t Size, int32_t Volatile) {
@@ -1305,12 +1279,15 @@ static void fill(char *To, int32_t Value, uint64_t Size, int32_t Volatile) {
 }
 
 // The generate image's memset: the runtime writes the range, which may lie in
-// pieces apart in the pool, after checking and marking all of it as
-// __ig_pre_memset does, growing its object first, so that a range that fails
-// anywhere writes nothing. A by-value object's range is the thread's own slot.
-// A real address outside the factory is written whole, after the same range
-// checks. Nothing is written when an error is pending, which the check the
-// pass puts after the call then stops at.
+// pieces apart in the pool, after checking all of it and marking its unseen
+// bytes written, growing its object first, so that a range that fails
+// anywhere writes nothing. A token's range must lie in one live object, at an
+// offset that is a multiple of Alignment (error 3 otherwise; error 6 for an
+// object not reached yet). A by-value object's range is the thread's own slot.
+// A real address is written whole when the range lies outside the factory;
+// one inside it is error 6, and one that reaches the factory or wraps around
+// the address space error 3. Nothing is written when an error is pending,
+// which the check the pass puts after the call then stops at.
 void __ig_memset(void *Pointer, int32_t PointerAS, int32_t Value, uint64_t Size,
                  uint64_t Alignment, int32_t Volatile) {
   InputGenGPUFactoryHeader *Factory = currentFactory();
@@ -1322,6 +1299,7 @@ void __ig_memset(void *Pointer, int32_t PointerAS, int32_t Value, uint64_t Size,
       fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_POINTER, 0);
       return;
     }
+    // Its distance to the factory is the most it may write.
     if (Size - 1 > UINTPTR_MAX - (uintptr_t)Pointer ||
         Size > (uintptr_t)Factory - (uintptr_t)Pointer) {
       fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_ACCESS, 0);

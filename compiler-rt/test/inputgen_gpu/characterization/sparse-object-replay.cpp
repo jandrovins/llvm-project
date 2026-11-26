@@ -43,12 +43,10 @@ int main(int, char **Argv) {
   assert(Generated);
   char *Token = object(Generated.value());
   assert(read(Token + 48) == 7);
-  void *Range = __ig_pre_memset(Token + 16, 0, 4);
+  __ig_memset(Token + 16, 0, 61, 4, 1, 0);
   assert(!__ig_error_pending());
-  std::memset(Range, 61, 4);
-  Range = __ig_pre_memset(Token + 48, 0, 4);
+  __ig_memset(Token + 48, 0, 73, 4, 1, 0);
   assert(!__ig_error_pending());
-  std::memset(Range, 73, 4);
   assert(!writeGenerationRecord(Argv[1], Generated.value()));
 
   auto Replay = createReplayFactory(Argv[1]);

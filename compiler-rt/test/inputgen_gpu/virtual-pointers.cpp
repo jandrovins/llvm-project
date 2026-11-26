@@ -258,13 +258,14 @@ static void checkAlignment() {
     if ((Real - reinterpret_cast<char *>(F.data())) % 32 != 16)
       continue;
     assert(storeInt(Object, 32) == Real && !__ig_error_pending());
-    assert(__ig_pre_memset(Object, 0, 4, 32) == Real && !__ig_error_pending());
+    __ig_memset(Object, 0, 5, 4, 32, 0);
+    assert(!__ig_error_pending() && Real[0] == 5 && Real[3] == 5);
     storeInt(Object + 16, 32);
     assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
     // A memset checks its alignment the same way.
     F = generation({1, 1, 48, 2, /*Seed=*/0});
     A = static_cast<char *>(__ig_prepare_thread(F.data(), 16));
-    __ig_pre_memset(A + 1, 0, 4, 32);
+    __ig_memset(A + 1, 0, 0, 4, 32, 0);
     assert(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_ACCESS);
     return;
   }

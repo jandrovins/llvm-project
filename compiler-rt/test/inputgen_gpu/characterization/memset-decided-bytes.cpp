@@ -1,7 +1,7 @@
-// Inspect a mixed-range memset after its callback and before the program's
-// write. Only the previously unseen byte starts at zero. A second callback
-// over the now-decided range leaves the program's bytes in place. Checked
-// replay starts with the original input and the write-first zero.
+// A memset over a mixed range (two bytes read, one stored, one unseen) writes
+// all four bytes; a second memset over the now-decided range writes them
+// again. Checked replay starts with the original input and a write-first zero
+// for the stored and the unseen byte.
 // RUN: %inputgen-gpu-cc -std=c11 -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -38,18 +38,13 @@ static void program(char *A) {
   assert(!__ig_error_pending());
   *static_cast<unsigned char *>(Store) = 73;
 
-  void *Pending = __ig_pre_memset(A, 0, 4);
-  assert(!__ig_error_pending());
-  assert(*static_cast<unsigned char *>(load(A + 2, 1)) == 0);
-  const std::array<unsigned char, 4> Before = {42, 73, 0, 42};
-  assert(readRange(A) == Before);
-  std::memset(Pending, 91, 4);
-
-  Pending = __ig_pre_memset(A, 0, 4);
+  __ig_memset(A, 0, 91, 4, 1, 0);
   assert(!__ig_error_pending());
   const std::array<unsigned char, 4> After = {91, 91, 91, 91};
   assert(readRange(A) == After);
-  std::memset(Pending, 19, 4);
+
+  __ig_memset(A, 0, 19, 4, 1, 0);
+  assert(!__ig_error_pending());
   const std::array<unsigned char, 4> Final = {19, 19, 19, 19};
   assert(readRange(A) == Final);
 }

@@ -119,8 +119,8 @@ int main() {
               storeInt(Struct[0] + 4, 77);
               check(loadInt(Struct[0] + 4) == 77,
                     "a store then a load of the slot's own bytes");
-              void *Set = __ig_pre_memset(Struct[0] + 8, 0, 4, 4);
-              check(Set != nullptr, "a memset on the slot");
+              __ig_memset(Struct[0] + 8, 0, 0, 4, 4, 0);
+              check(!__ig_error_pending(), "a memset on the slot");
               check(loadInt(Struct[0] + 8) == 0, "the memset's bytes");
             },
             3000),

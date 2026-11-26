@@ -1,8 +1,9 @@
 // An access whose bytes are all decided does not take the launch lock: with the
 // lock held by someone who never lets go, a decided load, store, memset and
 // pointer-field load, and a load through the token of a live object, still
-// complete, return the addresses the locked path gave, and write nothing of the
-// factory. A decided scalar read as a pointer is error 5, also without it. An access with an unseen byte waits for the lock until it is
+// complete; the loads and the store return the addresses the locked path gave,
+// and nothing of the factory changes (the memset writes zeros over its own
+// zeros). A decided scalar read as a pointer is error 5, also without it. An access with an unseen byte waits for the lock until it is
 // released. Errors still take it (and keep their codes).
 // On a runtime where every access takes the lock, the decided accesses wait
 // forever: the test fails by timeout.
@@ -90,7 +91,7 @@ int main() {
   // pointer field at 24 and a scalar in its target.
   uint32_t Scalar = loadWord(A + 8);
   void *Stored = __ig_pre_store(A + 12, 0, 4, 4, INPUTGEN_GPU_VALUE_INTEGER);
-  void *Set = __ig_pre_memset(A + 16, 0, 8, 1);
+  __ig_memset(A + 16, 0, 0, 8, 1, 0);
   void *FieldAddress = loadPointer(A + 24);
   char *Target;
   std::memcpy(&Target, FieldAddress, sizeof(Target));
@@ -108,7 +109,9 @@ int main() {
               check(__ig_pre_store(A + 12, 0, 4, 4,
                                    INPUTGEN_GPU_VALUE_INTEGER) == Stored,
                     "decided store");
-              check(__ig_pre_memset(A + 16, 0, 8, 1) == Set, "decided memset");
+              // Zeros over zeros: the object's bytes stay as they were.
+              __ig_memset(A + 16, 0, 0, 8, 1, 0);
+              check(!__ig_error_pending(), "decided memset");
               check(loadPointer(A + 24) == FieldAddress,
                     "decided pointer-field load");
               check(loadWord(Target) == TargetScalar,

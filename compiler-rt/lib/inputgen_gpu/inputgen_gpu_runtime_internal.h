@@ -714,21 +714,12 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
 // Replaces a factory-backed store address with checked object data memory.
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
                      int64_t Alignment, int32_t ValueKind);
-// Checks the Size bytes a memset is about to write and marks them written.
-// The range must lie wholly outside the factory or wholly in one object's data,
-// at an offset that is a multiple of Alignment. Returns the address the memset
-// writes through. C++ callers, the host tests, may leave out the alignment.
-#ifdef __cplusplus
-#define INPUTGEN_GPU_NO_ALIGNMENT = 1
-#else
-#define INPUTGEN_GPU_NO_ALIGNMENT
-#endif
-// The generate image's memset, which the runtime writes itself (an object's
-// range may lie in pieces apart in the pool).
+// The generate image's memset, which the runtime checks, marks and writes
+// itself (an object's range may lie in pieces apart in the pool). The range
+// must lie wholly outside the factory or wholly in one object's data, at an
+// offset that is a multiple of Alignment.
 void __ig_memset(void *Pointer, int32_t PointerAS, int32_t Value, uint64_t Size,
                  uint64_t Alignment, int32_t Volatile);
-void *__ig_pre_memset(void *Pointer, int32_t PointerAS, uint64_t Size,
-                      uint64_t Alignment INPUTGEN_GPU_NO_ALIGNMENT);
 // Error 7 when a pointer the program converts into a shared, private or
 // constant pointer is a token.
 void __ig_check_segment_cast(void *Pointer);

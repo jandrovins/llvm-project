@@ -24,7 +24,7 @@
 // IR: [[STORE_SLOW]]:
 // IR: call {{.*}}@locked(
 
-// IR-LABEL: define {{.*}}@__ig_pre_memset(
+// IR-LABEL: define {{.*}}@__ig_memset(
 // IR: [[SET_R:%[A-Za-z0-9.]+]] = call {{.*}}@tryDecided(
 // IR-NEXT: [[SET_C:%[A-Za-z0-9.]+]] = icmp eq ptr [[SET_R]], null
 // IR-NEXT: br i1 [[SET_C]], label %[[SET_SLOW:[A-Za-z0-9.]+]], label

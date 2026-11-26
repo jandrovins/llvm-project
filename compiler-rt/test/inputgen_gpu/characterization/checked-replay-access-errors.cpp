@@ -69,7 +69,7 @@ int main(int, char **Argv) {
         assert(__ig_pre_store(Bad[Boundary], 0, 4, Boundary == 2 ? 1 : 4,
                               INPUTGEN_GPU_VALUE_INTEGER) == Bad[Boundary]);
       else
-        __ig_pre_memset(Bad[Boundary], 0, 4);
+        __ig_memset(Bad[Boundary], 0, 0, 4, 1, 0);
       assert(std::memcmp(Before, PData, sizeof(Before)) == 0);
       assert(__ig_error_pending());
       auto Results = inspectThreadResults(Replay);
