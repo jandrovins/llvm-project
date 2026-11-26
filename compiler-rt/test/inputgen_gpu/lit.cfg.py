@@ -1,4 +1,7 @@
 import os
+import re
+import shlex
+import subprocess
 
 import lit.formats
 
@@ -17,3 +20,16 @@ if config.inputgen_gpu_runtime_available:
     config.available_features.add("inputgen-gpu-runtime")
 if config.inputgen_gpu_host_test:
     config.available_features.add("inputgen-gpu-host-test")
+
+# Whether the compiler can produce PTX: a build for AMDGPU alone has no NVPTX
+# backend, although it still emits NVPTX IR.
+try:
+    targets = subprocess.run(
+        shlex.split(config.clang) + ["-print-targets"],
+        capture_output=True,
+        text=True,
+    ).stdout
+except OSError:
+    targets = ""
+if re.search(r"^\s*nvptx64\s", targets, re.MULTILINE):
+    config.available_features.add("inputgen-gpu-nvptx-backend")

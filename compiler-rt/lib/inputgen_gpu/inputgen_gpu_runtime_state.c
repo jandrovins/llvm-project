@@ -298,8 +298,10 @@ static void *prepareSlot(InputGenGPUFactoryHeader *Factory,
   return objectAddress(Factory, 0, 0);
 }
 
+// Only its address is used. Without loader_uninitialized C gives it a zero
+// initializer, which the AMDGPU backend rejects for shared memory.
 #if defined(__NVPTX__) || defined(__AMDGCN__)
-static __attribute__((address_space(3))) int SharedProbe;
+static __attribute__((address_space(3), loader_uninitialized)) int SharedProbe;
 #endif
 
 // Whether a generic address of this thread's local or shared memory carries the
@@ -1216,7 +1218,11 @@ static void takeLock(INPUTGEN_GPU_GLOBAL uint32_t *Lock) {
                                   __MEMORY_SCOPE_DEVICE));
 }
 
-static void *locked(InputGenGPUFactoryHeader *Factory, const Request *R) {
+// Out of line, as NVPTX already kept it: with its backend's costs AMDGPU
+// inlined it into each of the three callbacks, which put the slow path's
+// registers on every access.
+static __attribute__((noinline)) void *locked(InputGenGPUFactoryHeader *Factory,
+                                              const Request *R) {
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
   void *Result = R->Pointer;
