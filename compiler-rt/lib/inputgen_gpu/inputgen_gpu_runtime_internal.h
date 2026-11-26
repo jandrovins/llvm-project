@@ -221,11 +221,22 @@ typedef struct InputGenGPUObjectPieces {
 } InputGenGPUObjectPieces;
 
 // The piece of an object of first capacity First that holds Offset, below
-// 2^32, and the offset that piece starts at. By doubling rather than dividing,
-// which a GPU does in many instructions and registers: at most 29 steps, and
-// none for the first piece.
+// 2^32, and the offset that piece starts at. Without dividing, which a GPU does
+// in many instructions and registers: for a first capacity that is a power of
+// two, as the default is, from the offset's highest bit; for any other, by
+// doubling, at most 29 steps. Nothing for the first piece.
 static inline uint32_t inputgenGPUPieceOf(uint64_t First, uint64_t Offset,
                                           uint64_t *Start) {
+  if (Offset < First) {
+    *Start = 0;
+    return 0;
+  }
+  if (!(First & (First - 1))) {
+    uint32_t Piece = (uint32_t)(64 - __builtin_clzll(Offset)) -
+                     (uint32_t)__builtin_ctzll(First);
+    *Start = First << (Piece - 1);
+    return Piece;
+  }
   uint32_t Piece = 0;
   uint64_t Begin = 0, Bytes = First;
   while (Offset - Begin >= Bytes) {

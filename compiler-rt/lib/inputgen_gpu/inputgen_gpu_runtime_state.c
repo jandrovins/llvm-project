@@ -600,10 +600,10 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
       !isLive(Factory, Id))
     return INPUTGEN_GPU_FACTORY_ERROR_POINTER;
   uint32_t Index = (uint32_t)Id;
-  uint64_t Capacity =
-      Index ? objectEnd(Factory, Index)
-            : __scoped_atomic_load_n(&launchState(Factory)->ArgumentBytes,
-                                     __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  // The object's first piece, published with its row before the Live that
+  // isLive loaded with acquire.
+  const InputGenGPUObjectPieces *Row = Index ? piecesOf(Factory, Index) : 0;
+  uint64_t First = Row ? (uint64_t)Row->First * 16 : 0;
   // A by-value object holds its struct: an access past it is error 3, which
   // larger objects would not fix.
   const InputGenGPUByValSlot *ByVal = 0;
@@ -620,6 +620,14 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
     return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
   // A size near 2^64, as a memset may have, wraps: no object holds it.
   *End = (uint64_t)Offset + Size;
+  uint64_t Need = ByVal && ByVal->Size > *End ? ByVal->Size : *End;
+  // Within the first piece, which an object always holds whole, the object's
+  // end need not be read.
+  uint64_t Capacity =
+      !Index ? __scoped_atomic_load_n(&launchState(Factory)->ArgumentBytes,
+                                      __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE)
+      : Need <= First && *End >= Size ? First
+                                      : objectEnd(Factory, Index);
   if (ByVal && ByVal->Size > Capacity)
     *End = ByVal->Size;
   Access->Object = Index;
@@ -628,9 +636,23 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
       return INPUTGEN_GPU_FACTORY_ERROR_ACCESS;
     return INPUTGEN_GPU_LOCATE_GROW;
   }
-  if (Index && Size && !isContiguous(Factory, Index, (uint64_t)Offset, Size))
-    return INPUTGEN_GPU_LOCATE_SPLIT;
-  char *Data = objectAddress(Factory, Index, (uint64_t)Offset);
+  // One piece lookup gives both the access's address and whether its bytes
+  // are one run of the pool.
+  char *Data = poolOf(Factory) + Offset;
+  if (Index) {
+    uint64_t Start;
+    uint32_t Piece = inputgenGPUPieceOf(First, (uint64_t)Offset, &Start);
+    if (Size && (uint64_t)Offset - Start + Size > pieceBytes(First, Piece) &&
+        !piecesAdjacent(Factory, Index, (uint64_t)Offset,
+                        (uint64_t)Offset + Size - 1))
+      return INPUTGEN_GPU_LOCATE_SPLIT;
+    Data = poolOf(Factory) +
+           (uint64_t)__scoped_atomic_load_n(&Row->Bases[Piece],
+                                            __ATOMIC_RELAXED,
+                                            __MEMORY_SCOPE_DEVICE) *
+               16 +
+           ((uint64_t)Offset - Start);
+  }
   Access->Object = Index;
   Access->Key = Index ? tableOf(Factory)[Index - 1].Key : 0;
   Access->Offset = (uint32_t)Offset;
