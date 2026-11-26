@@ -27,13 +27,21 @@ namespace inputgen_gpu {
 
 FactoryBytes::FactoryBytes(size_t Size)
     : Data(static_cast<uint8_t *>(std::calloc(Size ? Size : 1, 1))),
-      Size(Size) {
-  if (!Data)
-    throw std::bad_alloc();
-}
+      Size(Data ? Size : 0) {}
 
 FactoryBytes::FactoryBytes(const FactoryBytes &Other) : FactoryBytes(Other.Size) {
+  if (!Data)
+    throw std::bad_alloc();
   std::memcpy(Data, Other.Data, Size);
+}
+
+// The error for a factory of Bytes the host could not allocate: calloc takes
+// no memory for untouched pages, but the process needs the address space.
+static Error hostAllocationError(uint64_t Bytes) {
+  return Error("the host could not allocate its " + std::to_string(Bytes) +
+               "-byte copy of the factory (the device's size; most of it is "
+               "never touched, but it takes address space); lower "
+               "--pool-bytes");
 }
 
 FactoryBytes::FactoryBytes(FactoryBytes &&Other) noexcept
@@ -185,9 +193,9 @@ bool areValidGlobals(const std::vector<InputGlobal> &Globals) {
 
 // A factory with its header and launch state: ObjectCount objects and
 // ArgumentBytes, UINT64_MAX for a generation, where the first thread sets it.
-Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
-                    std::vector<InputGlobal> Globals, uint32_t ObjectCount,
-                    uint64_t ArgumentBytes) {
+Result<Factory> makeFactory(const FactoryConfig &Config, uint32_t Mode,
+                            std::vector<InputGlobal> Globals,
+                            uint32_t ObjectCount, uint64_t ArgumentBytes) {
   Extents E = extents(Config);
   InputGenGPUFactoryHeader Header = {};
   Header.Version = INPUTGEN_GPU_FACTORY_VERSION;
@@ -221,6 +229,8 @@ Factory makeFactory(const FactoryConfig &Config, uint32_t Mode,
   Value.ArgumentReservation = Header.ArgumentReservation;
   Value.Globals = std::move(Globals);
   Value.Bytes = FactoryBytes(Section + SectionBytes);
+  if (!Value.data())
+    return hostAllocationError(Section + SectionBytes);
   std::memcpy(Value.data(), &Header, sizeof(Header));
   std::memcpy(Value.data() + inputgenGPULaunchStateOffset(), &Launch,
               sizeof(Launch));
@@ -606,6 +616,8 @@ Error addByValSlots(Factory &Value, uint64_t SlotBytes) {
   // Only the parts written so far are copied, so that the pool's untouched
   // bytes stay untouched.
   FactoryBytes Grown(Launch.ByValSlotOffset + 2 * Threads * SlotBytes);
+  if (!Grown.data())
+    return hostAllocationError(Launch.ByValSlotOffset + 2 * Threads * SlotBytes);
   for (const FactoryRange &Range : writtenRanges(Value))
     std::memcpy(Grown.data() + Range.Offset, Value.data() + Range.Offset,
                 Range.Bytes);
@@ -785,8 +797,11 @@ Result<Factory> createReplayFactory(const std::string &Filename,
   }
   if (At != Buffer.size() || !areValidGlobals(Globals))
     return Invalid;
-  Factory Value = makeFactory(Config, INPUTGEN_MODE_REPLAY, std::move(Globals),
-                              Header.ObjectCount, Header.ArgumentBytes);
+  auto Made = makeFactory(Config, INPUTGEN_MODE_REPLAY, std::move(Globals),
+                          Header.ObjectCount, Header.ArgumentBytes);
+  if (!Made)
+    return Made.error();
+  Factory Value = std::move(Made).value();
   Value.Capacities = std::move(Capacities);
   std::memcpy(Value.data() + tableOffset(Config), Rows.data(), RowBytes);
   // Each object in its one piece, which the piece table names for the device.

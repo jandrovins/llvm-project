@@ -92,7 +92,9 @@ struct InputGlobal {
 
 // A factory's bytes, zero when made. Most of a large pool is never touched, so
 // they come from calloc, whose zero pages take no memory until written: the
-// host's memory follows the bytes a launch uses, not the pool's size.
+// host's memory follows the bytes a launch uses, not the pool's size. The
+// process still needs the factory's whole size as address space. A failed
+// allocation leaves data() null and size() 0.
 class FactoryBytes {
 public:
   FactoryBytes() = default;
