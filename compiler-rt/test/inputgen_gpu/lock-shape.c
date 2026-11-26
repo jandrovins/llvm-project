@@ -38,7 +38,7 @@
 
 // AMDGPU-LABEL: define internal {{.*}}@locked(
 // AMDGPU: call {{.*}}i64 @llvm.amdgcn.ballot.i64(i1 true)
-// AMDGPU: call i32 @llvm.amdgcn.mbcnt.lo(
+// AMDGPU: call {{.*}}i32 @llvm.amdgcn.mbcnt.lo(
 // AMDGPU: call {{.*}}i32 @llvm.amdgcn.mbcnt.hi(
 // AMDGPU: {{^}}while.cond:
 // AMDGPU-NEXT: atomicrmw xchg ptr addrspace(1) [[LOCK:%[A-Za-z0-9.]+]], i32 1 syncscope("agent") acquire

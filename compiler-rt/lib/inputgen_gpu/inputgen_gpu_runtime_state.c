@@ -932,8 +932,11 @@ tryDecided(InputGenGPUFactoryHeader *Factory, const Request *R) {
 // holds the lock, never one of its own, which could not run to release it;
 // where lanes run independently a lane may wait for one of its own warp, which
 // can run. The holder waits for nothing while it holds the lock: serve never
-// takes it again, and fail is one compare-and-swap.
-static void *locked(InputGenGPUFactoryHeader *Factory, const Request *R) {
+// takes it again, and fail is one compare-and-swap. Out of line, as NVPTX
+// already kept it: with its backend's costs AMDGPU inlined it into each of the
+// three callbacks, which put the slow path's registers on every access.
+static __attribute__((noinline)) void *locked(InputGenGPUFactoryHeader *Factory,
+                                              const Request *R) {
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
   void *Result = R->Pointer;
