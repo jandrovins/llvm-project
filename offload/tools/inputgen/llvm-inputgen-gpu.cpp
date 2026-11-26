@@ -93,10 +93,10 @@ cl::opt<uint64_t> PoolBytesOpt(
     "pool-bytes",
     cl::desc("Bytes of the pool that holds every object of the launch, a "
              "multiple of 16; a pool smaller than --max-pool-bytes that runs "
-             "out is an error (default: the largest pool, or with neither "
-             "option the most the factory may take: half the device's memory, "
-             "at most 6 GiB, less the factory's other parts, shared among the "
-             "pool's three regions)"),
+             "out is an error (default: the most the factory may take: half "
+             "the device's memory, at most 6 GiB, less the factory's other "
+             "parts, shared among the pool's three regions; at most "
+             "--max-pool-bytes)"),
     cl::init(0));
 cl::opt<uint64_t> MaxPoolBytesOpt(
     "max-pool-bytes",
@@ -281,12 +281,6 @@ readGenerationConfig(inputgen_gpu::FactoryConfig &Config) {
   if (MaxPoolBytesOpt.getNumOccurrences() && !MaxPoolBytesOpt)
     return "--max-pool-bytes must be a nonzero multiple of 16";
   Config.MaxPoolBytes = MaxPoolBytesOpt;
-  // Objects grow in the launch, and a pool smaller than the largest that runs
-  // out does not run again, so the first pool is by default the largest. With
-  // neither option, both come from the device's memory, once the image is
-  // loaded.
-  if (!Config.PoolBytes)
-    Config.PoolBytes = Config.MaxPoolBytes;
   Config.Seed = SeedOpt;
   Config.IntMin = IntMinOpt;
   Config.IntMax = IntMaxOpt;
@@ -504,17 +498,22 @@ int runInputGenGPU() {
         SlotBytes = BytesOrErr.value();
       }
       if (IsGenerate) {
-        // The first run's pool, when no option sets one: the most the factory
-        // may take, its other parts counted; the largest pool is the same, or
-        // at least the pool an option set.
+        // Objects grow in the launch, and a pool smaller than the largest that
+        // runs out does not run again, so the first pool is by default the
+        // largest. Without --pool-bytes it is the most the factory may take,
+        // its other parts counted, clamped to an explicit --max-pool-bytes;
+        // without --max-pool-bytes the largest pool is the same, or at least
+        // the pool an option set.
         if (!Config.PoolBytes || !Config.MaxPoolBytes) {
           uint64_t Default = inputgen_gpu::defaultPoolBytes(
               Config, Globals, SlotBytes, DeviceBytes);
-          if (!Default)
+          if (!Default && !Config.MaxPoolBytes)
             return fail("the factory's parts other than its pool take more "
                         "than the default allocation; set --pool-bytes");
           if (!Config.PoolBytes)
-            Config.PoolBytes = Default;
+            Config.PoolBytes = !Config.MaxPoolBytes ? Default
+                               : Default ? std::min(Default, Config.MaxPoolBytes)
+                                         : Config.MaxPoolBytes;
           if (!Config.MaxPoolBytes)
             Config.MaxPoolBytes = std::max(Default, Config.PoolBytes);
         }
