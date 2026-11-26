@@ -214,8 +214,10 @@ static void *prepareSlot(InputGenGPUFactoryHeader *Factory,
   return getObject(Factory, 0);
 }
 
+// Only its address is used. Without loader_uninitialized C gives it a zero
+// initializer, which the AMDGPU backend rejects for shared memory.
 #if defined(__NVPTX__) || defined(__AMDGCN__)
-static __attribute__((address_space(3))) int SharedProbe;
+static __attribute__((address_space(3), loader_uninitialized)) int SharedProbe;
 #endif
 
 // Whether a generic address of this thread's local or shared memory carries the
