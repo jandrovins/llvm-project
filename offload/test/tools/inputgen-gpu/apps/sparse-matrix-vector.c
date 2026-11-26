@@ -11,9 +11,9 @@
 // RUN: %not %inputgen-gpu generate --seed=0 %t.generate --inputgen-data %t.capacity --num-teams=1 --num-threads=1 --max-objects=12 2>&1 | FileCheck --check-prefix=CAPACITY %s
 //
 // RUN: %inputgen-gpu-build multiply -O2 %s %t.o2
-// RUN: %inputgen-gpu generate --seed=19 %t.o2.generate --num-teams=1 --num-threads=1 --max-objects=21 | FileCheck --check-prefix=GENERATE-O2 %s
-// RUN: %inputgen-gpu replay %t.o2.replay --max-objects=2 | FileCheck --check-prefix=REPLAY-O2 %s
-// RUN: %inputgen-gpu replay-checked %t.o2.generate --max-objects=2 | FileCheck --check-prefix=REPLAY-O2 %s
+// RUN: %inputgen-gpu generate --seed=19 %t.o2.generate --num-teams=1 --num-threads=1 --max-objects=21 | FileCheck --check-prefix=GENERATE-O2-%if inputgen-gpu-amdgpu-image %{AMDGPU%} %else %{NVPTX%} %s
+// RUN: %inputgen-gpu replay %t.o2.replay --max-objects=2 | FileCheck --check-prefix=REPLAY-O2-%if inputgen-gpu-amdgpu-image %{AMDGPU%} %else %{NVPTX%} %s
+// RUN: %inputgen-gpu replay-checked %t.o2.generate --max-objects=2 | FileCheck --check-prefix=REPLAY-O2-%if inputgen-gpu-amdgpu-image %{AMDGPU%} %else %{NVPTX%} %s
 //
 // REQUIRES: inputgen-gpu-image, inputgen-gpu-runtime, inputgen-gpu-launcher
 
@@ -23,12 +23,16 @@
 // on the path from the arguments to the object it is in, not on the order the
 // objects are first reached. At -O2 a guard compares each row length with 0,
 // and its hint, 0 or 1, wins over the loop's: seed 19 gives that build 5 rows
-// (19 objects).
+// (19 objects) on NVPTX. AMDGPU's -O2 code unrolls the loops differently, so
+// the hints and the inputs that seed draws differ: -237, which both replays
+// repeat with the same object digests (gfx90a, 2026-11-26).
 //
 // GENERATE: {{^}}result[0] = -245{{$}}
 // REPLAY: {{^}}replay result[0] = -245{{$}}
-// GENERATE-O2: {{^}}result[0] = -148{{$}}
-// REPLAY-O2: {{^}}replay result[0] = -148{{$}}
+// GENERATE-O2-NVPTX: {{^}}result[0] = -148{{$}}
+// REPLAY-O2-NVPTX: {{^}}replay result[0] = -148{{$}}
+// GENERATE-O2-AMDGPU: {{^}}result[0] = -237{{$}}
+// REPLAY-O2-AMDGPU: {{^}}replay result[0] = -237{{$}}
 // CAPACITY: device GPU thread 0 reported InputGen factory error 2
 
 struct RowMatrix {
