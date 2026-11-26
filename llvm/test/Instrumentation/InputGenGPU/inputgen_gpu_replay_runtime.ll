@@ -49,6 +49,20 @@
 ; RUN: not opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%t/target.ll -inputgen-gpu-entry-function=entry -S %t/program.ll 2>&1 | FileCheck %s --check-prefix=TARGET
 ; TARGET: error: runtime bitcode file '{{.*}}target.ll' is for another target
 ; TARGET-NOT: __ig_replay
+; Triples are compared as the IR linker compares them for the generate image:
+; an AMDGPU runtime with no subarch serves a program whose triple names one,
+; as clang writes it for -mcpu=gfx90a; a runtime for another processor of the
+; same family does not.
+; RUN: echo 'target triple = "amdgpu-amd-amdhsa"' > %t/generic-rt.ll
+; RUN: cat %S/runtimes/inputgen_gpu_replay_rt.ll >> %t/generic-rt.ll
+; RUN: opt -mtriple=amdgpu9.0a-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%t/generic-rt.ll -inputgen-gpu-entry-function=entry -S %t/program.ll 2>&1 | FileCheck %s --check-prefix=SUBARCH
+; SUBARCH-NOT: error:
+; SUBARCH: define amdgpu_kernel void @__ig_replay_entry(ptr %context)
+; RUN: echo 'target triple = "amdgpu9.08-amd-amdhsa"' > %t/gfx908-rt.ll
+; RUN: cat %S/runtimes/inputgen_gpu_replay_rt.ll >> %t/gfx908-rt.ll
+; RUN: not opt -mtriple=amdgpu9.0a-amd-amdhsa -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%t/gfx908-rt.ll -inputgen-gpu-entry-function=entry -S %t/program.ll 2>&1 | FileCheck %s --check-prefix=OTHERCPU
+; OTHERCPU: error: runtime bitcode file '{{.*}}gfx908-rt.ll' is for another target: 'amdgpu9.08-amd-amdhsa' with '{{.*}}', the program 'amdgpu9.0a-amd-amdhsa' with
+; OTHERCPU-NOT: __ig_replay
 ; RUN: not opt -mtriple=nvptx64-nvidia-cuda -passes=inputgen-gpu -inputgen-gpu-image=replay -inputgen-gpu-runtime-bitcode=%t/absent.ll -inputgen-gpu-entry-function=entry -S %t/program.ll 2>&1 | FileCheck %s --check-prefix=ABSENT
 ; ABSENT: error: failed to parse runtime bitcode file '{{.*}}absent.ll'
 ; ABSENT-NOT: __ig_replay
