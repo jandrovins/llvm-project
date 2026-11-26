@@ -3,8 +3,10 @@
 // pointer-field load, and a load through the token of a live object, still
 // complete; the loads and the store return the addresses the locked path gave,
 // and nothing of the factory changes (the memset writes zeros over its own
-// zeros). A decided scalar read as a pointer is error 5, also without it. An access with an unseen byte waits for the lock until it is
-// released. Errors still take it (and keep their codes).
+// zeros). A decided scalar read as a pointer is error 5, also without it. A
+// scalar first touch whose marks lie in one 64-bit word claims its bytes and
+// completes without it too; one whose marks span two words waits for the lock
+// until it is released. Errors still take it (and keep their codes).
 // On a runtime where every access takes the lock, the decided accesses wait
 // forever: the test fails by timeout.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
@@ -126,17 +128,23 @@ int main() {
             std::memcmp(InputBefore.data(), Object + 2 * Pool, 32) == 0,
         "decided accesses left data, marks and input alone");
 
-  // An unseen byte needs the lock: it does not finish while it is held, and
-  // does once it is released.
+  // A first touch within one mark word claims its bytes without the lock.
+  check(finishesWhileHeld([&] { loadWord(Target + 8); }, 3000),
+        "a first touch in one mark word finishes without the lock");
+  check(!__ig_error_pending(), "no error");
+
+  // One across two mark words needs the lock: it does not finish while it is
+  // held, and does once it is released.
   std::atomic<int> Done{0};
   lockHeld(true);
   std::thread Waiter([&] {
     Thread = 0;
-    loadWord(Target + 8);
+    __ig_pre_load(Target + 22, 0, 4, 1, INPUTGEN_GPU_VALUE_INTEGER, INT64_MIN,
+                  INT64_MAX);
     Done.store(1);
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  check(!Done.load(), "an access with unseen bytes waits for the lock");
+  check(!Done.load(), "a first touch across mark words waits for the lock");
   lockHeld(false);
   Waiter.join();
   check(Done.load() && !__ig_error_pending(), "it finishes once released");

@@ -41,6 +41,11 @@ enum {
   INPUTGEN_GPU_BYTE_INPUT = 1u,
   INPUTGEN_GPU_BYTE_NOT_INPUT = 2u,
   INPUTGEN_GPU_BYTE_WRITTEN = 3u,
+  // A byte a thread is deciding: it claimed it from UNSEEN and writes its
+  // data and saved input before publishing its decided state, or gives it back
+  // as UNSEEN. Only the device holds it, while a callback runs; no record
+  // holds it.
+  INPUTGEN_GPU_BYTE_CLAIMED = 4u,
 };
 
 // Describes the launch-wide factory allocation passed as the opaque context.

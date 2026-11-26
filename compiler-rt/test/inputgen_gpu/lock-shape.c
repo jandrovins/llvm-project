@@ -9,11 +9,19 @@
 // not depend on the CUDA installation), and AMDGPU's gfx90a (wave64), whose IR
 // any build can produce. The PTX checks need the NVPTX backend, which a build
 // for AMDGPU alone lacks.
+// The unlocked first touch (claimOneWord) claims one mark word with a
+// 64-bit, device-scope acquire-release compare-and-swap on its global address,
+// and either publishes or gives back its bytes with a release xor of that word;
+// between them it calls the draw and writes its own bytes, and never reads a
+// mark word again, so it waits for nothing (the loops there write the access's
+// bytes). On sm_60 the acquire and release are fences around the atomics; the
+// one after the compare-and-swap is checked.
 // The checks name blocks, whose names a compiler built without assertions
 // drops unless told to keep them.
 // RUN: %if inputgen-gpu-nvptx-backend %{ %inputgen-gpu-cc --target=nvptx64-nvidia-cuda -march=sm_60 -Xclang -target-feature -Xclang +ptx64 -std=gnu11 -O2 -ffreestanding -nogpulib -nostdlibinc -fconvergent-functions -fno-discard-value-names -S %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o - | FileCheck %s --check-prefixes=PTX,SM60 %}
 // RUN: %if inputgen-gpu-nvptx-backend %{ %inputgen-gpu-cc --target=nvptx64-nvidia-cuda -march=sm_120 -Xclang -target-feature -Xclang +ptx87 -std=gnu11 -O2 -ffreestanding -nogpulib -nostdlibinc -fconvergent-functions -fno-discard-value-names -S %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o - | FileCheck %s --check-prefixes=PTX,SM120 %}
 // RUN: %inputgen-gpu-cc --target=amdgcn-amd-amdhsa -mcpu=gfx90a -std=gnu11 -O2 -ffreestanding -nogpulib -nostdlibinc -fconvergent-functions -fno-discard-value-names -S -emit-llvm %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o - | FileCheck %s --check-prefix=AMDGPU
+// RUN: %inputgen-gpu-cc --target=amdgcn-amd-amdhsa -mcpu=gfx90a -std=gnu11 -O2 -ffreestanding -nogpulib -nostdlibinc -fconvergent-functions -fno-discard-value-names -S -emit-llvm %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o - | FileCheck %s --check-prefix=AMDCLAIM
 // REQUIRES: inputgen-gpu-host-test
 
 // PTX-LABEL: .func{{.*}}locked(
@@ -61,3 +69,24 @@
 // AMDGPU-NOT: {{^[a-z.]+:}}
 // AMDGPU: store atomic i32 0, ptr addrspace(1) [[LOCK]] syncscope("agent") release
 // AMDGPU-NEXT: br label %for.inc
+
+// PTX-LABEL: .func{{.*}}claimOneWord(
+// SM60: atom.gpu.global.cas.b64 {{%rd[0-9]+}}, [[[WORD:%rd[0-9]+]]], {{%rd[0-9]+}}, {{%rd[0-9]+}};
+// SM60: membar.gl;
+// SM120: atom.acq_rel.gpu.global.cas.b64 {{%rd[0-9]+}}, [[[WORD:%rd[0-9]+]]], {{%rd[0-9]+}}, {{%rd[0-9]+}};
+// PTX-NOT: ld.{{.*}}[[[WORD]]]
+// PTX: call.uni (retval0), generatedBits,
+// PTX-NOT: ld.{{.*}}[[[WORD]]]
+// SM60: atom.gpu.global.xor.b64 {{%rd[0-9]+}}, [[[WORD]]], {{%rd[0-9]+}};
+// SM120: atom.release.gpu.global.xor.b64 {{%rd[0-9]+}}, [[[WORD]]], {{%rd[0-9]+}};
+// PTX-NOT: ld.{{.*}}[[[WORD]]]
+// SM60: atom.gpu.global.xor.b64 {{%rd[0-9]+}}, [[[WORD]]], {{%rd[0-9]+}};
+// SM120: atom.release.gpu.global.xor.b64 {{%rd[0-9]+}}, [[[WORD]]], {{%rd[0-9]+}};
+// PTX: {{^}}}
+
+// AMDCLAIM-LABEL: define internal {{.*}}@claimOneWord(
+// AMDCLAIM: cmpxchg ptr addrspace(1) [[WORD:%[A-Za-z0-9.]+]], i64 %Value, i64 {{%[A-Za-z0-9.]+}} syncscope("agent") acq_rel acquire
+// AMDCLAIM-NOT: load {{.*}}[[WORD]]
+// AMDCLAIM: atomicrmw xor ptr addrspace(1) [[WORD]], i64 {{%[A-Za-z0-9.]+}} syncscope("agent") release
+// AMDCLAIM-NOT: load {{.*}}[[WORD]]
+// AMDCLAIM: {{^}}}

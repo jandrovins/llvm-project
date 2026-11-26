@@ -210,6 +210,81 @@ static void changeMark(MarkWriter *Writer, const unsigned char *Mask,
   Writer->Bits |= (uint64_t)(unsigned char)(From ^ To) << (Address % 8 * 8);
 }
 
+// The bytes, 0xff each, of the word at Word that lie in [Begin, End).
+static uint64_t wordBytes(uintptr_t Word, uintptr_t Begin, uintptr_t End) {
+  uint64_t Bytes = 0;
+  for (unsigned K = 0; K < 8; ++K)
+    if (Word + K >= Begin && Word + K < End)
+      Bytes |= (uint64_t)0xff << (8 * K);
+  return Bytes;
+}
+
+// Those of Bytes whose mark in Value is State.
+static uint64_t bytesIn(uint64_t Value, uint64_t Bytes, unsigned char State) {
+  uint64_t In = 0;
+  for (unsigned K = 0; K < 8; ++K)
+    if ((Bytes >> (8 * K) & 0xff) && (unsigned char)(Value >> (8 * K)) == State)
+      In |= (uint64_t)0xff << (8 * K);
+  return In;
+}
+
+// State in each of Bytes.
+static uint64_t marksOf(uint64_t Bytes, unsigned char State) {
+  return Bytes & (0x0101010101010101ull * State);
+}
+
+// One attempt to claim Unseen, unseen bytes of the word at Word whose marks
+// were Value: a strong compare-and-swap, acquire and release at device scope,
+// which fails if any byte of the word changed since.
+static int claimWord(uintptr_t Word, uint64_t Value, uint64_t Unseen) {
+  return __scoped_atomic_compare_exchange_n(
+      markWord(Word), &Value, Value | marksOf(Unseen, INPUTGEN_GPU_BYTE_CLAIMED),
+      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+}
+
+// Under the lock: claim every unseen byte of the Size marks at Mask, except
+// those Skip marks (a by-value slot's own bytes), word by word in order. A
+// byte another thread claimed is one an unlocked access is deciding: only the
+// lock's holder claims under the lock, and an unlocked owner never waits, so
+// the holder waits for it to publish or give the byte back. Afterwards the
+// range's CLAIMED bytes, outside Skip, are exactly the holder's: no one claims
+// a decided byte, and the holder visits each word once.
+static void claimRange(const unsigned char *Mask, uint64_t Size,
+                       const unsigned char *Skip) {
+  uintptr_t Begin = (uintptr_t)Mask, End = Begin + Size;
+  for (uintptr_t Word = Begin & ~(uintptr_t)7; Word < End; Word += 8) {
+    uint64_t Bytes = wordBytes(Word, Begin, End);
+    if (Skip)
+      for (unsigned K = 0; K < 8; ++K)
+        if (Bytes >> (8 * K) & 0xff && Skip[Word + K - Begin])
+          Bytes &= ~((uint64_t)0xff << (8 * K));
+    for (;;) {
+      uint64_t Value = loadMarkWord(Word);
+      if (bytesIn(Value, Bytes, INPUTGEN_GPU_BYTE_CLAIMED)) {
+        INPUTGEN_TEST_HOOK(3);
+        continue;
+      }
+      uint64_t Unseen = bytesIn(Value, Bytes, INPUTGEN_GPU_BYTE_UNSEEN);
+      if (!Unseen || claimWord(Word, Value, Unseen))
+        break;
+    }
+  }
+}
+
+// Change every CLAIMED byte of the Size marks at Mask, outside Skip, to To,
+// with one release xor per word: To is the decided state, after the bytes'
+// data and saved input, or UNSEEN to give them back.
+static void settleRange(const unsigned char *Mask, uint64_t Size,
+                        const unsigned char *Skip, unsigned char To) {
+  MarkReader Reader = markReader();
+  MarkWriter Writer = markWriter();
+  for (uint64_t I = 0; I < Size; ++I)
+    if (!(Skip && Skip[I]) &&
+        readMark(&Reader, &Mask[I]) == INPUTGEN_GPU_BYTE_CLAIMED)
+      changeMark(&Writer, &Mask[I], INPUTGEN_GPU_BYTE_CLAIMED, To);
+  flushMarks(&Writer);
+}
+
 static void publishLive(InputGenGPUFactoryPointerRelation *Row) {
   __scoped_atomic_store_n(&Row->Live, 1u, __ATOMIC_RELEASE,
                           __MEMORY_SCOPE_DEVICE);
@@ -759,7 +834,7 @@ static uint32_t locate(InputGenGPUFactoryHeader *Factory, void *Pointer,
 // Locate an access under the lock, growing its object first when the access
 // is past it, and record the error it has: one whose bytes are in pieces apart
 // in the pool is error 9, unless Spans, a fill, which writes each piece's
-// bytes itself. Known, when not null, is what tryDecided located for it, which
+// bytes itself. Known, when not null, is what tryUnlocked located for it, which
 // stays valid. Returns whether Access describes bytes; with Spans, they may be
 // the first piece's only.
 static int resolve(InputGenGPUFactoryHeader *Factory, void *Pointer,
@@ -861,24 +936,30 @@ relationFor(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
 // input, so that a thread reading them before the program's own store reads a
 // value both replays start with; in a replay they are not input. A pointer
 // store supplies the bytes itself.
+static unsigned char writtenState(const InputGenGPUFactoryHeader *Factory,
+                                  int Pointer) {
+  return Factory->Mode == INPUTGEN_MODE_GENERATE && !Pointer
+             ? INPUTGEN_GPU_BYTE_WRITTEN
+             : INPUTGEN_GPU_BYTE_NOT_INPUT;
+}
+
+// The initial 0 of the bytes the thread claimed among Size at Access.
+static void zeroClaimed(const ObjectAccess *Access, uint64_t Size) {
+  MarkReader Reader = markReader();
+  for (uint64_t I = 0; I < Size; ++I)
+    if (readMark(&Reader, &Access->Mask[I]) == INPUTGEN_GPU_BYTE_CLAIMED)
+      Access->Data[I] = Access->Input[I] = 0;
+}
+
+// Under the lock: claim, write and publish a store's or a fill's unseen bytes,
+// in one run of the pool.
 static void markWritten(InputGenGPUFactoryHeader *Factory,
                         const ObjectAccess *Access, uint64_t Size,
                         int Pointer) {
-  unsigned char State =
-      Factory->Mode == INPUTGEN_MODE_GENERATE && !Pointer
-          ? INPUTGEN_GPU_BYTE_WRITTEN
-          : INPUTGEN_GPU_BYTE_NOT_INPUT;
-  MarkReader Reader = markReader();
-  for (uint64_t I = 0; I < Size; ++I)
-    if (readMark(&Reader, &Access->Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
-      Access->Data[I] = Access->Input[I] = 0;
+  claimRange(Access->Mask, Size, 0);
+  zeroClaimed(Access, Size);
   INPUTGEN_TEST_HOOK(0);
-  Reader = markReader();
-  MarkWriter Writer = markWriter();
-  for (uint64_t I = 0; I < Size; ++I)
-    if (readMark(&Reader, &Access->Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
-      changeMark(&Writer, &Access->Mask[I], INPUTGEN_GPU_BYTE_UNSEEN, State);
-  flushMarks(&Writer);
+  settleRange(Access->Mask, Size, 0, writtenState(Factory, Pointer));
   INPUTGEN_TEST_HOOK(2);
 }
 
@@ -906,18 +987,16 @@ static int generatedBits(const InputGenGPUFactoryHeader *Factory,
 // such as a C bool of 12, so the load does not run (error 5). The pass gives
 // atomic loads no bound, since another thread may store to their bytes
 // outside the lock.
-static void *legalRead(InputGenGPUFactoryHeader *Factory,
-                       const ObjectAccess *Access, int64_t Size,
-                       int32_t ValueKind, int64_t HintMin, int64_t HintMax,
-                       void *Pointer) {
+static int outOfBounds(const ObjectAccess *Access, int64_t Size,
+                       int32_t ValueKind, int64_t HintMin, int64_t HintMax) {
   if (!(ValueKind &
         (INPUTGEN_GPU_VALUE_LEGAL | INPUTGEN_GPU_VALUE_BOOL_BYTES)))
-    return Access->Data;
+    return 0;
   uint64_t Value = 0;
   for (uint32_t I = 0; I < (uint32_t)Size; ++I) {
     unsigned char Byte = (unsigned char)Access->Data[I];
     if ((ValueKind & INPUTGEN_GPU_VALUE_BOOL_BYTES) && Byte > 1)
-      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+      return 1;
     Value |= (uint64_t)Byte << (8 * I);
   }
   if (ValueKind & INPUTGEN_GPU_VALUE_LEGAL) {
@@ -926,9 +1005,18 @@ static void *legalRead(InputGenGPUFactoryHeader *Factory,
                                     (64 - 8 * Size)
                               : (int64_t)Value;
     if (Signed < HintMin || Signed > HintMax)
-      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+      return 1;
   }
-  return Access->Data;
+  return 0;
+}
+
+static void *legalRead(InputGenGPUFactoryHeader *Factory,
+                       const ObjectAccess *Access, int64_t Size,
+                       int32_t ValueKind, int64_t HintMin, int64_t HintMax,
+                       void *Pointer) {
+  return outOfBounds(Access, Size, ValueKind, HintMin, HintMax)
+             ? fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer)
+             : Access->Data;
 }
 
 // What a memory callback asks for, so that one locked section serves all three:
@@ -945,11 +1033,13 @@ typedef struct Request {
   int64_t HintMax;
   const int64_t *Candidates;
   int32_t CandidateCount;
-  // What tryDecided located, when it located the access: an object's pieces
+  // What tryUnlocked located, when it located the access: an object's pieces
   // never move and its bytes stay where they are, so the locked path uses it
   // rather than locating the access again under the lock.
   int Located;
   ObjectAccess Access;
+  // What an unlocked attempt that served the request gives the program.
+  void *Result;
 } Request;
 
 static int isPointerKind(int32_t ValueKind) {
@@ -999,22 +1089,31 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     // earlier load already wrote holds its pointer, so the load reads it. Only
     // an unseen field takes its initial value from a relation. Any byte read as
     // a scalar input, or a field only partly written, has no pointer value.
-    uint32_t Unseen = 0, Supplied = 0;
+    // The whole field is claimed first, so that the relation is made only for
+    // a field no other access decided any of.
+    claimRange(Access.Mask, (uint64_t)ValueSize, 0);
+    INPUTGEN_TEST_HOOK(5);
+    uint32_t Claimed = 0, Supplied = 0;
     MarkReader Reader = markReader();
     for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I) {
       unsigned char Mark = readMark(&Reader, &Access.Mask[I]);
-      Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+      Claimed += Mark == INPUTGEN_GPU_BYTE_CLAIMED;
       Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
                   Mark == INPUTGEN_GPU_BYTE_WRITTEN;
     }
     if (Supplied == (uint32_t)ValueSize)
       return Access.Data;
-    if (Unseen != (uint32_t)ValueSize)
-      return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
-    InputGenGPUFactoryPointerRelation *Relation =
-        relationFor(Factory, &Access, ValueKind);
-    if (!Relation)
+    InputGenGPUFactoryPointerRelation *Relation = 0;
+    if (Claimed != (uint32_t)ValueSize)
+      fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, 0);
+    else
+      Relation = relationFor(Factory, &Access, ValueKind);
+    if (!Relation) {
+      // Reported first, then given back.
+      settleRange(Access.Mask, (uint64_t)ValueSize, 0,
+                  INPUTGEN_GPU_BYTE_UNSEEN);
       return Pointer;
+    }
     // The field's first value is the target's token, the same for both pointer
     // kinds, and the target is live from now on. The field may be anywhere,
     // such as in a packed struct, so its bytes are copied.
@@ -1026,60 +1125,67 @@ static void *loadObject(InputGenGPUFactoryHeader *Factory, const Request *R,
     if (Relation->TargetObject)
       publishLive(&tableOf(Factory)[Relation->TargetObject - 1]);
     INPUTGEN_TEST_HOOK(1);
-    MarkWriter Writer = markWriter();
-    for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
-      changeMark(&Writer, &Access.Mask[I], INPUTGEN_GPU_BYTE_UNSEEN,
-                 INPUTGEN_GPU_BYTE_NOT_INPUT);
-    flushMarks(&Writer);
+    settleRange(Access.Mask, (uint64_t)ValueSize, 0,
+                INPUTGEN_GPU_BYTE_NOT_INPUT);
     INPUTGEN_TEST_HOOK(2);
     return Access.Data;
   }
 
   if (!isScalarKind(ValueKind, ValueSize))
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
-  // Only unseen bytes take a generated value, so generate only when there is
-  // one, and never on replay, whose input is all in the record.
-  // The marks of the access, as one read of each word saw them: under the
-  // lock, no other thread changes an unseen byte's mark. The pass gives no
-  // scalar wider than 16 bytes (i128), as the drawn bits hold.
-  unsigned char Marks[16];
+  // The pass gives no scalar wider than 16 bytes (i128), as the drawn bits
+  // hold.
   if (ValueSize > 16)
     return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+  // Only unseen bytes take a generated value, so generate only when there is
+  // one, and never on replay, whose input is all in the record. The access's
+  // unseen bytes, apart from those Skip marks, are claimed first; their marks
+  // are then the thread's to change.
+  claimRange(Access.Mask, (uint64_t)ValueSize, Skip);
+  INPUTGEN_TEST_HOOK(5);
+  unsigned char Marks[16];
   MarkReader Reader = markReader();
   for (uint32_t I = 0; I < (uint32_t)ValueSize; ++I)
     Marks[I] = readMark(&Reader, &Access.Mask[I]);
   uint32_t First = 0;
   while (First < (uint32_t)ValueSize &&
-         (Marks[First] != INPUTGEN_GPU_BYTE_UNSEEN || (Skip && Skip[First])))
+         (Marks[First] != INPUTGEN_GPU_BYTE_CLAIMED || (Skip && Skip[First])))
     ++First;
   if (First == (uint32_t)ValueSize)
     return Skip ? Access.Data
                 : legalRead(Factory, &Access, ValueSize, ValueKind,
                             R->HintMin, R->HintMax, Pointer);
-  if (Factory->Mode == INPUTGEN_MODE_REPLAY)
-    return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_REPLAY, Pointer);
   uint64_t Bits[2] = {0, 0};
-  // No value of the range fits this access.
-  if (!generatedBits(Factory, &Access, ValueSize, ValueKind, R->HintMin,
-                     R->HintMax, R->Candidates, R->CandidateCount, Bits))
-    return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, Pointer);
+  // In a replay the input is all in the record; or no value of the range fits
+  // this access. Reported first, then the bytes are given back.
+  if (Factory->Mode == INPUTGEN_MODE_REPLAY ||
+      !generatedBits(Factory, &Access, ValueSize, ValueKind, R->HintMin,
+                     R->HintMax, R->Candidates, R->CandidateCount, Bits)) {
+    fail(Factory,
+         Factory->Mode == INPUTGEN_MODE_REPLAY ? INPUTGEN_GPU_FACTORY_ERROR_REPLAY
+                                               : INPUTGEN_GPU_FACTORY_ERROR_TYPE,
+         0);
+    settleRange(Access.Mask, (uint64_t)ValueSize, Skip,
+                INPUTGEN_GPU_BYTE_UNSEEN);
+    return Pointer;
+  }
   // Data and saved input first, then the marks, so that no byte is seen
   // decided before its value is in place.
   for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
-    if (Marks[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
+    if (Marks[I] == INPUTGEN_GPU_BYTE_CLAIMED && !(Skip && Skip[I]))
       Access.Data[I] = Access.Input[I] = (char)(Bits[I / 8] >> (I % 8 * 8));
   INPUTGEN_TEST_HOOK(0);
-  MarkWriter Writer = markWriter();
-  for (uint32_t I = First; I < (uint32_t)ValueSize; ++I)
-    if (Marks[I] == INPUTGEN_GPU_BYTE_UNSEEN && !(Skip && Skip[I]))
-      changeMark(&Writer, &Access.Mask[I], INPUTGEN_GPU_BYTE_UNSEEN,
-                 INPUTGEN_GPU_BYTE_INPUT);
-  flushMarks(&Writer);
+  // A load the pass bounded is checked while its new bytes are still claimed,
+  // and an error reported before they are published: no store can then pass
+  // its error check on a byte decided after the drawn ones. A by-value load
+  // checks its slot afterwards instead (loadByVal).
+  int Rejected = !Skip && outOfBounds(&Access, ValueSize, ValueKind,
+                                      R->HintMin, R->HintMax);
+  if (Rejected)
+    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, 0);
+  settleRange(Access.Mask, (uint64_t)ValueSize, Skip, INPUTGEN_GPU_BYTE_INPUT);
   INPUTGEN_TEST_HOOK(2);
-  if (Skip)
-    return Access.Data;
-  return legalRead(Factory, &Access, ValueSize, ValueKind, R->HintMin,
-                   R->HintMax, Pointer);
+  return Rejected ? Pointer : Access.Data;
 }
 
 // How many of the Size bytes of an access the thread's slot holds.
@@ -1148,9 +1254,22 @@ static uint64_t pieceLeft(InputGenGPUFactoryHeader *Factory, uint32_t Index,
   return Size < Left ? Size : Left;
 }
 
+// The part of a fill's range in the piece holding Offset: at most Size bytes.
+static ObjectAccess spanAt(InputGenGPUFactoryHeader *Factory,
+                           const ObjectAccess *Access, uint64_t Offset,
+                           uint64_t Size, uint64_t *Bytes) {
+  *Bytes = pieceLeft(Factory, Access->Object, Offset, Size);
+  ObjectAccess Span = *Access;
+  Span.Data = objectAddress(Factory, Access->Object, Offset);
+  Span.Mask = (unsigned char *)Span.Data + Factory->PoolBytes;
+  Span.Input = Span.Data + 2 * Factory->PoolBytes;
+  return Span;
+}
+
 // A fill's Size bytes from Access's offset, which may lie in pieces apart in
-// the pool: each piece's part written first, as markWritten marks one run. Out
-// of line, as only a fill's first touch comes here.
+// the pool, decided at once as markWritten decides one run: every piece's
+// unseen bytes claimed first, then written, then published. Out of line, as
+// only a fill's first touch comes here.
 static __attribute__((noinline)) void
 markWrittenSpans(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
                  uint64_t Size) {
@@ -1159,16 +1278,25 @@ markWrittenSpans(InputGenGPUFactoryHeader *Factory, const ObjectAccess *Access,
     markWritten(Factory, Access, Size, 0);
     return;
   }
-  for (uint64_t Offset = Access->Offset; Size;) {
-    uint64_t Bytes = pieceLeft(Factory, Access->Object, Offset, Size);
-    ObjectAccess Span = *Access;
-    Span.Data = objectAddress(Factory, Access->Object, Offset);
-    Span.Mask = (unsigned char *)Span.Data + Factory->PoolBytes;
-    Span.Input = Span.Data + 2 * Factory->PoolBytes;
-    markWritten(Factory, &Span, Bytes, 0);
-    Offset += Bytes;
-    Size -= Bytes;
+  uint64_t Bytes;
+  for (uint64_t Offset = Access->Offset, Left = Size; Left;
+       Offset += Bytes, Left -= Bytes) {
+    ObjectAccess Span = spanAt(Factory, Access, Offset, Left, &Bytes);
+    claimRange(Span.Mask, Bytes, 0);
   }
+  for (uint64_t Offset = Access->Offset, Left = Size; Left;
+       Offset += Bytes, Left -= Bytes) {
+    ObjectAccess Span = spanAt(Factory, Access, Offset, Left, &Bytes);
+    zeroClaimed(&Span, Bytes);
+  }
+  INPUTGEN_TEST_HOOK(0);
+  for (uint64_t Offset = Access->Offset, Left = Size; Left;
+       Offset += Bytes, Left -= Bytes) {
+    ObjectAccess Span = spanAt(Factory, Access, Offset, Left, &Bytes);
+    settleRange(Span.Mask, Bytes, 0, writtenState(Factory, 0));
+    INPUTGEN_TEST_HOOK(6);
+  }
+  INPUTGEN_TEST_HOOK(2);
 }
 
 static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
@@ -1200,38 +1328,102 @@ static void *serve(InputGenGPUFactoryHeader *Factory, const Request *R) {
 // supplied (it holds a pointer), an unseen byte (the lock decides), or all
 // decided and some scalar input (not a pointer: error 5). Each mark is loaded
 // with acquire.
-enum { FIELD_POINTER, FIELD_UNSEEN, FIELD_NOT_POINTER };
+enum { FIELD_POINTER, FIELD_UNSEEN, FIELD_NOT_POINTER, FIELD_CLAIMED };
 static int pointerField(const ObjectAccess *Access, uint32_t Size) {
-  uint32_t Unseen = 0, Supplied = 0;
+  uint32_t Unseen = 0, Supplied = 0, Claimed = 0;
   MarkReader Reader = markReader();
   for (uint32_t I = 0; I < Size; ++I) {
     unsigned char Mark = readMark(&Reader, &Access->Mask[I]);
     Unseen += Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+    Claimed += Mark == INPUTGEN_GPU_BYTE_CLAIMED;
     Supplied += Mark == INPUTGEN_GPU_BYTE_NOT_INPUT ||
                 Mark == INPUTGEN_GPU_BYTE_WRITTEN;
   }
-  return Supplied == Size ? FIELD_POINTER
-         : Unseen         ? FIELD_UNSEEN
-                          : FIELD_NOT_POINTER;
+  return Claimed          ? FIELD_CLAIMED
+         : Supplied == Size ? FIELD_POINTER
+         : Unseen           ? FIELD_UNSEEN
+                            : FIELD_NOT_POINTER;
 }
 
-// Serve a request without the lock when everything it needs is already decided,
-// which never changes: the address, after the checks the locked path makes for a
-// decided access, or null when the lock is needed (an unseen byte, an error to
-// report other than the ones below, or a larger object to ask for), with
-// what it located in R for the locked path. Writes
-// nothing of the factory's shared objects; it writes a thread's own by-value
-// slot, and reports, lock-free, a decided scalar read as a pointer and a partly
-// held pointer member. A byte is read through its mark, loaded with acquire, so
-// that its data and saved input are in place; a row's Live and ObjectCount are
-// loaded with acquire by `locate`. Out of line: inlined into every callback it
-// would raise the generate kernel's registers, and so lower the largest team
-// that launches.
-static __attribute__((noinline)) void *
-tryDecided(InputGenGPUFactoryHeader *Factory, Request *R) {
+// What an unlocked attempt did: served the request (its result in R), found
+// a byte another thread is deciding (try again), or needs the lock.
+enum { ATTEMPT_DONE, ATTEMPT_RETRY, ATTEMPT_LOCK };
+
+static int done(Request *R, void *Result) {
+  R->Result = Result;
+  return ATTEMPT_DONE;
+}
+
+// The unlocked first touch of a load or store in a generation whose marks lie
+// in one word, read as Value: one claim of its unseen bytes, then their data
+// and saved input, then their marks, with no wait and no other word, so that
+// the claim always ends within the attempt. A failed claim owns nothing. Out of
+// line, as only a first touch reaches it, and so that its shape is one a test
+// can check on every target (lock-shape.c).
+static __attribute__((noinline)) int claimOneWord(InputGenGPUFactoryHeader *Factory, Request *R,
+                        const ObjectAccess *Access, uint64_t Value) {
+  uint32_t Size = (uint32_t)R->Size;
+  uintptr_t Begin = (uintptr_t)Access->Mask, Word = Begin & ~(uintptr_t)7;
+  uint64_t Unseen = bytesIn(Value, wordBytes(Word, Begin, Begin + Size),
+                            INPUTGEN_GPU_BYTE_UNSEEN);
+  if (!claimWord(Word, Value, Unseen))
+    return ATTEMPT_RETRY;
+  INPUTGEN_TEST_HOOK(5);
+  int Pointer = R->ValueKind == INPUTGEN_GPU_VALUE_POINTER ||
+                R->ValueKind == INPUTGEN_GPU_VALUE_GLOBAL_POINTER;
+  unsigned char To = R->Kind == REQUEST_LOAD ? INPUTGEN_GPU_BYTE_INPUT
+                                              : writtenState(Factory, Pointer);
+  uint64_t Bits[2] = {0, 0};
+  if (R->Kind == REQUEST_LOAD &&
+      !generatedBits(Factory, Access, (int64_t)Size, R->ValueKind, R->HintMin,
+                     R->HintMax, R->Candidates, R->CandidateCount, Bits)) {
+    // No value of the range fits: reported first, then given back.
+    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, 0);
+    __scoped_atomic_fetch_xor(markWord(Word),
+                              marksOf(Unseen, INPUTGEN_GPU_BYTE_CLAIMED),
+                              __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+    return done(R, R->Pointer);
+  }
+  for (uint32_t I = 0; I < Size; ++I)
+    if (Unseen >> (8 * ((Begin + I) % 8)) & 0xff)
+      Access->Data[I] = Access->Input[I] =
+          R->Kind == REQUEST_LOAD ? (char)(Bits[I / 8] >> (I % 8 * 8)) : 0;
+  INPUTGEN_TEST_HOOK(0);
+  // Checked while the drawn bytes are claimed, and reported before they are
+  // published, as under the lock (loadObject).
+  int Rejected = R->Kind == REQUEST_LOAD &&
+                 outOfBounds(Access, (int64_t)Size, R->ValueKind, R->HintMin,
+                             R->HintMax);
+  if (Rejected)
+    fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, 0);
+  __scoped_atomic_fetch_xor(markWord(Word),
+                            marksOf(Unseen, INPUTGEN_GPU_BYTE_CLAIMED ^ To),
+                            __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  INPUTGEN_TEST_HOOK(2);
+  return done(R, Rejected ? R->Pointer : Access->Data);
+}
+
+// Serve a request without the launch-wide lock when it can be: every byte it
+// uses decided, which never changes, after the checks the locked path makes
+// for a decided access; or, in a generation, a scalar load's or a store's
+// first touch whose marks lie in one word (claimOneWord). A byte another
+// thread has claimed is ATTEMPT_RETRY: it is never read as a decided state.
+// Anything else, with what it located in R for the locked path, is
+// ATTEMPT_LOCK: a first touch across words, of a pointer field or of a
+// by-value object's shared bytes, any first touch in a replay, an error to
+// report other than the ones below, or a larger object to ask for. It reports,
+// lock-free, a decided scalar read as a pointer, a partly held pointer member,
+// and a bounded load's value out of its bounds. A byte is read through its
+// mark, loaded with acquire, so that its data and saved input are in place; a
+// row's Live and ObjectCount are loaded with acquire by `locate`. Out of line:
+// inlined into every callback it would raise the generate kernel's registers,
+// and so lower the largest team that launches.
+static __attribute__((noinline)) int
+tryUnlocked(InputGenGPUFactoryHeader *Factory, Request *R) {
   uint64_t End;
+  R->Located = 0;
   if (locate(Factory, R->Pointer, R->Size, R->Alignment, &R->Access, &End))
-    return 0;
+    return ATTEMPT_LOCK;
   R->Located = 1;
   ObjectAccess Access = R->Access;
   uint32_t Size = (uint32_t)R->Size;
@@ -1240,59 +1432,82 @@ tryDecided(InputGenGPUFactoryHeader *Factory, Request *R) {
     if (R->Kind != REQUEST_LOAD) {
       for (uint32_t I = 0; I < Size; ++I)
         Access.Present[I] = 1;
-      return Access.Slot;
+      return done(R, Access.Slot);
     }
     // A load: what the slot holds, and for the bytes it lacks what the shared
     // object has decided, as loadByVal reads them. An unseen byte, or a kind
     // loadObject would reject, takes the lock.
     uint32_t Held = heldBytes(&Access, Size);
     if (Held == Size)
-      return readSlot(Factory, R, &Access);
+      return done(R, readSlot(Factory, R, &Access));
     if (isPointerKind(R->ValueKind)) {
       if (Held)
-        return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+        return done(R, fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE,
+                            R->Pointer));
       if (R->Size != sizeof(void *))
-        return 0;
+        return ATTEMPT_LOCK;
       int Field = pointerField(&Access, Size);
+      if (Field == FIELD_CLAIMED)
+        return ATTEMPT_RETRY;
       if (Field == FIELD_UNSEEN)
-        return 0;
+        return ATTEMPT_LOCK;
       if (Field == FIELD_NOT_POINTER)
-        return fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+        return done(R, fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE,
+                            R->Pointer));
     } else {
       if (!isScalarKind(R->ValueKind, (int64_t)R->Size))
-        return 0;
+        return ATTEMPT_LOCK;
       MarkReader Reader = markReader();
-      for (uint32_t I = 0; I < Size; ++I)
-        if (!Access.Present[I] &&
-            readMark(&Reader, &Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
-          return 0;
+      for (uint32_t I = 0; I < Size; ++I) {
+        if (Access.Present[I])
+          continue;
+        unsigned char Mark = readMark(&Reader, &Access.Mask[I]);
+        if (Mark == INPUTGEN_GPU_BYTE_CLAIMED)
+          return ATTEMPT_RETRY;
+        if (Mark == INPUTGEN_GPU_BYTE_UNSEEN)
+          return ATTEMPT_LOCK;
+      }
     }
     copyMissing(&Access, Size);
-    return readSlot(Factory, R, &Access);
+    return done(R, readSlot(Factory, R, &Access));
   }
   if (R->Kind == REQUEST_LOAD && isPointerKind(R->ValueKind)) {
     if (R->Size != sizeof(void *))
-      return 0;
+      return ATTEMPT_LOCK;
     int Field = pointerField(&Access, Size);
-    return Field == FIELD_POINTER ? Access.Data
-           : Field == FIELD_UNSEEN
-               ? 0
-               : fail(Factory, INPUTGEN_GPU_FACTORY_ERROR_TYPE, R->Pointer);
+    return Field == FIELD_CLAIMED   ? ATTEMPT_RETRY
+           : Field == FIELD_UNSEEN  ? ATTEMPT_LOCK
+           : Field == FIELD_POINTER ? done(R, Access.Data)
+                                    : done(R, fail(Factory,
+                                                   INPUTGEN_GPU_FACTORY_ERROR_TYPE,
+                                                   R->Pointer));
   }
   if (R->Kind == REQUEST_LOAD && !isScalarKind(R->ValueKind, (int64_t)R->Size))
-    return 0;
+    return ATTEMPT_LOCK;
   MarkReader Reader = markReader();
-  for (uint64_t I = 0; I < R->Size; ++I)
-    if (readMark(&Reader, &Access.Mask[I]) == INPUTGEN_GPU_BYTE_UNSEEN)
-      return 0;
-  if (R->Kind != REQUEST_LOAD)
-    return Access.Data;
-  return legalRead(Factory, &Access, (int64_t)R->Size, R->ValueKind, R->HintMin,
-                   R->HintMax, R->Pointer);
+  int Unseen = 0;
+  for (uint64_t I = 0; I < R->Size; ++I) {
+    unsigned char Mark = readMark(&Reader, &Access.Mask[I]);
+    if (Mark == INPUTGEN_GPU_BYTE_CLAIMED)
+      return ATTEMPT_RETRY;
+    Unseen |= Mark == INPUTGEN_GPU_BYTE_UNSEEN;
+  }
+  if (!Unseen)
+    return done(R, R->Kind != REQUEST_LOAD
+                       ? Access.Data
+                       : legalRead(Factory, &Access, (int64_t)R->Size,
+                                   R->ValueKind, R->HintMin, R->HintMax,
+                                   R->Pointer));
+  // The marks were one word, the one Reader read, when the access's bytes lie
+  // in one word.
+  if (Factory->Mode != INPUTGEN_MODE_GENERATE || R->Kind == REQUEST_FILL ||
+      (uintptr_t)Access.Mask % 8 + R->Size > 8)
+    return ATTEMPT_LOCK;
+  return claimOneWord(Factory, R, &Access, Reader.Value);
 }
 
 // Serve a request for a token under the launch-wide lock. Only the requests
-// tryDecided could not serve come here, behind a branch on its result, so the
+// tryUnlocked sent to the lock come here, from dispatch, so the
 // lanes that reach it are the ones with a first touch to make, an error to
 // report or a larger object to ask for. The lanes of a warp or wavefront that
 // reach it take turns: on hardware that runs a wavefront in lockstep the mask of
@@ -1326,14 +1541,30 @@ static __attribute__((noinline)) void *locked(InputGenGPUFactoryHeader *Factory,
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
   void *Result = R->Pointer;
-  uint64_t Entered = activeLanes();
-  for (uint64_t Left = Entered; Left; Left &= Left - 1)
+  for (uint64_t Left = activeLanes(); Left; Left &= Left - 1)
     if (laneId() == (uint32_t)__builtin_ctzll(Left)) {
       takeLock(Lock);
       Result = serve(Factory, R);
       __scoped_atomic_store_n(Lock, 0u, __ATOMIC_RELEASE,
                               __MEMORY_SCOPE_DEVICE);
     }
+  return Result;
+}
+
+// Serve a memory callback's request: unlocked attempts while a byte it needs
+// is being decided by another thread, then the lock if it needs it. Every
+// attempt runs to its end without waiting, and the loop's only way back is
+// after one, so on hardware that runs a warp or wavefront in lockstep a lane
+// that tries again never waits for one of its own that is masked off in the
+// middle of an attempt. The lanes that entered then rejoin (rejoinLanes), so
+// that the program's own accesses after the callback run as its own code
+// would run them.
+static void *dispatch(InputGenGPUFactoryHeader *Factory, Request *R) {
+  uint64_t Entered = activeLanes();
+  int Attempt;
+  while ((Attempt = tryUnlocked(Factory, R)) == ATTEMPT_RETRY)
+    INPUTGEN_TEST_HOOK(3);
+  void *Result = Attempt == ATTEMPT_DONE ? R->Result : locked(Factory, R);
   rejoinLanes(Entered);
   return Result;
 }
@@ -1358,8 +1589,7 @@ void *__ig_pre_load(void *Pointer, int32_t PointerAS, int64_t ValueSize,
   Request R = {REQUEST_LOAD, Pointer,  (uint64_t)ValueSize,
                (uint64_t)Alignment, ValueKind, HintMin,
                HintMax,      Candidates, CandidateCount};
-  void *Fast = tryDecided(Factory, &R);
-  return Fast ? Fast : locked(Factory, &R);
+  return dispatch(Factory, &R);
 }
 
 void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
@@ -1370,8 +1600,7 @@ void *__ig_pre_store(void *Pointer, int32_t PointerAS, int64_t ValueSize,
     return untagged(Factory, Pointer);
   Request R = {REQUEST_STORE, Pointer, (uint64_t)ValueSize,
                (uint64_t)Alignment, ValueKind, 0, 0, 0, 0};
-  void *Fast = tryDecided(Factory, &R);
-  return Fast ? Fast : locked(Factory, &R);
+  return dispatch(Factory, &R);
 }
 
 // Size bytes of Value at To, one by one when the program's memset was
@@ -1418,9 +1647,7 @@ void __ig_memset(void *Pointer, int32_t PointerAS, int32_t Value, uint64_t Size,
     return;
   }
   Request R = {REQUEST_FILL, Pointer, Size, Alignment, 0, 0, 0, 0, 0};
-  char *To = (char *)tryDecided(Factory, &R);
-  if (!To)
-    To = (char *)locked(Factory, &R);
+  char *To = (char *)dispatch(Factory, &R);
   INPUTGEN_TEST_HOOK(4);
   if (!To || __ig_error_pending())
     return;

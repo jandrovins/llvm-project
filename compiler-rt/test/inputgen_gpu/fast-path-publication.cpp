@@ -1,17 +1,18 @@
-// A first touch publishes its bytes in three steps under the launch lock: data
-// and saved input, then (for a pointer field) the target's Live, then the marks.
-// A reader without the lock must not see a byte decided before its data is in
-// place. The test holds a writer at each step with the runtime's test hooks, and
-// a reader on the same bytes either waits for the lock (the marks are not
-// published) or finishes while the writer still holds it (they are), with the
-// right value. Both threads start behind one gate before the writer touches the
+// A first touch publishes its bytes in three steps, after claiming them: data
+// and saved input, then (for a pointer field, under the launch lock) the
+// target's Live, then the marks. A reader must not see a byte decided before its
+// data is in place. The test holds a writer at each step with the runtime's test
+// hooks, and a reader on the same bytes either waits for them (the marks are
+// claimed, not published) or finishes while the writer is still held (they are
+// published), with the right value. Both threads start behind one gate before the writer touches the
 // object, and every flag the test uses between them is relaxed: it orders nothing
 // the runtime should order, so the only happens-before between the writer's data
 // and the reader's read is the runtime's. A reader that finishes early on
 // unpublished bytes, or waits on published ones, fails the test; where the
-// reader must wait, the test waits until the reader has failed to take the lock
-// (hook point 3) before it lets the writer go. On a runtime where every access
-// takes the lock, the "finishes while the writer holds the lock" cases time out.
+// reader must wait, the test waits until the reader has waited once (hook point
+// 3) before it lets the writer go. On a runtime where every access takes the
+// lock, the pointer field's "finishes while the writer holds the lock" case
+// times out.
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -DINPUTGEN_GPU_TEST_HOOKS -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -pthread -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -41,7 +42,8 @@ static std::atomic<int> Held{0}, Release{0}, ReaderSpinning{0};
 static constexpr auto Relaxed = std::memory_order_relaxed;
 extern "C" void inputgen_test_hook(int Point) {
   if (Point == 3) {
-    // A thread failed to take the lock: the reader, since the writer holds it.
+    // A thread waited for the bytes or the lock: the reader, since the writer
+    // holds them.
     if (!IsWriter)
       ReaderSpinning.store(1, Relaxed);
     return;
@@ -139,16 +141,15 @@ static void window(Factory &F, Shape S, int Point, bool ReaderWaits) {
   check(waitFor(Held, 3000), "the writer reached the hook point");
   check(waitFor(ReaderStarted, 3000), "the reader started");
   if (ReaderWaits) {
-    // The marks are not published: the reader must wait for the lock. Wait
-    // until it has failed to take it, then check it is still waiting.
+    // The marks are not published: the reader must wait. Wait until it has
+    // waited once, then check it is still waiting.
     check(waitFor(ReaderSpinning, 3000),
-          "the reader tried the lock on bytes not yet published");
+          "the reader waited on bytes not yet published");
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     check(!ReaderDone.load(Relaxed),
           "a reader finished on bytes not yet published");
   } else {
-    // The marks are published: the reader finishes while the writer holds the
-    // lock, without taking it.
+    // The marks are published: the reader finishes while the writer is held.
     check(waitFor(ReaderDone, 5000),
           "a reader on published bytes finished without the lock");
   }
@@ -169,13 +170,14 @@ int main(int, char **Argv) {
     Factory F = std::move(G).value();
     window(F, Scalar, Point, /*ReaderWaits=*/Point != 2);
   }
-  // A read that reaches past the writer's bytes to an unseen one needs the lock
-  // even after the writer's marks are published, and keeps the writer's bytes.
+  // A read that reaches past the writer's bytes to an unseen one in the same
+  // mark word waits while the writer's bytes are claimed, then claims the
+  // unseen one itself, and keeps the writer's bytes.
   for (int Point : {0, 2}) {
     auto G = createGenerationFactory({1, 2, 64, 4, /*Seed=*/2});
     check(!!G, "factory");
     Factory F = std::move(G).value();
-    window(F, Partial, Point, /*ReaderWaits=*/true);
+    window(F, Partial, Point, /*ReaderWaits=*/Point != 2);
   }
   // A pointer field, in a checked replay whose record holds the target's scalar
   // as decided: a reader that sees the field decided follows the token to a
