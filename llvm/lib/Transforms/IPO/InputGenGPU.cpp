@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/Transforms/IPO/InputGenGPU.h"
+#include "InputGenGPUByValue.h"
 #include "InputGenGPUGlobals.h"
 #include "InputGenGPUHints.h"
 #include "llvm/Transforms/IPO/Instrumentor.h"
@@ -40,6 +41,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include <limits>
 #include <map>
@@ -1050,11 +1052,23 @@ void dropInvalidatedAttributes(Function &Fn) {
 
 // What a kernel needs to know to call the entry function.
 struct EntryCall {
+  // The function the kernel calls: in the generate image of an entry function
+  // with AMDGPU by-value regions, its lowered copy (lowerByValueRegions), and
+  // OriginalFn the program's own.
   Function *EntryFn;
+  Function *OriginalFn = nullptr;
   CallingConv::ID KernelCallingConv;
-  // Where each argument is in object zero, and the bytes they take together.
+  // Where each argument of EntryFn is in object zero, and the bytes they take
+  // together. An argument a region consumes takes none.
   SmallVector<uint64_t> ArgumentOffsets;
   uint64_t ArgumentBytes;
+  // The structs the entry function receives by value in AMDGPU's forms, and
+  // where each one's pointer is in object zero, after the arguments.
+  ByValueRegions ByValue;
+  SmallVector<uint64_t> RegionOffsets;
+  // The input globals admission found on the lowered copy of the module, for
+  // the replay image of an entry function with regions.
+  std::optional<SmallVector<InputGlobal, 4>> PreflightGlobals;
 };
 
 // Whether the address of a by-value argument, through GEPs and casts, is
@@ -1102,8 +1116,46 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
     return Reject("InputGen GPU does not support '" + EntryFunctionName +
                   "' as the entry function");
 
-  if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
+  // Structs the entry function receives by value in AMDGPU's forms. With any,
+  // both images decide admission alike on a lowered copy of the whole module,
+  // which is then dropped with everything lowering added to it: the generate
+  // image runs that lowered function, and the replay image the program's own.
+  std::optional<ByValueRegions> ByValue = findByValueRegions(
+      *EntryFn, [&](const Twine &Message) { warn(IIRB.Ctx, Message); });
+  if (!ByValue)
     return std::nullopt;
+  Entry.ByValue = std::move(*ByValue);
+  if (Entry.ByValue.Regions.empty()) {
+    if (!collectInstrumentedFunctions(EntryFn, IIRB, Instrumented))
+      return std::nullopt;
+  } else {
+    ValueToValueMapTy Map;
+    std::unique_ptr<Module> Preflight = CloneModule(M, Map);
+    auto *CopiedEntry = cast<Function>(Map[EntryFn]);
+    Function *Lowered = lowerByValueRegions(*CopiedEntry, Entry.ByValue);
+    // Under the entry function's name, as its diagnostics say.
+    Lowered->takeName(CopiedEntry);
+    FunctionSet Reached;
+    if (!collectInstrumentedFunctions(Lowered, IIRB, Reached))
+      return std::nullopt;
+    std::optional<SmallVector<InputGlobal, 4>> Globals =
+        findInputGlobals(*Preflight, Reached, EntryFunctionName);
+    if (!Globals)
+      return std::nullopt;
+    // The same globals of the program's module, by name.
+    Entry.PreflightGlobals.emplace();
+    for (InputGlobal &Global : *Globals) {
+      Global.Global = M.getNamedGlobal(Global.Global->getName());
+      Global.PointerReads.clear();
+      Entry.PreflightGlobals->push_back(std::move(Global));
+    }
+    if (Image == ImageKind::Generate) {
+      Entry.OriginalFn = EntryFn;
+      Entry.EntryFn = lowerByValueRegions(*EntryFn, Entry.ByValue);
+      if (!collectInstrumentedFunctions(Entry.EntryFn, IIRB, Instrumented))
+        return std::nullopt;
+    }
+  }
 
   const Triple &T = M.getTargetTriple();
   if (T.isAMDGPU()) {
@@ -1147,7 +1199,13 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
   // field that refers to them.
   const DataLayout &DL = M.getDataLayout();
   Entry.ArgumentBytes = 0;
+  SmallVector<uint64_t> Offsets;
   for (Argument &Arg : EntryFn->args()) {
+    // A region takes its arguments' place: its pointer comes below.
+    if (Entry.ByValue.consumes(Arg.getArgNo())) {
+      Offsets.push_back(0);
+      continue;
+    }
     Type *Ty = Arg.getType();
     if (Ty->isPointerTy() && addressSpaceUse(Ty->getPointerAddressSpace()) !=
                                  AddressSpaceUse::MayBeInput)
@@ -1160,10 +1218,24 @@ std::optional<EntryCall> checkEntryFunction(Module &M,
 
     Entry.ArgumentBytes =
         alignTo(Entry.ArgumentBytes, DL.getABITypeAlign(Ty).value());
-    Entry.ArgumentOffsets.push_back(Entry.ArgumentBytes);
+    Offsets.push_back(Entry.ArgumentBytes);
     Entry.ArgumentBytes += DL.getTypeStoreSize(Ty).getFixedValue();
   }
+  for (unsigned I = 0; I < Entry.ByValue.Regions.size(); ++I) {
+    Entry.ArgumentBytes = alignTo(Entry.ArgumentBytes, uint64_t(8));
+    Entry.RegionOffsets.push_back(Entry.ArgumentBytes);
+    Entry.ArgumentBytes += 8;
+  }
   Entry.ArgumentBytes = alignTo(Entry.ArgumentBytes, uint64_t(8));
+  // The lowered function takes the kept arguments, then the regions' pointers.
+  if (Entry.OriginalFn) {
+    for (auto [ArgNo, Offset] : enumerate(Offsets))
+      if (!Entry.ByValue.consumes(ArgNo))
+        Entry.ArgumentOffsets.push_back(Offset);
+    append_range(Entry.ArgumentOffsets, Entry.RegionOffsets);
+  } else {
+    Entry.ArgumentOffsets = std::move(Offsets);
+  }
 
   Type *RetTy = EntryFn->getReturnType();
   if (!RetTy->isVoidTy() && !isSupportedScalarType(RetTy, DL))
@@ -1214,24 +1286,93 @@ CallInst *callEntryFunction(IRBuilder<> &IRB, InstrumentorIRBuilderTy &IIRB,
                             const EntryCall &Entry, Value *ArgumentData,
                             ResultWords &Result) {
   Function *EntryFn = Entry.EntryFn;
+  const DataLayout &DL = EntryFn->getDataLayout();
+  auto Field = [&](uint64_t Offset) {
+    return IRB.CreateInBoundsGEP(IIRB.Int8Ty, ArgumentData,
+                                 ConstantInt::get(IIRB.Int64Ty, Offset));
+  };
+  // Object 0 holds a by-value struct's pointer, an object every thread shares.
+  // In the generate image the load names it a by-value object, whose bytes
+  // each thread writes in its own slot (loadKind); the replay image passes the
+  // pointer, and the call copies, or rebuilds an AMDGPU region's arguments.
+  auto LoadByValuePointer = [&](uint64_t Offset, const Twine &Name) {
+    LoadInst *Loaded = IRB.CreateLoad(IIRB.PtrTy, Field(Offset), Name);
+    Loaded->setMetadata(ByValArgumentMD, MDNode::get(IIRB.Ctx, {}));
+    return Loaded;
+  };
+  // In the replay image, the program's own function takes the regions'
+  // structs in AMDGPU's forms, rebuilt from the recorded objects.
+  SmallVector<Value *> RegionPointers;
+  if (!Entry.OriginalFn)
+    for (uint64_t Offset : Entry.RegionOffsets)
+      RegionPointers.push_back(LoadByValuePointer(Offset, "inputgen.byvalue"));
+  unsigned Kept = EntryFn->arg_size() - Entry.RegionOffsets.size();
   SmallVector<Value *> CallArguments;
+  SmallVector<std::pair<unsigned, Type *>> ByRefArguments;
   for (auto [Arg, Offset] : zip(EntryFn->args(), Entry.ArgumentOffsets)) {
-    Value *Address = IRB.CreateInBoundsGEP(
-        IIRB.Int8Ty, ArgumentData, ConstantInt::get(IIRB.Int64Ty, Offset));
-    LoadInst *Loaded = IRB.CreateLoad(Arg.getType(), Address, Arg.getName());
-    // Object 0 holds a by-value argument's pointer to its struct, an object
-    // every thread shares. In the generate image the load names it a by-value
-    // object, whose bytes each thread writes in its own slot (loadKind); the
-    // replay image passes the pointer, and the call copies.
+    unsigned ArgNo = Arg.getArgNo();
+    if (Entry.OriginalFn && ArgNo >= Kept) {
+      CallArguments.push_back(LoadByValuePointer(Offset, Arg.getName()));
+      continue;
+    }
+    if (!Entry.OriginalFn && Entry.ByValue.consumes(ArgNo)) {
+      unsigned RegionIndex = *Entry.ByValue.RegionOfArg[ArgNo];
+      const ByValueRegion &Region = Entry.ByValue.Regions[RegionIndex];
+      Value *Object = RegionPointers[RegionIndex];
+      if (Region.ByRefArgNo) {
+        // A private copy, as a caller passes a struct by reference.
+        Type *StructTy = Arg.getParamByRefType();
+        Align StructAlign = Arg.getParamAlign().value_or(Align(1));
+        IRBuilder<> EntryIRB(&*IRB.GetInsertBlock()
+                                   ->getParent()
+                                   ->getEntryBlock()
+                                   .getFirstInsertionPt());
+        AllocaInst *Copy = EntryIRB.CreateAlloca(
+            StructTy, DL.getAllocaAddrSpace(), nullptr, Arg.getName());
+        Copy->setAlignment(StructAlign);
+        IRB.CreateMemCpy(Copy, StructAlign, Object, Align(16), Region.Size);
+        CallArguments.push_back(Copy);
+        ByRefArguments.push_back({ArgNo, StructTy});
+        continue;
+      }
+      // The argument, or each of its elements the struct holds, from its place
+      // in the struct; an element the struct does not hold is zero.
+      Value *Rebuilt = Constant::getNullValue(Arg.getType());
+      for (const ByValueFragment &Fragment : Region.Fragments) {
+        if (Fragment.ArgNo != ArgNo)
+          continue;
+        Value *Address = IRB.CreateConstInBoundsGEP1_64(IIRB.Int8Ty, Object,
+                                                        Fragment.Offset);
+        Align FieldAlign = commonAlignment(Align(16), Fragment.Offset);
+        if (!Fragment.Element) {
+          Rebuilt = IRB.CreateAlignedLoad(Arg.getType(), Address, FieldAlign);
+          continue;
+        }
+        Type *ElementTy = GetElementPtrInst::getTypeAtIndex(
+            Arg.getType(), uint64_t(*Fragment.Element));
+        Rebuilt = IRB.CreateInsertValue(
+            Rebuilt, IRB.CreateAlignedLoad(ElementTy, Address, FieldAlign),
+            *Fragment.Element);
+      }
+      CallArguments.push_back(Rebuilt);
+      continue;
+    }
+    LoadInst *Loaded =
+        IRB.CreateLoad(Arg.getType(), Field(Offset), Arg.getName());
     if (Arg.hasByValAttr())
-      Loaded->setMetadata(ByValArgumentMD,
-                          MDNode::get(IIRB.Ctx, {}));
+      Loaded->setMetadata(ByValArgumentMD, MDNode::get(IIRB.Ctx, {}));
     CallArguments.push_back(Loaded);
   }
 
   CallInst *Call =
       IRB.CreateCall(EntryFn->getFunctionType(), EntryFn, CallArguments);
   Call->setCallingConv(EntryFn->getCallingConv());
+  for (auto [ArgNo, StructTy] : ByRefArguments) {
+    Call->addParamAttr(ArgNo, Attribute::getWithByRefType(IIRB.Ctx, StructTy));
+    if (MaybeAlign ParamAlign = EntryFn->getParamAlign(ArgNo))
+      Call->addParamAttr(ArgNo,
+                         Attribute::getWithAlignment(IIRB.Ctx, *ParamAlign));
+  }
   Type *RetTy = EntryFn->getReturnType();
   Result = {nullptr, nullptr};
   if (RetTy->isVoidTy())
@@ -1328,6 +1469,14 @@ Constant *byValSlotTable(Module &M, const EntryCall &Entry) {
                   ConstantInt::get(Int64Ty, SlotOffset),
                   ConstantInt::get(Int64Ty, Size)}));
     SlotOffset += alignTo(Size, 16);
+  }
+  for (auto [Region, Offset] :
+       zip(Entry.ByValue.Regions, Entry.RegionOffsets)) {
+    Entries.push_back(
+        ConstantStruct::get(EntryTy, {ConstantInt::get(Int64Ty, Offset),
+                                      ConstantInt::get(Int64Ty, SlotOffset),
+                                      ConstantInt::get(Int64Ty, Region.Size)}));
+    SlotOffset += alignTo(Region.Size, 16);
   }
   if (Entries.empty())
     return nullptr;
@@ -2342,8 +2491,12 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   if (!Entry)
     return PreservedAnalyses::all();
   // Both images find the same input globals, so they reject the same programs.
+  // With by-value regions, the replay image takes those admission found on the
+  // lowered copy, as the generate image finds them on its lowered module.
   std::optional<SmallVector<InputGlobal, 4>> InputGlobals =
-      findInputGlobals(M, Instrumented, InputGenGPUEntryFunction);
+      Entry->PreflightGlobals && InputGenGPUImage == ImageKind::Replay
+          ? Entry->PreflightGlobals
+          : findInputGlobals(M, Instrumented, InputGenGPUEntryFunction);
   if (!InputGlobals)
     return PreservedAnalyses::all();
   if (InputGenGPUListInputGlobals)
@@ -2376,7 +2529,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
   createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
   emitByValSlots(M, *Entry, *M.getFunction(InputGenGPUEntryPointName));
   emitGlobalLayout(M, *InputGlobals);
-  emitEntryName(M, *Entry->EntryFn);
+  emitEntryName(M, Entry->OriginalFn ? *Entry->OriginalFn : *Entry->EntryFn);
   emitInputGlobalTable(M, *InputGlobals,
                        *M.getFunction(InputGenGPUEntryPointName));
   // The setup kernel, launched before __ig_entry: it checks the input globals
