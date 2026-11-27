@@ -16,6 +16,8 @@
 //   6  a first touch across two mark words, against one-word touches of each
 //   7  an access that grows its object still records what it needed after
 //      another thread's error 8 (the driver sizes its rerun from it)
+//   8  a bounded by-value load whose slot holds one byte draws only the other
+//      shared byte, publishes it, and checks the slot
 // RUN: %inputgen-gpu-cc -std=c11 -D__NVPTX__ -DINPUTGEN_GPU_TEST_HOOKS -include %S/characterization/Inputs/hardware-ids.h -I%inputgen-gpu-src -c %inputgen-gpu-src/inputgen_gpu_runtime_state.c -o %t.o
 // RUN: %inputgen-gpu-cxx -std=c++17 -pthread -I%inputgen-gpu-include -I%inputgen-gpu-src %inputgen-gpu-src/host/InputGenGPUCodec.cpp %s %t.o -o %t
 // RUN: %t %t.record
@@ -32,6 +34,7 @@
 #include <cstring>
 #include <functional>
 #include <thread>
+#include <vector>
 
 using namespace inputgen_gpu;
 
@@ -348,6 +351,36 @@ int main(int, char **Argv) {
     load(X + 100, 4);
     check(launchState(F)->NeededObjectBytes == 112,
           "the growth recorded the end it needed");
+  }
+
+  // 8: a by-value struct of two bytes. Thread 0 writes 73 to its own copy of
+  // the high byte, then loads both bytes as a two-byte bool: the shared low
+  // byte, unseen, is claimed, drawn and published as input; the shared high
+  // byte, which the slot holds, is left unseen; the slot's 73 is error 5.
+  {
+    Case = 8;
+    Factory F = generation(23, 0, 1);
+    static const InputGenGPUByValSlot Slot = {0, 0, 2};
+    std::vector<uint8_t> Table(sizeof(Slot));
+    std::memcpy(Table.data(), &Slot, sizeof(Slot));
+    auto Bytes = byValSlotBytes(Table);
+    check(Bytes && !addByValSlots(F, Bytes.value()), "by-value slots");
+    __ig_set_byval_slots(&Slot, 1);
+    Thread = 0;
+    char *A = static_cast<char *>(__ig_prepare_thread(F.data(), 8));
+    void *Field = __ig_pre_load(A, 0, 8, 8, INPUTGEN_GPU_VALUE_BYVAL_POINTER,
+                                INT64_MIN, INT64_MAX);
+    check(!__ig_error_pending(), "by-value argument");
+    char *Token;
+    std::memcpy(&Token, Field, sizeof(Token));
+    *static_cast<uint8_t *>(store(Token + 1, 1)) = 73;
+    load(Token, 2, INPUTGEN_GPU_VALUE_INTEGER | INPUTGEN_GPU_VALUE_BOOL_BYTES);
+    check(launchError(F) == INPUTGEN_GPU_FACTORY_ERROR_TYPE, "error 5");
+    check(markAt(F, 1, 0) == INPUTGEN_GPU_BYTE_INPUT && byteAt(F, 1, 0) <= 1,
+          "the shared low byte is drawn and input");
+    check(markAt(F, 1, 1) == INPUTGEN_GPU_BYTE_UNSEEN,
+          "the shared high byte, which the slot holds, is unseen");
+    __ig_set_byval_slots(nullptr, 0);
   }
   return 0;
 }
