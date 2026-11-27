@@ -1537,16 +1537,24 @@ static void takeLock(INPUTGEN_GPU_GLOBAL uint32_t *Lock) {
 // inlined it into each of the three callbacks, which put the slow path's
 // registers on every access.
 static __attribute__((noinline)) void *locked(InputGenGPUFactoryHeader *Factory,
-                                              const Request *R) {
+                                              Request *R) {
   INPUTGEN_GPU_GLOBAL uint32_t *Lock =
       (INPUTGEN_GPU_GLOBAL uint32_t *)&launchState(Factory)->Lock;
   void *Result = R->Pointer;
   for (uint64_t Left = activeLanes(); Left; Left &= Left - 1)
     if (laneId() == (uint32_t)__builtin_ctzll(Left)) {
-      takeLock(Lock);
-      Result = serve(Factory, R);
-      __scoped_atomic_store_n(Lock, 0u, __ATOMIC_RELEASE,
-                              __MEMORY_SCOPE_DEVICE);
+      // What made the lane need the lock may be decided by now, by a lane
+      // that took its turn before it or by another warp, as when many
+      // threads first touch one pointer field at once: one more unlocked
+      // attempt, which waits for nothing, serves it without the lock.
+      if (tryUnlocked(Factory, R) == ATTEMPT_DONE) {
+        Result = R->Result;
+      } else {
+        takeLock(Lock);
+        Result = serve(Factory, R);
+        __scoped_atomic_store_n(Lock, 0u, __ATOMIC_RELEASE,
+                                __MEMORY_SCOPE_DEVICE);
+      }
     }
   return Result;
 }

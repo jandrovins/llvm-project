@@ -9,6 +9,8 @@
 // not depend on the CUDA installation), and AMDGPU's gfx90a (wave64), whose IR
 // any build can produce. The PTX checks need the NVPTX backend, which a build
 // for AMDGPU alone lacks.
+// In its turn, a lane first tries the unlocked path once more (tryUnlocked,
+// which waits for nothing), and takes the lock only if that does not serve it.
 // The unlocked first touch (claimOneWord) claims one mark word with a
 // 64-bit, device-scope acquire-release compare-and-swap on its global address,
 // and either publishes or gives back its bytes with a release xor of that word;
@@ -40,6 +42,9 @@
 // PTX-NEXT: // Child Loop [[SPIN:BB[0-9_]+]] Depth 2
 // PTX: // %if.then
 // PTX-NEXT: // in Loop: Header=[[LOOP]] Depth=1
+// PTX: call.uni (retval0), tryUnlocked,
+// PTX: // %if.else
+// PTX-NEXT: // in Loop: Header=[[LOOP]] Depth=1
 // SM60-NEXT: atom.gpu.global.exch.b32 {{%r[0-9]+}}, [{{%rd[0-9]+}}], 1;
 // SM60-NEXT: membar.gl;
 // SM120-NEXT: atom.acquire.gpu.global.exch.b32 {{%r[0-9]+}}, [{{%rd[0-9]+}}], 1;
@@ -60,6 +65,8 @@
 // AMDGPU: call {{.*}}i32 @llvm.amdgcn.mbcnt.lo(
 // AMDGPU: call {{.*}}i32 @llvm.amdgcn.mbcnt.hi(
 // AMDGPU: {{^}}if.then:
+// AMDGPU-NEXT: call fastcc i32 @tryUnlocked(
+// AMDGPU: {{^}}if.else:
 // AMDGPU-NEXT: atomicrmw xchg ptr addrspace(1) [[LOCK:%[A-Za-z0-9.]+]], i32 1 syncscope("agent") acquire
 // AMDGPU: {{^}}do.body.i:
 // AMDGPU-NEXT: load atomic i32, ptr addrspace(1) [[LOCK]] syncscope("agent") monotonic
