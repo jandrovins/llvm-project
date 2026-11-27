@@ -1,10 +1,11 @@
 ; Every access that may reach input memory either gets a callback or rejects
 ; the program: loads and stores of types without a callback, and functions the
 ; Instrumentor does not instrument. inputgen_gpu_half_i128.ll covers half and
-; i128. Locals and globals are never input, so the
+; i128; inputgen_gpu_vector_accesses.ll the vector accesses the generate image
+; splits, such as vector.ll's, and a volatile one stays rejected. Locals and globals are never input, so the
 ; same operations on them are accepted. inputgen_gpu_atomics.ll covers atomics.
 ; RUN: split-file %s %t
-; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector.ll 2>&1 | FileCheck %s --check-prefix=LOAD
+; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/vector.ll 2>&1 | FileCheck %s --check-prefix=ACCEPTED
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/volatile-vector.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/atomic-i128.ll 2>&1 | FileCheck %s --check-prefix=LOAD
 ; RUN: opt -passes=inputgen-gpu -inputgen-gpu-entry-function=entry -S %t/bfloat.ll 2>&1 | FileCheck %s --check-prefix=STORE

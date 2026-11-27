@@ -113,8 +113,19 @@
 ; AS4-MEMSET-NOT: @__ig_entry
 ; AS4-COPY: warning: InputGen GPU does not support this call of memory in address space 4 that may be input in 'entry'
 ; AS4-COPY-NOT: @__ig_entry
-; AS1-VECTOR: warning: InputGen GPU does not support this load of memory that may be input in 'entry'
-; AS1-VECTOR-NOT: @__ig_entry
+; An AS1 vector load is split into its elements, each an AS1 access with its
+; callback, and the vector is rebuilt.
+; AS1-VECTOR-NOT: warning:
+; AS1-VECTOR-LABEL: define i32 @entry(
+; AS1-VECTOR: call ptr @__ig_pre_load(ptr %{{.*}}, i32 1, i64 4, i64 8,
+; AS1-VECTOR: [[E0:%.*]] = load i32, ptr %{{.*}}, align 8
+; AS1-VECTOR-NEXT: [[V0:%.*]] = insertelement <2 x i32> poison, i32 [[E0]], i64 0
+; AS1-VECTOR-NEXT: [[P1:%.*]] = getelementptr i8, ptr addrspace(1) %p, i64 4
+; AS1-VECTOR: call ptr @__ig_pre_load(ptr %{{.*}}, i32 1, i64 4, i64 4,
+; AS1-VECTOR: [[E1:%.*]] = load i32, ptr %{{.*}}, align 4
+; AS1-VECTOR-NEXT: %v = insertelement <2 x i32> [[V0]], i32 [[E1]], i64 1
+; AS1-VECTOR-NOT: load <2 x i32>
+; AS1-VECTOR: define {{.*}}void @__ig_entry(
 ; ARG: warning: InputGen GPU objects require generic or global pointer arguments in 'entry'
 ; ARG-NOT: @__ig_entry
 

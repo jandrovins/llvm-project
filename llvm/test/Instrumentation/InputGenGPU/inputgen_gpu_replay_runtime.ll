@@ -112,15 +112,15 @@ define i32 @entry(ptr %p) {
 }
 
 ;--- rejected.ll
-define <4 x i32> @helper(ptr %p) {
-  %v = load <4 x i32>, ptr %p, align 16
-  ret <4 x i32> %v
+define bfloat @helper(ptr %p) {
+  %v = load bfloat, ptr %p, align 2
+  ret bfloat %v
 }
 
-define i32 @entry(ptr %p) {
-  %v = call <4 x i32> @helper(ptr %p)
-  %r = extractelement <4 x i32> %v, i32 0
-  ret i32 %r
+define i1 @entry(ptr %p) {
+  %v = call bfloat @helper(ptr %p)
+  %r = fcmp une bfloat %v, 0.0
+  ret i1 %r
 }
 
 ;--- global.ll

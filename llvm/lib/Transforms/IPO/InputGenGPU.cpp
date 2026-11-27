@@ -261,6 +261,66 @@ bool hasCallbackType(Instruction &I) {
   return isSupportedScalarType(ValueTy, DL);
 }
 
+// The most alignment an access of an object may claim: objects' data is 16-byte
+// aligned, and native replay keeps an access's own alignment.
+constexpr uint64_t MaxObjectAlignment = 16;
+
+// The metadata a vector access may carry and each element access then carries
+// too. Constraints on the loaded values (!range, !nofpclass and the pointer
+// ones) are not among them: the callbacks would not enforce them per element.
+bool isSplittableVectorMetadata(unsigned Kind) {
+  switch (Kind) {
+  case LLVMContext::MD_tbaa:
+  case LLVMContext::MD_alias_scope:
+  case LLVMContext::MD_noalias:
+  case LLVMContext::MD_nontemporal:
+  case LLVMContext::MD_noundef:
+  case LLVMContext::MD_invariant_load:
+  case LLVMContext::MD_access_group:
+  case LLVMContext::MD_noalias_addrspace:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The element type of a load or store of a vector the generate image can split
+// into one access per element, each with its scalar or pointer callback: not
+// atomic or volatile, a fixed number of whole-byte elements the callbacks
+// support (pointers only in generic or global memory), aligned at most as
+// objects are, and carrying only metadata every element can keep. Null
+// otherwise. Element I is at byte I times the element's store size.
+Type *splittableVectorElement(Instruction &I) {
+  auto *Load = dyn_cast<LoadInst>(&I);
+  auto *Store = dyn_cast<StoreInst>(&I);
+  if ((!Load && !Store) || I.isAtomic() ||
+      (Load ? Load->isVolatile() : Store->isVolatile()))
+    return nullptr;
+  auto *VecTy = dyn_cast<FixedVectorType>(getLoadStoreType(&I));
+  if (!VecTy)
+    return nullptr;
+  Type *ElementTy = VecTy->getElementType();
+  const DataLayout &DL = I.getDataLayout();
+  if (auto *PtrTy = dyn_cast<PointerType>(ElementTy)) {
+    if (PtrTy->getAddressSpace() > 1)
+      return nullptr;
+  } else if (!isSupportedScalarType(ElementTy, DL)) {
+    return nullptr;
+  }
+  if (DL.getTypeSizeInBits(ElementTy) !=
+      8 * DL.getTypeStoreSize(ElementTy).getFixedValue())
+    return nullptr;
+  if (getLoadStoreAlignment(&I).value() > MaxObjectAlignment)
+    return nullptr;
+  SmallVector<std::pair<unsigned, MDNode *>> MDs;
+  I.getAllMetadataOtherThanDebugLoc(MDs);
+  if (any_of(MDs, [](const auto &MD) {
+        return !isSplittableVectorMetadata(MD.first);
+      }))
+    return nullptr;
+  return ElementTy;
+}
+
 // What an address space means for InputGen. Objects live in the factory, which
 // is global memory, reached through generic (AS0) and global (AS1) pointers.
 // Shared and private memory (AS3, AS5) are the kernel's own, so never input.
@@ -650,11 +710,22 @@ Value *accessPointer(Instruction &I) {
   return getLoadStorePointerOperand(&I);
 }
 
+// Whether the generate image splits this access into its elements
+// (splitVectorAccesses): a splittable vector load or store of memory that may
+// be input. Decided before any attribute is dropped, since provenance through
+// a `returned` argument depends on them.
+bool isSplitVectorAccess(Instruction &I) {
+  Value *Pointer = getLoadStorePointerOperand(&I);
+  return Pointer && mayBeInputPointer(Pointer) && splittableVectorElement(I);
+}
+
 // The pointer of an access of a type without callbacks that may reach the
-// factory, so the pass must reject the program; null otherwise.
+// factory, so the pass must reject the program; null otherwise. A vector
+// access the generate image splits has its elements' callbacks.
 Value *uncoveredAccessPointer(Instruction &I) {
   Value *Pointer = accessPointer(I);
-  if (!Pointer || !mayBeInputPointer(Pointer) || hasCallbackType(I))
+  if (!Pointer || !mayBeInputPointer(Pointer) || hasCallbackType(I) ||
+      isSplitVectorAccess(I))
     return nullptr;
   return Pointer;
 }
@@ -800,6 +871,16 @@ bool collectInstrumentedFunctions(Function *EntryFn,
       if (Value *Pointer = unsupportedAddressSpacePointer(accessPointer(I)))
         return warnUnsupportedAddressSpace(IIRB.Ctx, I, Pointer,
                                            EntryFn->getName());
+      if (Value *Pointer = uncoveredAccessPointer(I);
+          Pointer && isa<LoadInst, StoreInst>(I) &&
+          isa<FixedVectorType>(getLoadStoreType(&I)) &&
+          getLoadStoreAlignment(&I).value() > MaxObjectAlignment)
+        return warn(IIRB.Ctx,
+                    Twine("InputGen GPU does not support this ") +
+                        I.getOpcodeName() + " of a vector aligned to " +
+                        Twine(getLoadStoreAlignment(&I).value()) +
+                        " bytes, more than objects are, in '" +
+                        EntryFn->getName() + "'");
       if (uncoveredAccessPointer(I))
         return warn(IIRB.Ctx, Twine("InputGen GPU does not support this ") +
                                   I.getOpcodeName() +
@@ -1831,6 +1912,59 @@ void lowerTypedCopies(FunctionSet &Instrumented) {
   }
 }
 
+// Replace each vector access admission accepted for splitting
+// (isSplitVectorAccess, collected before attributes were dropped) by one access
+// per element, in increasing order, so that each element gets its scalar or
+// pointer callback and draws its own value. A load rebuilds the vector with
+// insertelement; a store takes each element with extractelement. Every element
+// access keeps the vector access's metadata, all of which applies per element
+// (splittableVectorElement). Plain IRBuilder, as in lowerTypedCopies.
+void splitVectorAccesses(ArrayRef<Instruction *> Accesses) {
+  for (Instruction *I : Accesses) {
+    Type *ElementTy = splittableVectorElement(*I);
+    assert(ElementTy && "only splittable accesses are collected");
+    auto *VecTy = cast<FixedVectorType>(getLoadStoreType(I));
+    const DataLayout &DL = I->getDataLayout();
+    uint64_t ElementSize = DL.getTypeStoreSize(ElementTy).getFixedValue();
+    Value *Pointer = getLoadStorePointerOperand(I);
+    Align VecAlign = getLoadStoreAlignment(I);
+    SmallVector<std::pair<unsigned, MDNode *>> MDs;
+    I->getAllMetadataOtherThanDebugLoc(MDs);
+    IRBuilder<> Builder(I);
+    auto ElementAt = [&](unsigned Index) {
+      uint64_t Offset = Index * ElementSize;
+      return Offset ? Builder.CreateConstGEP1_64(Builder.getInt8Ty(), Pointer,
+                                                 Offset)
+                    : Pointer;
+    };
+    auto CopyMetadata = [&](Instruction *Element) {
+      for (const auto &[Kind, Node] : MDs)
+        Element->setMetadata(Kind, Node);
+    };
+    if (auto *Load = dyn_cast<LoadInst>(I)) {
+      Value *Vector = PoisonValue::get(VecTy);
+      for (unsigned Index = 0; Index < VecTy->getNumElements(); ++Index) {
+        LoadInst *Element = Builder.CreateAlignedLoad(
+            ElementTy, ElementAt(Index),
+            commonAlignment(VecAlign, Index * ElementSize));
+        CopyMetadata(Element);
+        Vector = Builder.CreateInsertElement(Vector, Element, Index);
+      }
+      Vector->takeName(Load);
+      Load->replaceAllUsesWith(Vector);
+    } else {
+      auto *Store = cast<StoreInst>(I);
+      for (unsigned Index = 0; Index < VecTy->getNumElements(); ++Index) {
+        StoreInst *Element = Builder.CreateAlignedStore(
+            Builder.CreateExtractElement(Store->getValueOperand(), Index),
+            ElementAt(Index), commonAlignment(VecAlign, Index * ElementSize));
+        CopyMetadata(Element);
+      }
+    }
+    I->eraseFromParent();
+  }
+}
+
 constexpr StringLiteral MemsetName = "__ig_memset";
 
 // Each memset of memory that may be input becomes __ig_memset, which takes
@@ -2230,6 +2364,13 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
     Runtime.copyInto(M);
     return PreservedAnalyses::none();
   }
+  // The vector accesses to split, as admission decided, before attributes are
+  // dropped below.
+  SmallVector<Instruction *> SplitAccesses;
+  for (Function *Fn : Instrumented)
+    for (Instruction &I : instructions(Fn))
+      if (isSplitVectorAccess(I))
+        SplitAccesses.push_back(&I);
   // Before anything moves or lowers the reads they guard.
   insertGlobalPointerChecks(M, *InputGlobals);
   createInputGenGPUEntryKernel(M, IIRB, *Entry, Instrumented);
@@ -2260,6 +2401,7 @@ PreservedAnalyses InputGenGPUPass::run(Module &M, ModuleAnalysisManager &MAM) {
     dropTokenPromises(*Fn);
   }
   lowerTypedCopies(Instrumented);
+  splitVectorAccesses(SplitAccesses);
   convertProgramCasts(Instrumented);
   addSegmentCastChecks(M, Instrumented);
   // A checked load reads bytes the callback may write just before, during the
