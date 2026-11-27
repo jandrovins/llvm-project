@@ -1434,7 +1434,11 @@ public:
         (!Runtime->getDataLayout().isDefault() &&
          Runtime->getDataLayout() != M.getDataLayout()))
       return error(M, "runtime bitcode file '" + InputGenGPURuntimeBitcode +
-                          "' is for another target");
+                          "' is for another target: '" +
+                          Runtime->getTargetTriple().str() + "' with '" +
+                          Runtime->getDataLayoutStr() + "', the program '" +
+                          M.getTargetTriple().str() + "' with '" +
+                          M.getDataLayoutStr() + "'");
     // The program's module gets no debug info it did not have.
     StripDebugInfo(*Runtime);
 
