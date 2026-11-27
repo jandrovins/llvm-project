@@ -11,9 +11,9 @@
 //
 // Two more entries race on one field, where the order decides the outcome, so
 // the test accepts each outcome a lock order gives. same_byte: thread 0 stores
-// 7 to a word thread 1 loads: thread 1 reads the drawn 1 (it was first), the
-// store's initial 0 (the store's first touch was first, its write not yet
-// done) or 7. pointer_scalar: thread 0 loads a pointer field and reads through
+// 7 to a word thread 1 loads, both relaxed atomics: thread 1 reads the drawn 1
+// (it was first), the store's initial 0 (the store's first touch was first,
+// its write not yet done) or 7. pointer_scalar: thread 0 loads a pointer field and reads through
 // it while thread 1 reads the same eight bytes as an integer: either the
 // pointer load is first, and both finish, or the integer load is, and the
 // pointer load is error 5.
@@ -85,10 +85,10 @@ long races(const char *C, const short *S, const int *I, const long *L,
 
 int same_byte(int *Q) {
   if (GPU_THREAD_ID() == 0) {
-    *(volatile int *)Q = 7;
+    __atomic_store_n(Q, 7, __ATOMIC_RELAXED);
     return 0;
   }
-  return *(volatile int *)Q;
+  return __atomic_load_n(Q, __ATOMIC_RELAXED);
 }
 
 long pointer_scalar(long **P) {
