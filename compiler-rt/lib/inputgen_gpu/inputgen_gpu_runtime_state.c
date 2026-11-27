@@ -179,6 +179,37 @@ static unsigned char readMark(MarkReader *Reader, const unsigned char *Mask) {
   return (unsigned char)(Reader->Value >> (Address % 8 * 8));
 }
 
+// Mark changes gathered word by word and applied with one release xor per
+// word, after the data and saved input they publish: a byte the thread owns
+// changes from its old state to its new one, and no other byte of the word
+// changes, whoever owns it.
+typedef struct MarkWriter {
+  uintptr_t Word;
+  uint64_t Bits;
+} MarkWriter;
+
+static MarkWriter markWriter(void) {
+  MarkWriter Writer = {1, 0};
+  return Writer;
+}
+
+static void flushMarks(MarkWriter *Writer) {
+  if (Writer->Bits)
+    __scoped_atomic_fetch_xor(markWord(Writer->Word), Writer->Bits,
+                              __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  Writer->Bits = 0;
+}
+
+static void changeMark(MarkWriter *Writer, const unsigned char *Mask,
+                       unsigned char From, unsigned char To) {
+  uintptr_t Address = (uintptr_t)Mask;
+  if ((Address & ~(uintptr_t)7) != Writer->Word) {
+    flushMarks(Writer);
+    Writer->Word = Address & ~(uintptr_t)7;
+  }
+  Writer->Bits |= (uint64_t)(unsigned char)(From ^ To) << (Address % 8 * 8);
+}
+
 // The bytes, 0xff each, of the word at Word that lie in [Begin, End).
 static uint64_t wordBytes(uintptr_t Word, uintptr_t Begin, uintptr_t End) {
   uint64_t Bytes = 0;
@@ -195,19 +226,6 @@ static uint64_t bytesIn(uint64_t Value, uint64_t Bytes, unsigned char State) {
     if ((Bytes >> (8 * K) & 0xff) && (unsigned char)(Value >> (8 * K)) == State)
       In |= (uint64_t)0xff << (8 * K);
   return In;
-}
-
-// The bytes, 0xff each, of the word at Word among the Size marks at Mask,
-// except those Skip marks (a by-value slot's own bytes).
-static uint64_t rangeBytes(uintptr_t Word, const unsigned char *Mask,
-                           uint64_t Size, const unsigned char *Skip) {
-  uintptr_t Begin = (uintptr_t)Mask;
-  uint64_t Bytes = wordBytes(Word, Begin, Begin + Size);
-  if (Skip)
-    for (unsigned K = 0; K < 8; ++K)
-      if (Bytes >> (8 * K) & 0xff && Skip[Word + K - Begin])
-        Bytes &= ~((uint64_t)0xff << (8 * K));
-  return Bytes;
 }
 
 // State in each of Bytes.
@@ -235,7 +253,11 @@ static void claimRange(const unsigned char *Mask, uint64_t Size,
                        const unsigned char *Skip) {
   uintptr_t Begin = (uintptr_t)Mask, End = Begin + Size;
   for (uintptr_t Word = Begin & ~(uintptr_t)7; Word < End; Word += 8) {
-    uint64_t Bytes = rangeBytes(Word, Mask, Size, Skip);
+    uint64_t Bytes = wordBytes(Word, Begin, End);
+    if (Skip)
+      for (unsigned K = 0; K < 8; ++K)
+        if (Bytes >> (8 * K) & 0xff && Skip[Word + K - Begin])
+          Bytes &= ~((uint64_t)0xff << (8 * K));
     for (;;) {
       uint64_t Value = loadMarkWord(Word);
       if (bytesIn(Value, Bytes, INPUTGEN_GPU_BYTE_CLAIMED)) {
@@ -252,19 +274,19 @@ static void claimRange(const unsigned char *Mask, uint64_t Size,
 // Change every CLAIMED byte of the Size marks at Mask, outside Skip, which
 // claimRange made the holder's, to To, with one release xor per word, after
 // the bytes' data and saved input: To is their decided state, or UNSEEN to give
-// them back. No other byte of a word changes, whoever owns it.
+// them back. No other byte of a word changes, whoever owns it. Byte by byte
+// through MarkWriter: computing each word's owned bytes from the word itself,
+// as claimRange computes its unseen ones, raised the generate kernel's
+// registers by 4 to 12.
 static void settleRange(const unsigned char *Mask, uint64_t Size,
                         const unsigned char *Skip, unsigned char To) {
-  uintptr_t Begin = (uintptr_t)Mask, End = Begin + Size;
-  for (uintptr_t Word = Begin & ~(uintptr_t)7; Word < End; Word += 8) {
-    uint64_t Owned = bytesIn(loadMarkWord(Word),
-                             rangeBytes(Word, Mask, Size, Skip),
-                             INPUTGEN_GPU_BYTE_CLAIMED);
-    if (Owned)
-      __scoped_atomic_fetch_xor(markWord(Word),
-                                marksOf(Owned, INPUTGEN_GPU_BYTE_CLAIMED ^ To),
-                                __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
-  }
+  MarkReader Reader = markReader();
+  MarkWriter Writer = markWriter();
+  for (uint64_t I = 0; I < Size; ++I)
+    if (!(Skip && Skip[I]) &&
+        readMark(&Reader, &Mask[I]) == INPUTGEN_GPU_BYTE_CLAIMED)
+      changeMark(&Writer, &Mask[I], INPUTGEN_GPU_BYTE_CLAIMED, To);
+  flushMarks(&Writer);
 }
 
 static void publishLive(InputGenGPUFactoryPointerRelation *Row) {
